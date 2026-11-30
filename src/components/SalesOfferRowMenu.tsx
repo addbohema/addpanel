@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import {
   Copy,
   Edit3,
+  Eye,
   FileSpreadsheet,
   Mail,
   MoreVertical,
@@ -14,6 +15,8 @@ import type { SalesOffer } from '../types/admin';
 interface SalesOfferRowMenuProps {
   offer: SalesOffer;
   busy?: boolean;
+  canEdit?: boolean;
+  canDelete?: boolean;
   onEdit: (offer: SalesOffer) => void;
   onPreviewPdf: (offer: SalesOffer) => void;
   onDuplicateRevision: (offer: SalesOffer) => void;
@@ -26,6 +29,8 @@ interface SalesOfferRowMenuProps {
 export function SalesOfferRowMenu({
   offer,
   busy = false,
+  canEdit = true,
+  canDelete = true,
   onEdit,
   onPreviewPdf,
   onDuplicateRevision,
@@ -75,8 +80,17 @@ export function SalesOfferRowMenu({
         }}
         className="inline-flex items-center gap-1.5 h-8 px-3 text-xs font-semibold text-[#1D1E20] bg-white border border-[#D4D6DA] hover:border-[#E22322] hover:text-[#E22322] rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
       >
-        <Edit3 className="w-3.5 h-3.5" />
-        Edytuj
+        {canEdit ? (
+          <>
+            <Edit3 className="w-3.5 h-3.5" />
+            Edytuj
+          </>
+        ) : (
+          <>
+            <Eye className="w-3.5 h-3.5" />
+            Podgląd
+          </>
+        )}
       </button>
 
       <div ref={menuRef} className="relative">
@@ -173,50 +187,54 @@ export function SalesOfferRowMenu({
               </button>
             )}
 
-            <div className="my-1 border-t border-[#E4E5E7]" />
+            {canDelete && (
+              <>
+                <div className="my-1 border-t border-[#E4E5E7]" />
 
-            {confirmDelete ? (
-              <div className="px-3 py-2 space-y-2 bg-[#FEF2F2]">
-                <p className="text-[11px] font-medium text-[#991B1B]">
-                  Usunąć ofertę {offer.refNumber}?
-                </p>
-                <div className="flex items-center gap-1.5">
+                {confirmDelete ? (
+                  <div className="px-3 py-2 space-y-2 bg-[#FEF2F2]">
+                    <p className="text-[11px] font-medium text-[#991B1B]">
+                      Usunąć ofertę {offer.refNumber}?
+                    </p>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={deleting}
+                        onClick={async () => {
+                          setDeleting(true);
+                          try {
+                            await onDelete(offer);
+                            setOpen(false);
+                          } finally {
+                            setDeleting(false);
+                          }
+                        }}
+                        className="flex-1 px-2.5 py-1.5 text-xs font-semibold text-white bg-[#E22322] hover:bg-[#C61D1C] disabled:opacity-60 rounded cursor-pointer"
+                      >
+                        {deleting ? 'Usuwanie...' : 'Potwierdź'}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={deleting}
+                        onClick={() => setConfirmDelete(false)}
+                        className="px-2.5 py-1.5 text-xs font-medium text-[#374151] bg-white border border-[#D4D6DA] hover:bg-[#F6F6F7] rounded cursor-pointer"
+                      >
+                        Anuluj
+                      </button>
+                    </div>
+                  </div>
+                ) : (
                   <button
                     type="button"
-                    disabled={deleting}
-                    onClick={async () => {
-                      setDeleting(true);
-                      try {
-                        await onDelete(offer);
-                        setOpen(false);
-                      } finally {
-                        setDeleting(false);
-                      }
-                    }}
-                    className="flex-1 px-2.5 py-1.5 text-xs font-semibold text-white bg-[#E22322] hover:bg-[#C61D1C] disabled:opacity-60 rounded cursor-pointer"
+                    role="menuitem"
+                    onClick={() => setConfirmDelete(true)}
+                    className="w-full px-3.5 py-2 text-left text-xs font-medium text-[#B91C1C] hover:bg-[#FEF2F2] flex items-center gap-2.5 transition-colors cursor-pointer"
                   >
-                    {deleting ? 'Usuwanie...' : 'Potwierdź'}
+                    <Trash2 className="w-3.5 h-3.5 text-[#E22322] shrink-0" />
+                    <span>Usuń ofertę</span>
                   </button>
-                  <button
-                    type="button"
-                    disabled={deleting}
-                    onClick={() => setConfirmDelete(false)}
-                    className="px-2.5 py-1.5 text-xs font-medium text-[#374151] bg-white border border-[#D4D6DA] hover:bg-[#F6F6F7] rounded cursor-pointer"
-                  >
-                    Anuluj
-                  </button>
-                </div>
-              </div>
-            ) : (
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => setConfirmDelete(true)}
-                className="w-full px-3.5 py-2 text-left text-xs font-medium text-[#B91C1C] hover:bg-[#FEF2F2] flex items-center gap-2.5 transition-colors cursor-pointer"
-              >
-                <Trash2 className="w-3.5 h-3.5 text-[#E22322] shrink-0" />
-                <span>Usuń ofertę</span>
-              </button>
+                )}
+              </>
             )}
           </div>
         )}

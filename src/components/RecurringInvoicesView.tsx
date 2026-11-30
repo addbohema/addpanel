@@ -8,7 +8,6 @@ import {
   FileText,
   Mail,
   Plus,
-  Search,
   Trash2,
   X,
 } from 'lucide-react';
@@ -33,6 +32,22 @@ import {
 import { formatNumberPl, formatPlDate, formatPln } from '../utils/fleetUtils';
 import { CompanySelectField } from './CompanySelectField';
 import { InvoicesMonthlyReportModal } from './MonthlyReportModals';
+import {
+  ConfirmDialog,
+  EmptyState,
+  KpiCard,
+  LoadingState,
+  PageHeader,
+  PageTabs,
+  PageToolbar,
+  Pagination,
+  SearchInput,
+  SortableHeader,
+  StatusBadge,
+  toggleSortState,
+  type SortState,
+  type StatusTone,
+} from './ui';
 
 export type InvoiceCategoryFilter = 'all' | 'periodic' | 'service' | 'urgent';
 
@@ -58,34 +73,7 @@ interface RecurringInvoicesViewProps {
 }
 
 type CategoryFilter = InvoiceCategoryFilter;
-
-type InvoiceBadgeTone = 'neutral' | 'success' | 'warning' | 'danger';
-
-function getInvoiceBadgeClass(tone: InvoiceBadgeTone): string {
-  switch (tone) {
-    case 'danger':
-      return 'bg-[#FEF2F2] text-[#B91C1C] border-[#FECACA]';
-    case 'warning':
-      return 'bg-[#FFFBEB] text-[#B45309] border-[#FDE68A]';
-    case 'success':
-      return 'bg-[#ECFDF5] text-[#047857] border-[#A7F3D0]';
-    default:
-      return 'bg-[#F3F4F6] text-[#374151] border-[#E5E7EB]';
-  }
-}
-
-function getInvoiceDotClass(tone: InvoiceBadgeTone): string {
-  switch (tone) {
-    case 'danger':
-      return 'bg-[#DC2626]';
-    case 'warning':
-      return 'bg-[#D97706]';
-    case 'success':
-      return 'bg-[#059669]';
-    default:
-      return 'bg-[#6B7280]';
-  }
-}
+type InvoiceSortKey = 'clientName' | 'netAmountPln' | 'nextDueDate';
 
 function createEmptyInvoiceForm(): RecurringInvoiceFormData {
   return {
@@ -123,6 +111,9 @@ export function RecurringInvoicesView({
 }: RecurringInvoicesViewProps) {
   const [search, setSearch] = useState('');
   const [filter, setFilter] = useState<CategoryFilter>(externalFilter || 'all');
+  const [sort, setSort] = useState<SortState<InvoiceSortKey> | null>(null);
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(25);
 
   useEffect(() => {
     if (externalFilter) {
@@ -139,8 +130,14 @@ export function RecurringInvoicesView({
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<RecurringInvoice | null>(null);
   const [form, setForm] = useState<RecurringInvoiceFormData>(createEmptyInvoiceForm);
+  const [initialSnapshot, setInitialSnapshot] = useState<string>('');
+  const [discardDialogOpen, setDiscardDialogOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
+
+  // Delete confirmation dialog state
+  const [deleteTarget, setDeleteTarget] = useState<RecurringInvoice | null>(null);
+  const [deletingBusy, setDeletingBusy] = useState(false);
 
   // Mark Issued Modal
   const [issuingInvoice, setIssuingInvoice] = useState<RecurringInvoice | null>(null);
@@ -152,11 +149,44 @@ export function RecurringInvoicesView({
   const [lastTrigger, setLastTrigger] = useState(openCreateTrigger || 0);
   if (openCreateTrigger && openCreateTrigger !== lastTrigger) {
     setLastTrigger(openCreateTrigger);
+    const fresh = createEmptyInvoiceForm();
     setEditing(null);
-    setForm(createEmptyInvoiceForm());
+    setForm(fresh);
+    setInitialSnapshot(JSON.stringify(fresh));
     setFormError(null);
     setModalOpen(true);
   }
+
+  const isDirty = modalOpen && JSON.stringify(form) !== initialSnapshot;
+
+  const requestCloseModal = () => {
+    if (saving) return;
+    if (isDirty) {
+      setDiscardDialogOpen(true);
+    } else {
+      setModalOpen(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!modalOpen && !issuingInvoice) return;
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (issuingInvoice && !issuingBusy) {
+        e.preventDefault();
+        setIssuingInvoice(null);
+      } else if (modalOpen && !discardDialogOpen && !saving) {
+        e.preventDefault();
+        if (JSON.stringify(form) !== initialSnapshot) {
+          setDiscardDialogOpen(true);
+        } else {
+          setModalOpen(false);
+        }
+      }
+    };
+    window.addEventListener('keydown', handleKey);
+    return () => window.removeEventListener('keydown', handleKey);
+  }, [modalOpen, issuingInvoice, issuingBusy, discardDialogOpen, saving, form, initialSnapshot]);
 
   const activeInvoices = useMemo(
     () => invoices.filter((i) => i.status === 'active'),
@@ -170,7 +200,11 @@ export function RecurringInvoicesView({
         eval:
           inv.status === 'active'
             ? evaluateDateUrgency(inv.nextDueDate, inv.reminderDaysBefore)
-            : { urgency: 'ok' as const, daysRemaining: 999, summaryText: inv.status === 'paused' ? 'Wstrzymana' : 'Archiwalna' },
+            : {
+                urgency: 'ok' as const,
+                daysRemaining: 999,
+                summaryText: inv.status === 'paused' ? 'Wstrzymana' : 'Archiwalna',
+              },
       })),
     [invoices]
   );
@@ -208,7 +242,7 @@ export function RecurringInvoicesView({
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return evaluated.filter(({ invoice, eval: ev }) => {
+    const list = evaluated.filter(({ invoice, eval: ev }) => {
       if (filter === 'periodic' && invoice.invoiceCategory !== 'periodic') return false;
       if (filter === 'service' && invoice.invoiceCategory !== 'service') return false;
       if (filter === 'urgent' && (invoice.status !== 'active' || ev.urgency === 'ok')) return false;
@@ -220,18 +254,41 @@ export function RecurringInvoicesView({
         invoice.lastInvoiceNumber.toLowerCase().includes(q)
       );
     });
-  }, [evaluated, search, filter]);
+
+    if (!sort) return list;
+
+    const dir = sort.direction === 'asc' ? 1 : -1;
+    return [...list].sort((a, b) => {
+      if (sort.key === 'netAmountPln') {
+        return ((a.invoice.netAmountPln || 0) - (b.invoice.netAmountPln || 0)) * dir;
+      }
+      if (sort.key === 'clientName') {
+        return a.invoice.clientName.localeCompare(b.invoice.clientName, 'pl') * dir;
+      }
+      return (a.invoice.nextDueDate || '').localeCompare(b.invoice.nextDueDate || '') * dir;
+    });
+  }, [evaluated, search, filter, sort]);
+
+  useEffect(() => {
+    setPage(1);
+  }, [search, filter, sort]);
+
+  const paginated = useMemo(() => {
+    const start = (page - 1) * pageSize;
+    return filtered.slice(start, start + pageSize);
+  }, [filtered, page, pageSize]);
 
   const openAdd = () => {
+    const fresh = createEmptyInvoiceForm();
     setEditing(null);
-    setForm(createEmptyInvoiceForm());
+    setForm(fresh);
+    setInitialSnapshot(JSON.stringify(fresh));
     setFormError(null);
     setModalOpen(true);
   };
 
   const openEdit = (inv: RecurringInvoice) => {
-    setEditing(inv);
-    setForm({
+    const nextForm: RecurringInvoiceFormData = {
       companyId: inv.companyId || '',
       clientName: inv.clientName,
       title: inv.title,
@@ -246,7 +303,10 @@ export function RecurringInvoicesView({
       lastInvoiceNumber: inv.lastInvoiceNumber,
       status: inv.status,
       notes: inv.notes,
-    });
+    };
+    setEditing(inv);
+    setForm(nextForm);
+    setInitialSnapshot(JSON.stringify(nextForm));
     setFormError(null);
     setModalOpen(true);
   };
@@ -301,157 +361,111 @@ export function RecurringInvoicesView({
   };
 
   const inputClass =
-    'w-full h-10 px-3 text-sm bg-white border border-[#D4D6DA] rounded-md text-[#1D1E20] focus:outline-none focus:border-[#E22322]';
+    'w-full h-10 px-3 text-sm bg-white border border-[#D4D6DA] rounded-md text-[#1D1E20] focus:outline-none focus:border-[#1D1E20]';
 
   if (loading) {
     return (
       <div className="space-y-6">
-        <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
-          {[1, 2, 3, 4].map((i) => (
-            <div key={i} className="h-24 bg-white border border-[#E4E5E7] rounded-lg animate-pulse" />
-          ))}
-        </div>
-        <div className="h-72 bg-white border border-[#E4E5E7] rounded-lg animate-pulse" />
+        <PageHeader
+          title="Dokumenty okresowe"
+          description="Harmonogramy faktur cyklicznych i serwisowych, terminy wystawień oraz miesięczne raporty dla księgowości."
+        />
+        <LoadingState variant="kpi-table" rows={5} />
       </div>
     );
   }
 
   return (
     <div className="space-y-6">
-      {/* 4-column KPI cards — strict color semantics, tabular-nums & WCAG AA contrast */}
+      <PageHeader
+        title="Dokumenty okresowe"
+        description="Harmonogramy faktur cyklicznych i serwisowych, terminy wystawień oraz miesięczne raporty dla księgowości."
+      />
+
+      {/* 4-column KPI cards */}
       <section
         aria-label="Kluczowe wskaźniki dokumentów okresowych"
         className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4"
       >
-        <article className="bg-white border border-[#E4E5E7] rounded-lg p-5">
-          <p className="text-[13px] font-semibold text-[#374151] leading-snug">
-            Aktywne harmonogramy
-          </p>
-          <p className="font-display text-[28px] leading-none font-bold text-[#1D1E20] font-mono tabular-nums mt-2.5">
-            {formatNumberPl(activeInvoices.length)}
-          </p>
-          <p className="text-xs font-medium text-[#4B5563] mt-2 font-mono tabular-nums">
-            Serwisowe: {formatNumberPl(activeServiceCount)} · Okresowe:{' '}
-            {formatNumberPl(activePeriodicCount)}
-          </p>
-        </article>
-
-        <article className="bg-white border border-[#E4E5E7] rounded-lg p-5">
-          <div className="flex items-center justify-between gap-2">
-            <p className="text-[13px] font-semibold text-[#374151] leading-snug">
-              Po terminie / do wystawienia
-            </p>
-            <span
-              className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md border text-[11px] font-semibold leading-none whitespace-nowrap ${
-                overdueCount > 0
-                  ? getInvoiceBadgeClass('danger')
-                  : getInvoiceBadgeClass('success')
-              }`}
-            >
-              <span
-                className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-                  overdueCount > 0 ? getInvoiceDotClass('danger') : getInvoiceDotClass('success')
-                }`}
-                aria-hidden="true"
-              />
-              {overdueCount > 0 ? 'Pilne' : 'W normie'}
-            </span>
-          </div>
-          <p
-            className={`font-display text-[28px] leading-none font-bold font-mono tabular-nums mt-2.5 ${
-              overdueCount > 0 ? 'text-[#B91C1C]' : 'text-[#1D1E20]'
-            }`}
-          >
-            {formatNumberPl(overdueCount)}
-          </p>
-          <p className="text-xs font-medium text-[#4B5563] mt-2">
-            {overdueCount > 0 ? 'Wymaga wystawienia faktury' : 'Wszystkie wystawione na czas'}
-          </p>
-        </article>
-
-        <article className="bg-white border border-[#E4E5E7] rounded-lg p-5">
-          <p className="text-[13px] font-semibold text-[#374151] leading-snug">
-            Zbliżające się terminy
-          </p>
-          <p
-            className={`font-display text-[28px] leading-none font-bold font-mono tabular-nums mt-2.5 ${
-              warningCount > 0 ? 'text-[#B45309]' : 'text-[#1D1E20]'
-            }`}
-          >
-            {formatNumberPl(warningCount)}
-          </p>
-          <p className="text-xs font-medium text-[#4B5563] mt-2">
-            W oknie przypomnień przed wystawieniem
-          </p>
-        </article>
-
-        <article className="bg-white border border-[#E4E5E7] rounded-lg p-5">
-          <p className="text-[13px] font-semibold text-[#374151] leading-snug">
-            Roczny wolumen netto
-          </p>
-          <p className="font-display text-[26px] sm:text-[28px] leading-none font-bold text-[#1D1E20] font-mono tabular-nums mt-2.5 whitespace-nowrap">
-            {formatPln(annualProjectedNet)}
-          </p>
-          <p className="text-xs font-medium text-[#4B5563] mt-2">
-            Suma aktywnych cykli w skali 12 mies.
-          </p>
-        </article>
+        <KpiCard
+          label="Aktywne harmonogramy"
+          value={formatNumberPl(activeInvoices.length)}
+          helper={`Serwisowe: ${formatNumberPl(activeServiceCount)} · Okresowe: ${formatNumberPl(
+            activePeriodicCount
+          )}`}
+        />
+        <KpiCard
+          label="Po terminie / do wystawienia"
+          value={formatNumberPl(overdueCount)}
+          tone={overdueCount > 0 ? 'danger' : 'default'}
+          badge={{
+            label: overdueCount > 0 ? 'Pilne' : 'W normie',
+            tone: overdueCount > 0 ? 'danger' : 'success',
+            dot: true,
+          }}
+          helper={
+            overdueCount > 0 ? 'Wymaga wystawienia faktury' : 'Wszystkie wystawione na czas'
+          }
+          onClick={overdueCount > 0 ? () => handleSetFilter('urgent') : undefined}
+        />
+        <KpiCard
+          label="Zbliżające się terminy"
+          value={formatNumberPl(warningCount)}
+          tone={warningCount > 0 ? 'warning' : 'default'}
+          helper="W oknie przypomnień przed wystawieniem"
+          onClick={warningCount > 0 ? () => handleSetFilter('urgent') : undefined}
+        />
+        <KpiCard
+          label="Roczny wolumen netto"
+          value={formatPln(annualProjectedNet)}
+          compactValue
+          helper="Suma aktywnych cykli w skali 12 mies."
+        />
       </section>
 
       {invoices.length === 0 ? (
-        <section className="bg-white border border-[#E4E5E7] rounded-lg p-10 text-center max-w-2xl mx-auto">
-          <div className="w-11 h-11 rounded-md bg-[#F4F5F7] border border-[#E5E7EB] flex items-center justify-center mx-auto mb-4">
-            <FileText className="w-5 h-5 text-[#4B5563]" aria-hidden="true" />
-          </div>
-          <h2 className="font-display text-xl font-bold text-[#1D1E20]">
-            Dokumenty okresowe i serwisowe
-          </h2>
-          <p className="text-sm text-[#4B5563] mt-2 max-w-md mx-auto leading-relaxed">
-            Pilnuj terminowego wystawiania cyklicznych faktur abonamentowych oraz półrocznych lub
-            rocznych faktur serwisowych. Jednym kliknięciem zatwierdzasz wystawienie i przesuwasz
-            kolejny termin.
-          </p>
-          <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
-            <button
-              type="button"
-              onClick={openAdd}
-              className="inline-flex items-center gap-2 px-4 py-2.5 text-sm font-semibold text-[#1D1E20] bg-white border border-[#D4D6DA] hover:bg-[#F4F5F7] rounded-md transition-colors cursor-pointer"
-            >
-              <Plus className="w-4 h-4" />
-              Dodaj harmonogram faktury
-            </button>
-            <button
-              type="button"
-              disabled={seeding}
-              onClick={onSeedSamples}
-              className="inline-flex items-center gap-2 px-4 py-2.5 text-sm font-semibold text-[#374151] bg-white border border-[#D4D6DA] hover:bg-[#F4F5F7] disabled:opacity-50 rounded-md transition-colors cursor-pointer"
-            >
-              <Database className="w-4 h-4" />
-              {seeding ? 'Ładowanie...' : 'Załaduj przykładowe faktury (6)'}
-            </button>
-          </div>
+        <section className="bg-white border border-[#E4E5E7] rounded-lg">
+          <EmptyState
+            icon={FileText}
+            title="Dokumenty okresowe i serwisowe"
+            description="Pilnuj terminowego wystawiania cyklicznych faktur abonamentowych oraz półrocznych lub rocznych faktur serwisowych. Jednym kliknięciem zatwierdzasz wystawienie i przesuwasz kolejny termin."
+            actions={
+              <>
+                <button
+                  type="button"
+                  onClick={openAdd}
+                  className="inline-flex items-center gap-2 h-9 px-4 text-xs font-semibold text-[#1D1E20] bg-white border border-[#D4D6DA] hover:bg-[#F4F5F7] rounded-md transition-colors cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  Dodaj harmonogram faktury
+                </button>
+                <button
+                  type="button"
+                  disabled={seeding}
+                  onClick={onSeedSamples}
+                  className="inline-flex items-center gap-2 h-9 px-4 text-xs font-semibold text-[#374151] bg-white border border-[#D4D6DA] hover:bg-[#F4F5F7] disabled:opacity-50 rounded-md transition-colors cursor-pointer"
+                >
+                  <Database className="w-3.5 h-3.5" />
+                  {seeding ? 'Ładowanie...' : 'Załaduj przykładowe faktury (6)'}
+                </button>
+              </>
+            }
+          />
         </section>
       ) : (
         <section className="bg-white border border-[#E4E5E7] rounded-lg overflow-hidden">
-          {/* Responsive 2-tier toolbar: Search + Exports on top, High-contrast Filter Pills below */}
-          <div className="px-5 py-4 border-b border-[#E4E5E7] space-y-3.5">
-            <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
-              <div className="relative flex-1 max-w-md">
-                <Search
-                  className="w-4 h-4 text-[#4B5563] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
-                  aria-hidden="true"
-                />
-                <input
-                  type="search"
-                  value={search}
-                  onChange={(e) => setSearch(e.target.value)}
-                  placeholder="Szukaj klienta, umowy, numeru faktury..."
-                  aria-label="Szukaj w dokumentach okresowych"
-                  className="w-full h-9 pl-9 pr-3 text-xs font-medium bg-white border border-[#D4D6DA] rounded-md text-[#1D1E20] placeholder:text-[#6B7280] focus:outline-none focus:border-[#1D1E20] focus:ring-2 focus:ring-[#1D1E20]/15 transition-colors"
-                />
-              </div>
-
-              <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <PageToolbar
+            left={
+              <SearchInput
+                value={search}
+                onChange={setSearch}
+                placeholder="Szukaj klienta, umowy, numeru faktury..."
+                ariaLabel="Szukaj w dokumentach okresowych"
+                className="flex-1 min-w-[220px] max-w-md"
+              />
+            }
+            right={
+              <>
                 <button
                   type="button"
                   onClick={() => setReportModalOpen(true)}
@@ -462,234 +476,335 @@ export function RecurringInvoicesView({
                 </button>
                 <button
                   type="button"
+                  disabled={filtered.length === 0}
                   onClick={() => exportRecurringInvoicesCsv(filtered.map((f) => f.invoice))}
-                  className="h-9 inline-flex items-center gap-1.5 px-3 text-xs font-semibold text-[#374151] bg-white border border-[#D4D6DA] hover:border-[#1D1E20] hover:text-[#1D1E20] hover:bg-[#F4F5F7] rounded-md transition-colors cursor-pointer whitespace-nowrap"
+                  className="h-9 inline-flex items-center gap-1.5 px-3 text-xs font-semibold text-[#374151] bg-white border border-[#D4D6DA] hover:border-[#1D1E20] hover:text-[#1D1E20] hover:bg-[#F4F5F7] disabled:opacity-45 rounded-md transition-colors cursor-pointer whitespace-nowrap"
                 >
                   <Download className="w-3.5 h-3.5 text-[#4B5563]" aria-hidden="true" />
                   <span>Eksport CSV</span>
                 </button>
-              </div>
-            </div>
-
-            <div
-              role="group"
-              aria-label="Filtr kategorii dokumentów okresowych"
-              className="flex flex-wrap items-center gap-2 pt-3 border-t border-[#F0F1F3]"
-            >
-              {(
-                [
-                  { id: 'all', label: 'Wszystkie', count: invoices.length, urgent: false },
+              </>
+            }
+            bottom={
+              <PageTabs
+                ariaLabel="Filtr kategorii dokumentów okresowych"
+                activeId={filter}
+                onChange={handleSetFilter}
+                tabs={[
+                  { id: 'all', label: 'Wszystkie', count: invoices.length },
                   {
                     id: 'urgent',
                     label: 'Pilne',
                     count: overdueCount + warningCount,
                     urgent: overdueCount + warningCount > 0,
                   },
-                  { id: 'service', label: 'Serwisowe', count: serviceInvoicesCount, urgent: false },
-                  {
-                    id: 'periodic',
-                    label: 'Okresowe',
-                    count: periodicInvoicesCount,
-                    urgent: false,
-                  },
-                ] as Array<{
-                  id: CategoryFilter;
-                  label: string;
-                  count: number;
-                  urgent: boolean;
-                }>
-              ).map((tab) => {
-                const active = filter === tab.id;
-                return (
-                  <button
-                    key={tab.id}
-                    type="button"
-                    aria-pressed={active}
-                    onClick={() => handleSetFilter(tab.id)}
-                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border text-xs transition-colors whitespace-nowrap cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1D1E20]/30 ${
-                      active
-                        ? 'bg-[#1D1E20] text-white border-[#1D1E20] font-semibold shadow-xs'
-                        : 'bg-white text-[#374151] border-[#D4D6DA] font-medium hover:bg-[#F4F5F7] hover:border-[#B9BDC4] hover:text-[#1D1E20]'
-                    }`}
-                  >
-                    <span>{tab.label}</span>
-                    <span
-                      className={`inline-flex items-center justify-center min-w-[20px] px-1.5 py-0.5 rounded font-mono tabular-nums text-[11px] font-semibold leading-none ${
-                        active
-                          ? 'bg-white/20 text-white'
-                          : tab.urgent
-                            ? 'bg-[#FEF2F2] text-[#B91C1C]'
-                            : 'bg-[#F3F4F6] text-[#4B5563]'
-                      }`}
-                    >
-                      {formatNumberPl(tab.count)}
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
+                  { id: 'service', label: 'Serwisowe', count: serviceInvoicesCount },
+                  { id: 'periodic', label: 'Okresowe', count: periodicInvoicesCount },
+                ]}
+              />
+            }
+          />
 
-          <div className="overflow-x-auto">
-            <table className="w-full min-w-[900px] text-left border-collapse">
-              <thead>
-                <tr className="border-b border-[#E4E5E7] bg-[#F9FAFB] text-xs font-semibold text-[#374151]">
-                  <th className="py-3.5 px-5">Klient i tytuł dokumentu</th>
-                  <th className="py-3.5 px-4">Typ, cykl i pakiet</th>
-                  <th className="py-3.5 px-4 text-right">Kwota netto</th>
-                  <th className="py-3.5 px-4">Ostatnia faktura</th>
-                  <th className="py-3.5 px-4">Następny termin</th>
-                  <th className="py-3.5 px-5 text-right">Akcje</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-[#ECEEF1]">
-                {filtered.length === 0 ? (
-                  <tr>
-                    <td colSpan={6} className="py-10 px-5 text-center text-sm font-medium text-[#4B5563]">
-                      Brak harmonogramów pasujących do wybranych kryteriów.
-                    </td>
-                  </tr>
-                ) : (
-                  filtered.map(({ invoice, eval: ev }) => {
-                    const statusTone: InvoiceBadgeTone =
-                      invoice.status !== 'active'
-                        ? 'neutral'
-                        : ev.urgency === 'overdue'
-                          ? 'danger'
-                          : ev.urgency === 'warning'
-                            ? 'warning'
-                            : 'success';
+          {filtered.length === 0 ? (
+            <EmptyState
+              icon={FileText}
+              title="Brak harmonogramów pasujących do wybranych kryteriów"
+              description="Zmień frazę wyszukiwania lub przełącz zakładkę filtru."
+              actions={
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSearch('');
+                    handleSetFilter('all');
+                  }}
+                  className="h-9 px-3.5 text-xs font-medium text-[#374151] bg-white border border-[#D4D6DA] hover:bg-[#F6F6F7] rounded-md cursor-pointer"
+                >
+                  Wyczyść filtry
+                </button>
+              }
+            />
+          ) : (
+            <>
+              {/* Desktop Table */}
+              <div className="hidden md:block overflow-x-auto">
+                <table className="w-full min-w-[900px] text-left border-collapse">
+                  <thead>
+                    <tr className="border-b border-[#E4E5E7] bg-[#F9FAFB] text-[11px] font-semibold uppercase tracking-wide text-[#4B5563]">
+                      <SortableHeader
+                        label="Klient i tytuł dokumentu"
+                        sortKey="clientName"
+                        sort={sort}
+                        onSort={(k) => setSort((prev) => toggleSortState(prev, k))}
+                        className="py-3 px-5 whitespace-nowrap"
+                      />
+                      <th className="py-3 px-4 whitespace-nowrap">Typ, cykl i pakiet</th>
+                      <SortableHeader
+                        label="Kwota netto"
+                        sortKey="netAmountPln"
+                        sort={sort}
+                        onSort={(k) => setSort((prev) => toggleSortState(prev, k, 'desc'))}
+                        align="right"
+                        className="py-3 px-4 text-right whitespace-nowrap"
+                      />
+                      <th className="py-3 px-4 whitespace-nowrap">Ostatnia faktura</th>
+                      <SortableHeader
+                        label="Następny termin"
+                        sortKey="nextDueDate"
+                        sort={sort}
+                        onSort={(k) => setSort((prev) => toggleSortState(prev, k))}
+                        className="py-3 px-4 whitespace-nowrap"
+                      />
+                      <th className="py-3 px-5 text-right whitespace-nowrap">Akcje</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#ECEEF1]">
+                    {paginated.map(({ invoice, eval: ev }) => {
+                      const statusTone: StatusTone =
+                        invoice.status !== 'active'
+                          ? 'neutral'
+                          : ev.urgency === 'overdue'
+                            ? 'danger'
+                            : ev.urgency === 'warning'
+                              ? 'warning'
+                              : 'success';
 
-                    return (
-                      <tr key={invoice.id} className="hover:bg-[#F9FAFB] transition-colors">
-                        {/* Column 1: Client & Document Title separated cleanly from Contract metadata */}
-                        <td className="py-4 px-5 align-top">
-                          <p className="font-display text-sm font-bold text-[#1D1E20] leading-snug">
-                            {invoice.clientName}
-                          </p>
-                          <p className="text-[13px] font-medium text-[#374151] mt-0.5 leading-snug">
-                            {invoice.title}
-                          </p>
-                          {invoice.contractNumber && (
-                            <span className="inline-flex items-center px-2 py-0.5 mt-1.5 rounded bg-[#F3F4F6] border border-[#E5E7EB] font-mono text-[11px] font-semibold text-[#374151] whitespace-nowrap">
-                              Umowa: {invoice.contractNumber}
-                            </span>
-                          )}
-                        </td>
-
-                        {/* Column 2: Type, Cycle, Support Package */}
-                        <td className="py-4 px-4 align-top whitespace-nowrap">
-                          <p className="text-[13px] font-semibold text-[#1D1E20] leading-snug">
-                            {getInvoiceCategoryLabel(invoice.invoiceCategory)}
-                          </p>
-                          <p className="text-xs font-medium text-[#4B5563] mt-0.5">
-                            {getBillingCycleLabel(invoice.billingCycle)}
-                          </p>
-                          {invoice.monthlySupportHoursLimit && invoice.monthlySupportHoursLimit > 0 ? (
-                            <span className="inline-flex items-center px-2 py-0.5 mt-1.5 rounded bg-[#F3F4F6] border border-[#E5E7EB] font-mono tabular-nums text-[11px] font-semibold text-[#374151]">
-                              Pakiet: {formatHours(invoice.monthlySupportHoursLimit)}/mies.
-                            </span>
-                          ) : null}
-                        </td>
-
-                        {/* Column 3: Net Amount */}
-                        <td className="py-4 px-4 align-top text-right font-mono tabular-nums text-sm font-bold text-[#1D1E20] whitespace-nowrap">
-                          {formatPln(invoice.netAmountPln)}
-                        </td>
-
-                        {/* Column 4: Last Issued Invoice */}
-                        <td className="py-4 px-4 align-top font-mono tabular-nums whitespace-nowrap">
-                          <p className="text-xs font-semibold text-[#1D1E20] whitespace-nowrap">
-                            {invoice.lastInvoiceNumber || '—'}
-                          </p>
-                          <p className="text-xs font-medium text-[#4B5563] mt-1">
-                            {invoice.lastIssuedDate ? formatPlDate(invoice.lastIssuedDate) : 'Brak wpisu'}
-                          </p>
-                        </td>
-
-                        {/* Column 5: Next Due Date + Unified Semantic Status Badge */}
-                        <td className="py-4 px-4 align-top whitespace-nowrap">
-                          <p className="font-mono tabular-nums text-xs font-bold text-[#1D1E20]">
-                            {formatPlDate(invoice.nextDueDate)}
-                          </p>
-                          <span
-                            className={`mt-1.5 inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md border text-xs font-semibold leading-5 whitespace-nowrap ${getInvoiceBadgeClass(
-                              statusTone
-                            )}`}
-                          >
-                            <span
-                              className={`w-1.5 h-1.5 rounded-full shrink-0 ${getInvoiceDotClass(
-                                statusTone
-                              )}`}
-                              aria-hidden="true"
-                            />
-                            {ev.summaryText}
-                          </span>
-                        </td>
-
-                        {/* Column 6: Primary Action clearly separated from spaced icon actions */}
-                        <td className="py-4 px-5 align-top text-right whitespace-nowrap">
-                          <div className="inline-flex items-center justify-end gap-2">
-                            {invoice.status === 'active' && (
-                              <button
-                                type="button"
-                                onClick={() => openIssueModal(invoice)}
-                                className="h-8 inline-flex items-center gap-1.5 px-3 text-xs font-semibold text-[#1D1E20] bg-white border border-[#D4D6DA] hover:border-[#047857] hover:bg-[#ECFDF5]/60 rounded-md transition-colors cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1D1E20]/25"
-                              >
-                                <CheckCircle2 className="w-3.5 h-3.5 text-[#047857]" aria-hidden="true" />
-                                <span>Wystawiono</span>
-                              </button>
+                      return (
+                        <tr key={invoice.id} className="hover:bg-[#F9FAFB] transition-colors">
+                          <td className="py-4 px-5 align-top">
+                            <p className="font-display text-sm font-bold text-[#1D1E20] leading-snug">
+                              {invoice.clientName}
+                            </p>
+                            <p className="text-[13px] font-medium text-[#374151] mt-0.5 leading-snug">
+                              {invoice.title}
+                            </p>
+                            {invoice.contractNumber && (
+                              <span className="inline-flex items-center px-2 py-0.5 mt-1.5 rounded bg-[#F3F4F6] border border-[#E5E7EB] font-mono text-[11px] font-semibold text-[#374151] whitespace-nowrap">
+                                Umowa: {invoice.contractNumber}
+                              </span>
                             )}
+                          </td>
 
-                            {invoice.status === 'active' && (
-                              <span
-                                className="w-px h-5 bg-[#E4E5E7] mx-0.5"
-                                aria-hidden="true"
-                              />
-                            )}
+                          <td className="py-4 px-4 align-top whitespace-nowrap">
+                            <p className="text-[13px] font-semibold text-[#1D1E20] leading-snug">
+                              {getInvoiceCategoryLabel(invoice.invoiceCategory)}
+                            </p>
+                            <p className="text-xs font-medium text-[#4B5563] mt-0.5">
+                              {getBillingCycleLabel(invoice.billingCycle)}
+                            </p>
+                            {invoice.monthlySupportHoursLimit && invoice.monthlySupportHoursLimit > 0 ? (
+                              <span className="inline-flex items-center px-2 py-0.5 mt-1.5 rounded bg-[#F3F4F6] border border-[#E5E7EB] font-mono tabular-nums text-[11px] font-semibold text-[#374151]">
+                                Pakiet: {formatHours(invoice.monthlySupportHoursLimit)}/mies.
+                              </span>
+                            ) : null}
+                          </td>
 
-                            <div className="inline-flex items-center gap-1.5">
-                              {onSendReminderEmail && (
+                          <td className="py-4 px-4 align-top text-right font-mono tabular-nums text-sm font-bold text-[#1D1E20] whitespace-nowrap">
+                            {formatPln(invoice.netAmountPln)}
+                          </td>
+
+                          <td className="py-4 px-4 align-top font-mono tabular-nums whitespace-nowrap">
+                            <p className="text-xs font-semibold text-[#1D1E20] whitespace-nowrap">
+                              {invoice.lastInvoiceNumber || '—'}
+                            </p>
+                            <p className="text-xs font-medium text-[#4B5563] mt-1">
+                              {invoice.lastIssuedDate ? formatPlDate(invoice.lastIssuedDate) : 'Brak wpisu'}
+                            </p>
+                          </td>
+
+                          <td className="py-4 px-4 align-top whitespace-nowrap">
+                            <p className="font-mono tabular-nums text-xs font-bold text-[#1D1E20]">
+                              {formatPlDate(invoice.nextDueDate)}
+                            </p>
+                            <div className="mt-1.5">
+                              <StatusBadge label={ev.summaryText} tone={statusTone} dot />
+                            </div>
+                          </td>
+
+                          <td className="py-4 px-5 align-top text-right whitespace-nowrap">
+                            <div className="inline-flex items-center justify-end gap-2">
+                              {invoice.status === 'active' && (
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={() => openIssueModal(invoice)}
+                                    className="h-8 inline-flex items-center gap-1.5 px-3 text-xs font-semibold text-[#1D1E20] bg-white border border-[#D4D6DA] hover:border-[#047857] hover:bg-[#ECFDF5]/60 rounded-md transition-colors cursor-pointer whitespace-nowrap"
+                                  >
+                                    <CheckCircle2 className="w-3.5 h-3.5 text-[#047857]" aria-hidden="true" />
+                                    <span>Wystawiono</span>
+                                  </button>
+                                  <span className="w-px h-5 bg-[#E4E5E7] mx-0.5" aria-hidden="true" />
+                                </>
+                              )}
+
+                              <div className="inline-flex items-center gap-1.5">
+                                {onSendReminderEmail && (
+                                  <button
+                                    type="button"
+                                    onClick={() => onSendReminderEmail(invoice)}
+                                    className="w-8 h-8 inline-flex items-center justify-center rounded-md border border-[#E5E7EB] bg-white text-[#4B5563] hover:text-[#1D1E20] hover:border-[#D4D6DA] hover:bg-[#F4F5F7] transition-colors cursor-pointer"
+                                    title="Wyślij przypomnienie e-mail (Gmail)"
+                                    aria-label={`Wyślij przypomnienie e-mail dla ${invoice.clientName}`}
+                                  >
+                                    <Mail className="w-4 h-4" aria-hidden="true" />
+                                  </button>
+                                )}
                                 <button
                                   type="button"
-                                  onClick={() => onSendReminderEmail(invoice)}
-                                  className="w-8 h-8 inline-flex items-center justify-center rounded-md border border-[#E5E7EB] bg-white text-[#4B5563] hover:text-[#1D1E20] hover:border-[#D4D6DA] hover:bg-[#F4F5F7] transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1D1E20]/25"
-                                  title="Wyślij przypomnienie e-mail (Gmail)"
-                                  aria-label={`Wyślij przypomnienie e-mail dla ${invoice.clientName}`}
+                                  onClick={() => openEdit(invoice)}
+                                  className="w-8 h-8 inline-flex items-center justify-center rounded-md border border-[#E5E7EB] bg-white text-[#4B5563] hover:text-[#1D1E20] hover:border-[#D4D6DA] hover:bg-[#F4F5F7] transition-colors cursor-pointer"
+                                  title="Edytuj harmonogram"
+                                  aria-label={`Edytuj harmonogram dla ${invoice.clientName}`}
                                 >
-                                  <Mail className="w-4 h-4" aria-hidden="true" />
+                                  <Edit3 className="w-4 h-4" aria-hidden="true" />
                                 </button>
-                              )}
-                              <button
-                                type="button"
-                                onClick={() => openEdit(invoice)}
-                                className="w-8 h-8 inline-flex items-center justify-center rounded-md border border-[#E5E7EB] bg-white text-[#4B5563] hover:text-[#1D1E20] hover:border-[#D4D6DA] hover:bg-[#F4F5F7] transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1D1E20]/25"
-                                title="Edytuj harmonogram"
-                                aria-label={`Edytuj harmonogram dla ${invoice.clientName}`}
-                              >
-                                <Edit3 className="w-4 h-4" aria-hidden="true" />
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => onDeleteInvoice(invoice.id)}
-                                className="w-8 h-8 inline-flex items-center justify-center rounded-md border border-[#E5E7EB] bg-white text-[#4B5563] hover:text-[#B91C1C] hover:border-[#FECACA] hover:bg-[#FEF2F2] transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#B91C1C]/25"
-                                title="Usuń harmonogram"
-                                aria-label={`Usuń harmonogram dla ${invoice.clientName}`}
-                              >
-                                <Trash2 className="w-4 h-4" aria-hidden="true" />
-                              </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setDeleteTarget(invoice)}
+                                  className="w-8 h-8 inline-flex items-center justify-center rounded-md border border-[#E5E7EB] bg-white text-[#4B5563] hover:text-[#B91C1C] hover:border-[#FECACA] hover:bg-[#FEF2F2] transition-colors cursor-pointer"
+                                  title="Usuń harmonogram"
+                                  aria-label={`Usuń harmonogram dla ${invoice.clientName}`}
+                                >
+                                  <Trash2 className="w-4 h-4" aria-hidden="true" />
+                                </button>
+                              </div>
                             </div>
-                          </div>
-                        </td>
-                      </tr>
-                    );
-                  })
-                )}
-              </tbody>
-            </table>
-          </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+
+              {/* Mobile Card Layout (< md) */}
+              <div className="md:hidden divide-y divide-[#ECEEF1]">
+                {paginated.map(({ invoice, eval: ev }) => {
+                  const statusTone: StatusTone =
+                    invoice.status !== 'active'
+                      ? 'neutral'
+                      : ev.urgency === 'overdue'
+                        ? 'danger'
+                        : ev.urgency === 'warning'
+                          ? 'warning'
+                          : 'success';
+                  return (
+                    <div key={invoice.id} className="p-4 space-y-2.5">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <p className="font-display text-sm font-bold text-[#1D1E20]">
+                            {invoice.clientName}
+                          </p>
+                          <p className="text-xs text-[#374151] mt-0.5">{invoice.title}</p>
+                        </div>
+                        <span className="font-mono tabular-nums text-sm font-bold text-[#1D1E20] whitespace-nowrap">
+                          {formatPln(invoice.netAmountPln)}
+                        </span>
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                        <span className="font-mono tabular-nums text-[#4B5563]">
+                          Termin: <strong className="text-[#1D1E20]">{formatPlDate(invoice.nextDueDate)}</strong>
+                        </span>
+                        <StatusBadge label={ev.summaryText} tone={statusTone} dot />
+                      </div>
+
+                      <div className="flex items-center justify-between pt-2 border-t border-[#F5F6F8]">
+                        {invoice.status === 'active' ? (
+                          <button
+                            type="button"
+                            onClick={() => openIssueModal(invoice)}
+                            className="h-8 inline-flex items-center gap-1.5 px-3 text-xs font-semibold text-[#1D1E20] bg-white border border-[#D4D6DA] rounded-md cursor-pointer"
+                          >
+                            <CheckCircle2 className="w-3.5 h-3.5 text-[#047857]" />
+                            Wystawiono
+                          </button>
+                        ) : (
+                          <span className="text-xs text-[#6B7280]">{getBillingCycleLabel(invoice.billingCycle)}</span>
+                        )}
+                        <div className="inline-flex items-center gap-1.5">
+                          {onSendReminderEmail && (
+                            <button
+                              type="button"
+                              onClick={() => onSendReminderEmail(invoice)}
+                              aria-label="Wyślij e-mail"
+                              className="w-8 h-8 inline-flex items-center justify-center rounded-md border border-[#E5E7EB] text-[#4B5563] cursor-pointer"
+                            >
+                              <Mail className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => openEdit(invoice)}
+                            aria-label="Edytuj"
+                            className="w-8 h-8 inline-flex items-center justify-center rounded-md border border-[#E5E7EB] text-[#4B5563] cursor-pointer"
+                          >
+                            <Edit3 className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setDeleteTarget(invoice)}
+                            aria-label="Usuń"
+                            className="w-8 h-8 inline-flex items-center justify-center rounded-md border border-[#E5E7EB] text-[#4B5563] hover:text-[#B91C1C] cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              <Pagination
+                totalItems={filtered.length}
+                page={page}
+                pageSize={pageSize}
+                onPageChange={setPage}
+                onPageSizeChange={setPageSize}
+                itemLabel="harmonogramów"
+              />
+            </>
+          )}
         </section>
       )}
+
+      {/* Confirm Delete Invoice Schedule */}
+      <ConfirmDialog
+        open={Boolean(deleteTarget)}
+        title="Usunąć harmonogram faktury?"
+        description={
+          deleteTarget
+            ? `Czy na pewno chcesz usunąć harmonogram "${deleteTarget.title}" dla klienta ${deleteTarget.clientName}? Tej operacji nie można cofnąć.`
+            : ''
+        }
+        confirmLabel="Usuń harmonogram"
+        busy={deletingBusy}
+        onCancel={() => setDeleteTarget(null)}
+        onConfirm={async () => {
+          if (!deleteTarget) return;
+          setDeletingBusy(true);
+          try {
+            await onDeleteInvoice(deleteTarget.id);
+            setDeleteTarget(null);
+          } finally {
+            setDeletingBusy(false);
+          }
+        }}
+      />
+
+      {/* Confirm Discard Unsaved Changes */}
+      <ConfirmDialog
+        open={discardDialogOpen}
+        title="Porzucić niezapisane zmiany?"
+        description="W formularzu dokumentu okresowego wprowadzono zmiany, które nie zostały zapisane. Czy na pewno chcesz zamknąć okno?"
+        confirmLabel="Odrzuć zmiany"
+        cancelLabel="Wróć do edycji"
+        onCancel={() => setDiscardDialogOpen(false)}
+        onConfirm={() => {
+          setDiscardDialogOpen(false);
+          setModalOpen(false);
+        }}
+      />
 
       {/* Confirm Invoice Issued Modal */}
       {issuingInvoice && (
@@ -697,7 +812,7 @@ export function RecurringInvoicesView({
           className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4"
           role="dialog"
           aria-modal="true"
-          onClick={() => setIssuingInvoice(null)}
+          onClick={() => !issuingBusy && setIssuingInvoice(null)}
         >
           <div
             className="bg-white border border-[#E4E5E7] rounded-lg w-full max-w-md overflow-hidden"
@@ -709,8 +824,10 @@ export function RecurringInvoicesView({
               </h3>
               <button
                 type="button"
+                disabled={issuingBusy}
                 onClick={() => setIssuingInvoice(null)}
                 className="p-1 text-[#6B7280] hover:text-[#1D1E20] cursor-pointer"
+                aria-label="Zamknij okno"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -766,6 +883,7 @@ export function RecurringInvoicesView({
               <div className="pt-2 flex justify-end gap-2">
                 <button
                   type="button"
+                  disabled={issuingBusy}
                   onClick={() => setIssuingInvoice(null)}
                   className="px-4 py-2 text-xs font-medium text-[#333333] border border-[#D4D6DA] rounded-md cursor-pointer"
                 >
@@ -790,7 +908,7 @@ export function RecurringInvoicesView({
           className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4"
           role="dialog"
           aria-modal="true"
-          onClick={() => setModalOpen(false)}
+          onClick={requestCloseModal}
         >
           <div
             className="bg-white border border-[#E4E5E7] rounded-lg w-full max-w-2xl max-h-[90vh] flex flex-col overflow-hidden"
@@ -802,8 +920,9 @@ export function RecurringInvoicesView({
               </h3>
               <button
                 type="button"
-                onClick={() => setModalOpen(false)}
+                onClick={requestCloseModal}
                 className="p-1.5 text-[#6B7280] hover:text-[#1D1E20] cursor-pointer"
+                aria-label="Zamknij okno"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -811,7 +930,10 @@ export function RecurringInvoicesView({
 
             <form onSubmit={handleSubmit} className="p-6 overflow-y-auto space-y-4">
               {formError && (
-                <div className="p-3 rounded-md bg-red-50 border border-red-200 text-xs text-red-800">
+                <div
+                  role="alert"
+                  className="p-3 rounded-md bg-[#FEF2F2] border border-[#FECACA] text-xs text-[#B91C1C]"
+                >
                   {formError}
                 </div>
               )}
@@ -1006,14 +1128,14 @@ export function RecurringInvoicesView({
                   maxLength={1000}
                   value={form.notes}
                   onChange={(e) => setForm({ ...form, notes: e.target.value })}
-                  className="w-full p-3 text-sm bg-white border border-[#D4D6DA] rounded-md text-[#1D1E20] focus:outline-none focus:border-[#E22322]"
+                  className="w-full p-3 text-sm bg-white border border-[#D4D6DA] rounded-md text-[#1D1E20] focus:outline-none focus:border-[#1D1E20]"
                 />
               </div>
 
               <div className="pt-3 border-t border-[#E4E5E7] flex justify-end gap-2">
                 <button
                   type="button"
-                  onClick={() => setModalOpen(false)}
+                  onClick={requestCloseModal}
                   className="px-4 py-2 text-xs font-medium text-[#333333] border border-[#D4D6DA] rounded-md cursor-pointer"
                 >
                   Anuluj

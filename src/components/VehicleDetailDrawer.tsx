@@ -528,9 +528,9 @@ export function VehicleDetailDrawer({
                     type="button"
                     disabled={isLockedArchived}
                     onClick={() => openServiceForm('oil')}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-[#333333] hover:bg-[#1D1E20] disabled:opacity-40 rounded-md transition-colors cursor-pointer"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold add-btn-secondary disabled:opacity-40 rounded-md transition-colors cursor-pointer"
                   >
-                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    <CheckCircle2 className="w-3.5 h-3.5 text-[var(--color-add-red)]" />
                     Zarejestruj wymianę oleju
                   </button>
                   <button
@@ -601,9 +601,9 @@ export function VehicleDetailDrawer({
                     type="button"
                     disabled={isLockedArchived}
                     onClick={() => openServiceForm('inspection')}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-[#333333] hover:bg-[#1D1E20] disabled:opacity-40 rounded-md transition-colors cursor-pointer"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold add-btn-secondary disabled:opacity-40 rounded-md transition-colors cursor-pointer"
                   >
-                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    <CheckCircle2 className="w-3.5 h-3.5 text-[var(--color-add-red)]" />
                     Zarejestruj przegląd
                   </button>
                   <button
@@ -675,9 +675,9 @@ export function VehicleDetailDrawer({
                     type="button"
                     disabled={isLockedArchived}
                     onClick={() => openServiceForm('insurance')}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-[#333333] hover:bg-[#1D1E20] disabled:opacity-40 rounded-md transition-colors cursor-pointer"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold add-btn-secondary disabled:opacity-40 rounded-md transition-colors cursor-pointer"
                   >
-                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    <CheckCircle2 className="w-3.5 h-3.5 text-[var(--color-add-red)]" />
                     Odnów polisę
                   </button>
                   <button
@@ -899,7 +899,7 @@ export function VehicleDetailDrawer({
                         savingMileage ||
                         Number(mileageInput) === vehicle.currentMileage
                       }
-                      className="h-9 px-4 text-xs font-medium text-white bg-[#333333] hover:bg-[#1D1E20] disabled:opacity-40 rounded-md transition-colors cursor-pointer whitespace-nowrap"
+                      className="h-9 px-4 text-xs font-semibold add-btn-primary disabled:opacity-40 rounded-md transition-colors cursor-pointer whitespace-nowrap"
                     >
                       {savingMileage ? 'Zapis...' : 'Zapisz przebieg'}
                     </button>
@@ -1010,7 +1010,7 @@ export function VehicleDetailDrawer({
                     <button
                       type="submit"
                       disabled={savingRem || isLockedArchived}
-                      className="px-4 py-2 text-xs font-medium text-white bg-[#333333] hover:bg-[#1D1E20] disabled:opacity-40 rounded-md cursor-pointer"
+                      className="px-4 py-2 text-xs font-semibold add-btn-primary disabled:opacity-40 rounded-md transition-colors cursor-pointer"
                     >
                       {savingRem ? 'Zapisywanie...' : 'Zapisz reguły alertów'}
                     </button>

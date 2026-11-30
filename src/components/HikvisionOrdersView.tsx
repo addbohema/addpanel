@@ -12,7 +12,6 @@ import {
   Mail,
   Pencil,
   Plus,
-  Search,
   Settings,
   Share2,
   Trash2,
@@ -40,6 +39,16 @@ import {
 } from '../utils/adminUtils';
 import { matchRecordToCompany } from '../utils/companyMetrics';
 import { CompanySelectField } from './CompanySelectField';
+import {
+  ConfirmDialog,
+  EmptyState,
+  LoadingState,
+  PageHeader,
+  PageTabs,
+  PageToolbar,
+  Pagination,
+  SearchInput,
+} from './ui';
 
 export type HikvisionTabFilter = 'active' | 'watch' | 'completed';
 
@@ -80,7 +89,7 @@ interface OrderRowProps {
   companies: CompanyRecord[];
   settings: HikvisionSettings;
   onPatch: (id: string, patch: HikvisionOrderPatch) => Promise<void>;
-  onDelete: (id: string) => Promise<void>;
+  onRequestDelete: (order: HikvisionOrder) => void;
   onNotifyBoss: (order: HikvisionOrder) => void;
   onOpenShareModal: (order: HikvisionOrder) => void;
 }
@@ -90,7 +99,7 @@ function HikvisionOrderRow({
   companies,
   settings,
   onPatch,
-  onDelete,
+  onRequestDelete,
   onNotifyBoss,
   onOpenShareModal,
 }: OrderRowProps) {
@@ -104,7 +113,6 @@ function HikvisionOrderRow({
   const [editingOffer, setEditingOffer] = useState(!order.offerCode);
   const [editingSap, setEditingSap] = useState(!order.sapNumber);
   const [copiedKey, setCopiedKey] = useState<'code' | 'sap' | null>(null);
-  const [confirmDelete, setConfirmDelete] = useState(false);
   const [busy, setBusy] = useState(false);
 
   const linkedCompany = useMemo(
@@ -295,62 +303,41 @@ function HikvisionOrderRow({
 
         {/* Mobile Actions */}
         <div className="shrink-0 flex items-center gap-1 lg:hidden">
-          {confirmDelete ? (
-            <div className="flex items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => void onDelete(order.id)}
-                className="px-2 py-1 text-xs font-medium text-white bg-[#E22322] hover:bg-[#C61D1C] rounded cursor-pointer"
-              >
-                Usuń
-              </button>
-              <button
-                type="button"
-                onClick={() => setConfirmDelete(false)}
-                className="text-xs text-[#6B7280] hover:text-[#1D1E20] cursor-pointer"
-              >
-                Anuluj
-              </button>
-            </div>
-          ) : (
-            <>
-              <button
-                type="button"
-                onClick={() => onOpenShareModal(order)}
-                className={`p-1.5 rounded cursor-pointer ${
-                  order.publicTrackingToken
-                    ? 'text-emerald-700 hover:bg-emerald-50'
-                    : 'text-[#6B7280] hover:text-[#1D1E20]'
-                }`}
-                aria-label="Udostępnij link do śledzenia"
-                title={
-                  order.publicTrackingToken
-                    ? 'Link do śledzenia aktywny — zarządzaj lub wyślij'
-                    : 'Udostępnij link do śledzenia dla klienta / obcych'
-                }
-              >
-                <Share2 className="w-3.5 h-3.5" />
-              </button>
-              <button
-                type="button"
-                onClick={() => setEditingMeta(true)}
-                className="p-1.5 text-[#6B7280] hover:text-[#1D1E20] rounded cursor-pointer"
-                aria-label="Edytuj ZD i notatkę"
-                title="Edytuj ZD i notatkę"
-              >
-                <Pencil className="w-3.5 h-3.5" />
-              </button>
-              <button
-                type="button"
-                onClick={() => setConfirmDelete(true)}
-                className="p-1.5 text-[#6B7280] hover:text-[#E22322] rounded cursor-pointer"
-                aria-label="Usuń"
-                title="Usuń"
-              >
-                <Trash2 className="w-4 h-4" />
-              </button>
-            </>
-          )}
+          <button
+            type="button"
+            onClick={() => onOpenShareModal(order)}
+            className={`p-1.5 rounded cursor-pointer ${
+              order.publicTrackingToken
+                ? 'text-emerald-700 hover:bg-emerald-50'
+                : 'text-[#6B7280] hover:text-[#1D1E20]'
+            }`}
+            aria-label="Udostępnij link do śledzenia"
+            title={
+              order.publicTrackingToken
+                ? 'Link do śledzenia aktywny — zarządzaj lub wyślij'
+                : 'Udostępnij link do śledzenia dla klienta / obcych'
+            }
+          >
+            <Share2 className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={() => setEditingMeta(true)}
+            className="p-1.5 text-[#6B7280] hover:text-[#1D1E20] rounded cursor-pointer"
+            aria-label="Edytuj ZD i notatkę"
+            title="Edytuj ZD i notatkę"
+          >
+            <Pencil className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={() => onRequestDelete(order)}
+            className="p-1.5 text-[#6B7280] hover:text-[#E22322] rounded cursor-pointer"
+            aria-label={`Usuń zamówienie ${order.zdNumber}`}
+            title="Usuń"
+          >
+            <Trash2 className="w-4 h-4" />
+          </button>
         </div>
       </div>
 
@@ -568,62 +555,43 @@ function HikvisionOrderRow({
 
       {/* Column 5: Akcje (Desktop) */}
       <div className="hidden lg:flex lg:justify-end">
-        {confirmDelete ? (
-          <div className="flex flex-col items-end gap-1">
-            <button
-              type="button"
-              onClick={() => void onDelete(order.id)}
-              className="px-2 py-1 text-xs font-medium text-white bg-[#E22322] hover:bg-[#C61D1C] rounded whitespace-nowrap cursor-pointer"
-            >
-              Usuń
-            </button>
-            <button
-              type="button"
-              onClick={() => setConfirmDelete(false)}
-              className="text-[11px] text-[#6B7280] hover:text-[#1D1E20] cursor-pointer"
-            >
-              Anuluj
-            </button>
-          </div>
-        ) : (
-          <div className="flex items-center gap-1">
-            <button
-              type="button"
-              onClick={() => onOpenShareModal(order)}
-              className={`p-1.5 rounded-md cursor-pointer ${
-                order.publicTrackingToken
-                  ? 'text-emerald-700 bg-emerald-50 hover:bg-emerald-100'
-                  : 'text-[#6B7280] hover:text-[#1D1E20] hover:bg-[#F6F6F7]'
-              }`}
-              aria-label="Udostępnij link do śledzenia"
-              title={
-                order.publicTrackingToken
-                  ? 'Aktywny link do śledzenia — kliknij, aby skopiować lub wysłać'
-                  : 'Udostępnij link do śledzenia zamówienia dla obcych'
-              }
-            >
-              <Share2 className="w-3.5 h-3.5" />
-            </button>
-            <button
-              type="button"
-              onClick={() => setEditingMeta(true)}
-              className="p-1.5 text-[#6B7280] hover:text-[#1D1E20] rounded-md hover:bg-[#F6F6F7] cursor-pointer"
-              aria-label="Edytuj ZD i notatkę"
-              title="Edytuj ZD i notatkę"
-            >
-              <Pencil className="w-3.5 h-3.5" />
-            </button>
-            <button
-              type="button"
-              onClick={() => setConfirmDelete(true)}
-              className="p-1.5 text-[#6B7280] hover:text-[#E22322] rounded-md hover:bg-red-50 cursor-pointer"
-              aria-label="Usuń"
-              title="Usuń"
-            >
-              <Trash2 className="w-4 h-4" />
-            </button>
-          </div>
-        )}
+        <div className="flex items-center gap-1">
+          <button
+            type="button"
+            onClick={() => onOpenShareModal(order)}
+            className={`p-1.5 rounded-md cursor-pointer ${
+              order.publicTrackingToken
+                ? 'text-emerald-700 bg-emerald-50 hover:bg-emerald-100'
+                : 'text-[#6B7280] hover:text-[#1D1E20] hover:bg-[#F6F6F7]'
+            }`}
+            aria-label="Udostępnij link do śledzenia"
+            title={
+              order.publicTrackingToken
+                ? 'Aktywny link do śledzenia — kliknij, aby skopiować lub wysłać'
+                : 'Udostępnij link do śledzenia zamówienia dla obcych'
+            }
+          >
+            <Share2 className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={() => setEditingMeta(true)}
+            className="p-1.5 text-[#6B7280] hover:text-[#1D1E20] rounded-md hover:bg-[#F6F6F7] cursor-pointer"
+            aria-label="Edytuj ZD i notatkę"
+            title="Edytuj ZD i notatkę"
+          >
+            <Pencil className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={() => onRequestDelete(order)}
+            className="p-1.5 text-[#6B7280] hover:text-[#B91C1C] rounded-md hover:bg-[#FEF2F2] cursor-pointer"
+            aria-label={`Usuń zamówienie ${order.zdNumber}`}
+            title="Usuń"
+          >
+            <Trash2 className="w-4 h-4" />
+          </button>
+        </div>
       </div>
     </div>
   );
@@ -656,8 +624,12 @@ export function HikvisionOrdersView({
   };
 
   const [search, setSearch] = useState('');
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(25);
   const [addModalOpen, setAddModalOpen] = useState(false);
   const [settingsModalOpen, setSettingsModalOpen] = useState(false);
+  const [deleteTargetOrder, setDeleteTargetOrder] = useState<HikvisionOrder | null>(null);
+  const [deletingOrder, setDeletingOrder] = useState(false);
 
   // Share public tracking link modal state
   const [shareOrderId, setShareOrderId] = useState<string | null>(null);
@@ -762,6 +734,38 @@ export function HikvisionOrdersView({
     return searchedOrders.filter(isHikvisionOrderActive);
   }, [searchedOrders, activeTab]);
 
+  useEffect(() => {
+    setPage(1);
+  }, [activeTab, search]);
+
+  const paginatedOrders = useMemo(() => {
+    const start = (page - 1) * pageSize;
+    return visibleOrders.slice(start, start + pageSize);
+  }, [visibleOrders, page, pageSize]);
+
+  useEffect(() => {
+    if (!addModalOpen && !settingsModalOpen && !shareOrderId) return;
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (addModalOpen && !adding) setAddModalOpen(false);
+      else if (settingsModalOpen && !savingSettings) setSettingsModalOpen(false);
+      else if (shareOrderId && !shareBusy) setShareOrderId(null);
+    };
+    window.addEventListener('keydown', handleKey);
+    return () => window.removeEventListener('keydown', handleKey);
+  }, [addModalOpen, adding, settingsModalOpen, savingSettings, shareOrderId, shareBusy]);
+
+  const handleConfirmDeleteOrder = async () => {
+    if (!deleteTargetOrder) return;
+    setDeletingOrder(true);
+    try {
+      await onDeleteOrder(deleteTargetOrder.id);
+      setDeleteTargetOrder(null);
+    } finally {
+      setDeletingOrder(false);
+    }
+  };
+
   const handleCreateSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newZdNumber.trim()) {
@@ -822,56 +826,50 @@ export function HikvisionOrdersView({
   };
 
   return (
-    <div className="space-y-4">
-      {/* Header Row */}
-      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
-        <div>
-          <h2 className="font-display text-xl font-bold text-[#1D1E20] tracking-tight">
-            Zamówienia Hikvision (Subiekt GT ZD ↔ Portal Hika ↔ SAP)
-          </h2>
-          <p className="text-xs text-[#6B7280] mt-0.5">
-            Wpisz numer ZD, kod oferty z maila, odhaczaj etapy realizacji i dopisz numer SAP w Subiekcie.
-          </p>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2 shrink-0">
-          {orders.length === 0 && !loading && (
+    <div className="space-y-5">
+      <PageHeader
+        title="Zamówienia Hikvision"
+        description="Subiekt GT ZD ↔ Portal Hika ↔ SAP. Wpisz numer ZD, kod oferty z maila, odhaczaj etapy realizacji i dopisz numer SAP w Subiekcie."
+        actions={
+          <>
+            {orders.length === 0 && !loading && (
+              <button
+                type="button"
+                disabled={seeding}
+                onClick={onSeedSamples}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#333333] bg-white border border-[#D4D6DA] hover:bg-[#F6F6F7] rounded-md transition-colors disabled:opacity-50 cursor-pointer whitespace-nowrap"
+              >
+                <Database className="w-3.5 h-3.5" />
+                {seeding ? 'Ładowanie...' : 'Dane demo'}
+              </button>
+            )}
             <button
               type="button"
-              disabled={seeding}
-              onClick={onSeedSamples}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#333333] bg-white border border-[#D4D6DA] hover:bg-[#F6F6F7] rounded-md transition-colors disabled:opacity-50 cursor-pointer whitespace-nowrap"
-            >
-              <Database className="w-3.5 h-3.5" />
-              {seeding ? 'Ładowanie...' : 'Dane demo'}
-            </button>
-          )}
-          <button
-            type="button"
-            onClick={() => setSettingsModalOpen(true)}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#333333] bg-white border border-[#D4D6DA] hover:bg-[#F6F6F7] rounded-md transition-colors cursor-pointer whitespace-nowrap"
-            title="Ustawienia Hikvision (e-mail do prośby o nr SAP, portal Hika, kopia JSON)"
-          >
-            <Settings className="w-3.5 h-3.5" />
-            Ustawienia Hika
-          </button>
-          {orders.length > 0 && (
-            <button
-              type="button"
-              onClick={() => exportHikvisionOrdersCsv(orders)}
+              onClick={() => setSettingsModalOpen(true)}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#333333] bg-white border border-[#D4D6DA] hover:bg-[#F6F6F7] rounded-md transition-colors cursor-pointer whitespace-nowrap"
+              title="Ustawienia Hikvision (e-mail do prośby o nr SAP, portal Hika, kopia JSON)"
             >
-              <Download className="w-3.5 h-3.5" />
-              CSV
+              <Settings className="w-3.5 h-3.5" />
+              Ustawienia Hika
             </button>
-          )}
-        </div>
-      </div>
+            {orders.length > 0 && (
+              <button
+                type="button"
+                onClick={() => exportHikvisionOrdersCsv(orders)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#333333] bg-white border border-[#D4D6DA] hover:bg-[#F6F6F7] rounded-md transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <Download className="w-3.5 h-3.5" />
+                CSV
+              </button>
+            )}
+          </>
+        }
+      />
 
       {/* Top Alert Strip: Do pilnowania na Hiku */}
       {watchOrders.length > 0 && activeTab !== 'completed' && (
-        <div className="bg-red-50/40 border border-red-200 rounded-lg p-3.5 flex items-start gap-2.5 text-xs text-[#374151]">
-          <AlertCircle className="w-4 h-4 text-[#E22322] shrink-0 mt-0.5" />
+        <div className="bg-[#FEF2F2]/70 border border-[#FECACA] rounded-lg p-3.5 flex items-start gap-2.5 text-xs text-[#374151]">
+          <AlertCircle className="w-4 h-4 text-[#B91C1C] shrink-0 mt-0.5" />
           <p className="leading-relaxed">
             <strong className="text-[#1D1E20]">
               Do pilnowania na Hiku ({watchOrders.length}):
@@ -889,151 +887,151 @@ export function HikvisionOrdersView({
         </div>
       )}
 
-      {/* Tabs + Search Bar */}
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5">
-        <div className="inline-flex p-1 bg-[#E4E5E7]/70 rounded-lg self-start">
-          <button
-            type="button"
-            onClick={() => setActiveTab('active')}
-            className={`px-3.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
-              activeTab === 'active'
-                ? 'bg-white text-[#1D1E20] shadow-sm'
-                : 'text-[#4B5563] hover:text-[#1D1E20]'
-            }`}
-          >
-            Aktywne (<span className="font-mono tabular-nums">{activeCount}</span>)
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab('watch')}
-            className={`px-3.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
-              activeTab === 'watch'
-                ? 'bg-white text-[#E22322] shadow-sm'
-                : watchCount > 0
-                  ? 'text-[#E22322] hover:text-[#B81918]'
-                  : 'text-[#4B5563] hover:text-[#1D1E20]'
-            }`}
-          >
-            Do pilnowania (<span className="font-mono tabular-nums">{watchCount}</span>)
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab('completed')}
-            className={`px-3.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
-              activeTab === 'completed'
-                ? 'bg-white text-[#1D1E20] shadow-sm'
-                : 'text-[#4B5563] hover:text-[#1D1E20]'
-            }`}
-          >
-            Zakończone (<span className="font-mono tabular-nums">{completedCount}</span>)
-          </button>
-        </div>
-
-        <div className="relative flex-1 sm:max-w-sm lg:max-w-md">
-          <Search className="w-3.5 h-3.5 text-[#9CA3AF] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-          <input
-            type="text"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="Szukaj ZD, kodu, SAP lub notatki..."
-            aria-label="Szukaj zamówień"
-            className="w-full pl-8 pr-8 py-2 text-xs bg-white border border-[#D4D6DA] rounded-md text-[#1D1E20] placeholder:text-[#9CA3AF] focus:outline-none focus:border-[#E22322]"
-          />
-          {search && (
-            <button
-              type="button"
-              onClick={() => setSearch('')}
-              className="p-1 text-[#9CA3AF] hover:text-[#1D1E20] absolute right-1.5 top-1/2 -translate-y-1/2 cursor-pointer"
-              aria-label="Wyczyść wyszukiwanie"
-            >
-              <X className="w-3.5 h-3.5" />
-            </button>
-          )}
-        </div>
-      </div>
-
-      {/* Orders Table */}
-      {loading ? (
-        <div className="bg-white border border-[#E4E5E7] rounded-lg p-6 text-sm text-[#6B7280]">
-          Ładowanie zamówień...
-        </div>
-      ) : visibleOrders.length === 0 ? (
-        <div className="bg-white border border-[#E4E5E7] rounded-lg p-10 text-center space-y-3">
-          <p className="text-sm font-medium text-[#374151]">
-            {query
-              ? `Brak wyników dla „${search.trim()}” w tej zakładce`
-              : activeTab === 'watch'
-                ? 'Brak zamówień oczekujących na akceptację na portalu Hika'
-                : 'Brak zamówień na tej liście'}
-          </p>
-
-          {query ? (
-            <div className="flex flex-wrap items-center justify-center gap-2">
-              {activeTab !== 'active' && activeCount > 0 && (
-                <button
-                  type="button"
-                  onClick={() => setActiveTab('active')}
-                  className="px-3.5 py-1.5 text-xs font-medium text-white bg-[#1D1E20] hover:bg-[#333333] rounded-md cursor-pointer"
-                >
-                  Pokaż w Aktywnych ({activeCount})
-                </button>
-              )}
-              {activeTab !== 'completed' && completedCount > 0 && (
-                <button
-                  type="button"
-                  onClick={() => setActiveTab('completed')}
-                  className="px-3.5 py-1.5 text-xs font-medium text-white bg-[#1D1E20] hover:bg-[#333333] rounded-md cursor-pointer"
-                >
-                  Pokaż w Zakończonych ({completedCount})
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={() => setSearch('')}
-                className="px-3.5 py-1.5 text-xs font-medium text-[#374151] border border-[#D4D6DA] rounded-md hover:bg-[#F6F6F7] cursor-pointer"
-              >
-                Wyczyść szukanie
-              </button>
-            </div>
-          ) : (
-            activeTab === 'active' && (
-              <button
-                type="button"
-                onClick={() => setAddModalOpen(true)}
-                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-[#1D1E20] bg-white border border-[#D4D6DA] hover:bg-[#F6F6F7] rounded-md cursor-pointer"
-              >
-                <Plus className="w-4 h-4" />
-                Dodaj ZD
-              </button>
-            )
-          )}
-        </div>
-      ) : (
-        <div className="bg-white border border-[#E4E5E7] rounded-lg overflow-hidden divide-y divide-[#E4E5E7]">
-          <div
-            className={`hidden bg-[#FAFAFB] px-5 py-2.5 text-xs font-medium text-[#525866] ${GRID_COLS_CLASS}`}
-          >
-            <span>Zamówienie ZD</span>
-            <span>Kod oferty Hika</span>
-            <span>Realizacja</span>
-            <span>Numer SAP i Subiekt</span>
-            <span className="text-right">Akcje</span>
-          </div>
-
-          {visibleOrders.map((order) => (
-            <HikvisionOrderRow
-              key={order.id}
-              order={order}
-              companies={companies}
-              settings={settings}
-              onPatch={onPatchOrder}
-              onDelete={onDeleteOrder}
-              onNotifyBoss={onNotifyBoss}
-              onOpenShareModal={handleOpenShareModal}
+      {/* Main Orders Container */}
+      <section className="bg-white border border-[#E4E5E7] rounded-lg overflow-hidden">
+        <PageToolbar
+          left={
+            <PageTabs
+              ariaLabel="Status zamówień Hikvision"
+              activeId={activeTab}
+              onChange={setActiveTab}
+              tabs={[
+                { id: 'active', label: 'Aktywne', count: activeCount },
+                {
+                  id: 'watch',
+                  label: 'Do pilnowania',
+                  count: watchCount,
+                  urgent: watchCount > 0,
+                },
+                { id: 'completed', label: 'Zakończone', count: completedCount },
+              ]}
             />
-          ))}
-        </div>
-      )}
+          }
+          right={
+            <SearchInput
+              value={search}
+              onChange={setSearch}
+              placeholder="Szukaj ZD, kodu, SAP lub notatki..."
+              ariaLabel="Szukaj zamówień Hikvision"
+              className="w-full sm:w-72 lg:w-80"
+            />
+          }
+        />
+
+        {loading ? (
+          <div className="p-4">
+            <LoadingState variant="table" rows={5} />
+          </div>
+        ) : visibleOrders.length === 0 ? (
+          <EmptyState
+            title={
+              query
+                ? `Brak wyników dla „${search.trim()}” w tej zakładce`
+                : activeTab === 'watch'
+                  ? 'Brak zamówień oczekujących na akceptację na portalu Hika'
+                  : 'Brak zamówień na tej liście'
+            }
+            description={
+              query
+                ? 'Sprawdź inną zakładkę lub wyczyść frazę wyszukiwania.'
+                : 'Dodaj nowe zamówienie ZD, aby śledzić kody ofert Hika oraz numery SAP.'
+            }
+            actions={
+              query ? (
+                <>
+                  {activeTab !== 'active' && activeCount > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('active')}
+                      className="px-3.5 py-1.5 text-xs font-medium text-white bg-[#1D1E20] hover:bg-[#333333] rounded-md cursor-pointer"
+                    >
+                      Pokaż w Aktywnych ({activeCount})
+                    </button>
+                  )}
+                  {activeTab !== 'completed' && completedCount > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('completed')}
+                      className="px-3.5 py-1.5 text-xs font-medium text-white bg-[#1D1E20] hover:bg-[#333333] rounded-md cursor-pointer"
+                    >
+                      Pokaż w Zakończonych ({completedCount})
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setSearch('')}
+                    className="px-3.5 py-1.5 text-xs font-medium text-[#374151] border border-[#D4D6DA] rounded-md hover:bg-[#F6F6F7] cursor-pointer"
+                  >
+                    Wyczyść szukanie
+                  </button>
+                </>
+              ) : activeTab === 'active' ? (
+                <button
+                  type="button"
+                  onClick={() => setAddModalOpen(true)}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-[#1D1E20] bg-white border border-[#D4D6DA] hover:bg-[#F6F6F7] rounded-md cursor-pointer"
+                >
+                  <Plus className="w-4 h-4" />
+                  Dodaj ZD
+                </button>
+              ) : undefined
+            }
+          />
+        ) : (
+          <>
+            <div className="divide-y divide-[#ECEEF1]">
+              <div
+                className={`hidden bg-[#F9FAFB] px-5 py-2.5 text-[11px] font-semibold uppercase tracking-wide text-[#4B5563] ${GRID_COLS_CLASS}`}
+              >
+                <span>Zamówienie ZD</span>
+                <span>Kod oferty Hika</span>
+                <span>Realizacja</span>
+                <span>Numer SAP i Subiekt</span>
+                <span className="text-right">Akcje</span>
+              </div>
+
+              {paginatedOrders.map((order) => (
+                <HikvisionOrderRow
+                  key={order.id}
+                  order={order}
+                  companies={companies}
+                  settings={settings}
+                  onPatch={onPatchOrder}
+                  onRequestDelete={setDeleteTargetOrder}
+                  onNotifyBoss={onNotifyBoss}
+                  onOpenShareModal={handleOpenShareModal}
+                />
+              ))}
+            </div>
+
+            <Pagination
+              totalItems={visibleOrders.length}
+              page={page}
+              pageSize={pageSize}
+              onPageChange={setPage}
+              onPageSizeChange={setPageSize}
+              itemLabel="zamówień"
+            />
+          </>
+        )}
+      </section>
+
+      <ConfirmDialog
+        open={Boolean(deleteTargetOrder)}
+        title="Usunąć zamówienie Hikvision?"
+        description={
+          deleteTargetOrder
+            ? `Czy na pewno chcesz usunąć zamówienie „${deleteTargetOrder.zdNumber}”${
+                deleteTargetOrder.offerCode ? ` (oferta ${deleteTargetOrder.offerCode})` : ''
+              }? Tej operacji nie można cofnąć.`
+            : ''
+        }
+        confirmLabel="Usuń zamówienie"
+        variant="danger"
+        busy={deletingOrder}
+        onConfirm={handleConfirmDeleteOrder}
+        onCancel={() => !deletingOrder && setDeleteTargetOrder(null)}
+      />
 
       {/* Modal: Udostępnij link do śledzenia dla obcych */}
       {shareOrder && (
@@ -1495,18 +1493,18 @@ export function HikvisionOrdersView({
                 </div>
               </div>
 
-              <div className="flex justify-end gap-2 pt-3 border-t border-[#E4E5E7]">
+              <div className="flex justify-end gap-2 pt-3 border-t border-[var(--color-add-border)]">
                 <button
                   type="button"
                   onClick={() => setSettingsModalOpen(false)}
-                  className="px-4 py-2 text-xs font-medium text-[#374151] border border-[#D4D6DA] rounded-md hover:bg-[#F6F6F7] cursor-pointer"
+                  className="px-4 py-2 text-xs font-medium add-btn-secondary rounded-md cursor-pointer"
                 >
                   Anuluj
                 </button>
                 <button
                   type="submit"
                   disabled={savingSettings}
-                  className="px-4 py-2 text-xs font-semibold text-white bg-[#1D1E20] hover:bg-[#333333] rounded-md disabled:opacity-50 cursor-pointer"
+                  className="px-4 py-2 text-xs font-semibold add-btn-primary rounded-md disabled:opacity-50 cursor-pointer"
                 >
                   {savingSettings ? 'Zapisywanie...' : 'Zapisz'}
                 </button>

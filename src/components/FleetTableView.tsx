@@ -1,5 +1,5 @@
-import { useMemo, useState } from 'react';
-import { BellRing, Download, Edit3, ExternalLink, Mail, Search } from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
+import { BellRing, Car, Download, Edit3, ExternalLink, Mail } from 'lucide-react';
 import type { UrgencyLevel, Vehicle } from '../types/fleet';
 import {
   evaluateInspectionDeadline,
@@ -11,6 +11,18 @@ import {
   getVehicleWorstUrgency,
 } from '../utils/fleetUtils';
 import { VehiclePreviewIcon } from './VehiclePreviewIcon';
+import {
+  EmptyState,
+  LoadingState,
+  PageTabs,
+  PageToolbar,
+  Pagination,
+  SearchInput,
+  SortableHeader,
+  StatusBadge,
+  toggleSortState,
+  type SortState,
+} from './ui';
 
 interface FleetTableViewProps {
   vehicles: Vehicle[];
@@ -19,6 +31,13 @@ interface FleetTableViewProps {
   onEditVehicle: (vehicle: Vehicle) => void;
   onAddVehicle: () => void;
 }
+
+type FleetSortKey =
+  | 'plateNumber'
+  | 'currentMileage'
+  | 'oilNextDate'
+  | 'inspectionNextDate'
+  | 'insuranceNextDate';
 
 export function FleetTableView({
   vehicles,
@@ -30,6 +49,9 @@ export function FleetTableView({
   const [search, setSearch] = useState('');
   const [urgencyFilter, setUrgencyFilter] = useState<'all' | UrgencyLevel>('all');
   const [departmentFilter, setDepartmentFilter] = useState('all');
+  const [sort, setSort] = useState<SortState<FleetSortKey> | null>(null);
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(25);
 
   const departments = useMemo(() => {
     const set = new Set<string>();
@@ -39,9 +61,22 @@ export function FleetTableView({
     return Array.from(set).sort((a, b) => a.localeCompare(b, 'pl'));
   }, [vehicles]);
 
+  const counts = useMemo(() => {
+    let overdue = 0;
+    let warning = 0;
+    let ok = 0;
+    for (const v of vehicles) {
+      const u = getVehicleWorstUrgency(v);
+      if (u === 'overdue') overdue += 1;
+      else if (u === 'warning') warning += 1;
+      else ok += 1;
+    }
+    return { all: vehicles.length, overdue, warning, ok };
+  }, [vehicles]);
+
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return vehicles.filter((v) => {
+    const list = vehicles.filter((v) => {
       if (urgencyFilter !== 'all' && getVehicleWorstUrgency(v) !== urgencyFilter) {
         return false;
       }
@@ -58,289 +93,416 @@ export function FleetTableView({
         v.vin.toLowerCase().includes(q)
       );
     });
-  }, [vehicles, search, urgencyFilter, departmentFilter]);
+
+    if (!sort) return list;
+
+    return [...list].sort((a, b) => {
+      const dir = sort.direction === 'asc' ? 1 : -1;
+      if (sort.key === 'currentMileage') {
+        return ((a.currentMileage || 0) - (b.currentMileage || 0)) * dir;
+      }
+      const valA = a[sort.key] || '';
+      const valB = b[sort.key] || '';
+      return String(valA).localeCompare(String(valB), 'pl') * dir;
+    });
+  }, [vehicles, search, urgencyFilter, departmentFilter, sort]);
+
+  useEffect(() => {
+    setPage(1);
+  }, [search, urgencyFilter, departmentFilter, sort]);
+
+  const paginated = useMemo(() => {
+    const start = (page - 1) * pageSize;
+    return filtered.slice(start, start + pageSize);
+  }, [filtered, page, pageSize]);
 
   const urgencyColor = (u: UrgencyLevel) =>
     u === 'overdue'
-      ? 'text-[#E22322] font-semibold'
+      ? 'text-[#B91C1C] font-semibold'
       : u === 'warning'
-        ? 'text-amber-700 font-semibold'
+        ? 'text-[#B45309] font-semibold'
         : 'text-[#1D1E20]';
+
+  const handleSort = (key: FleetSortKey) => {
+    setSort((prev) => toggleSortState(prev, key));
+  };
 
   return (
     <div className="space-y-4">
-      {/* Toolbar */}
-      <div className="bg-white border border-[#E4E5E7] rounded-lg p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-3 flex-1">
-          <div className="relative flex-1 min-w-[220px] max-w-sm">
-            <Search className="w-4 h-4 text-[#525866] absolute left-3 top-1/2 -translate-y-1/2" />
-            <input
-              type="search"
-              placeholder="Szukaj rejestracji, modelu, kierowcy, VIN..."
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              className="w-full h-9 pl-9 pr-3 text-sm bg-white border border-[#D4D6DA] rounded-md focus:outline-none focus:border-[#E22322]"
-            />
-          </div>
-
-          <div className="flex items-center gap-1 p-1 bg-[#F6F6F7] border border-[#E4E5E7] rounded-md">
-            {(
-              [
-                { id: 'all', label: 'Wszystkie' },
-                { id: 'overdue', label: 'Po terminie' },
-                { id: 'warning', label: 'Wkrótce' },
-                { id: 'ok', label: 'Aktualne' },
-              ] as const
-            ).map((tab) => (
-              <button
-                key={tab.id}
-                type="button"
-                onClick={() => setUrgencyFilter(tab.id)}
-                className={`px-3 py-1 text-xs font-medium rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                  urgencyFilter === tab.id
-                    ? 'bg-white text-[#1D1E20] shadow-xs'
-                    : 'text-[#525866] hover:text-[#1D1E20]'
-                }`}
-              >
-                {tab.label}
-              </button>
-            ))}
-          </div>
-
-          {departments.length > 0 && (
-            <select
-              value={departmentFilter}
-              onChange={(e) => setDepartmentFilter(e.target.value)}
-              aria-label="Filtruj według działu"
-              className="h-9 px-3 text-xs font-medium bg-white border border-[#D4D6DA] rounded-md text-[#333333] focus:outline-none focus:border-[#E22322]"
-            >
-              <option value="all">Wszystkie działy</option>
-              {departments.map((dep) => (
-                <option key={dep} value={dep}>
-                  {dep}
-                </option>
-              ))}
-            </select>
-          )}
-        </div>
-
-        <button
-          type="button"
-          onClick={() => exportFleetToCsv(filtered)}
-          disabled={filtered.length === 0}
-          className="inline-flex items-center gap-1.5 h-9 px-3.5 text-xs font-medium text-[#333333] bg-white border border-[#D4D6DA] hover:bg-[#F6F6F7] disabled:opacity-40 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-        >
-          <Download className="w-3.5 h-3.5" />
-          Eksportuj CSV
-        </button>
-      </div>
-
-      {/* High-density Table */}
       <div className="bg-white border border-[#E4E5E7] rounded-lg overflow-hidden">
-        {loading ? (
-          <div className="divide-y divide-[#E4E5E7]">
-            {[1, 2, 3, 4, 5].map((i) => (
-              <div key={i} className="px-4 py-4 flex items-center justify-between gap-4 animate-pulse">
-                <div className="h-4 w-44 bg-[#ECEEEF] rounded" />
-                <div className="h-4 w-32 bg-[#ECEEEF] rounded hidden sm:block" />
-                <div className="h-4 w-24 bg-[#ECEEEF] rounded hidden md:block" />
-                <div className="h-4 w-28 bg-[#ECEEEF] rounded" />
-              </div>
-            ))}
-          </div>
-        ) : filtered.length === 0 ? (
-          <div className="p-10 text-center">
-            <p className="text-sm font-medium text-[#1D1E20]">
-              Brak pojazdów spełniających wybrane kryteria.
-            </p>
-            <p className="text-xs text-[#525866] mt-1">
-              Zmień filtry wyszukiwania lub dodaj nowy pojazd do rejestru floty ADD.
-            </p>
+        <PageToolbar
+          left={
+            <>
+              <SearchInput
+                value={search}
+                onChange={setSearch}
+                placeholder="Szukaj rejestracji, modelu, kierowcy, VIN..."
+                ariaLabel="Szukaj pojazdów"
+                className="flex-1 min-w-[220px] max-w-sm"
+              />
+              {departments.length > 0 && (
+                <select
+                  value={departmentFilter}
+                  onChange={(e) => setDepartmentFilter(e.target.value)}
+                  aria-label="Filtruj według działu"
+                  className="h-9 px-3 text-xs font-medium bg-white border border-[#D4D6DA] rounded-md text-[#333333] focus:outline-none focus:border-[#1D1E20]"
+                >
+                  <option value="all">Wszystkie działy</option>
+                  {departments.map((dep) => (
+                    <option key={dep} value={dep}>
+                      {dep}
+                    </option>
+                  ))}
+                </select>
+              )}
+            </>
+          }
+          right={
             <button
               type="button"
-              onClick={onAddVehicle}
-              className="mt-4 px-4 py-2 text-xs font-medium text-white bg-[#E22322] hover:bg-[#C61D1C] rounded-md cursor-pointer"
+              onClick={() => exportFleetToCsv(filtered)}
+              disabled={filtered.length === 0}
+              className="inline-flex items-center gap-1.5 h-9 px-3.5 text-xs font-medium text-[#333333] bg-white border border-[#D4D6DA] hover:bg-[#F6F6F7] disabled:opacity-40 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
-              Dodaj pojazd
+              <Download className="w-3.5 h-3.5" aria-hidden="true" />
+              Eksportuj CSV
             </button>
+          }
+          bottom={
+            <PageTabs
+              ariaLabel="Filtr pilności pojazdów"
+              activeId={urgencyFilter}
+              onChange={setUrgencyFilter}
+              tabs={[
+                { id: 'all', label: 'Wszystkie', count: counts.all },
+                {
+                  id: 'overdue',
+                  label: 'Po terminie',
+                  count: counts.overdue,
+                  urgent: counts.overdue > 0,
+                },
+                { id: 'warning', label: 'Wkrótce', count: counts.warning },
+                { id: 'ok', label: 'Aktualne', count: counts.ok },
+              ]}
+            />
+          }
+        />
+
+        {loading ? (
+          <div className="p-4">
+            <LoadingState variant="table" rows={5} />
           </div>
+        ) : filtered.length === 0 ? (
+          <EmptyState
+            icon={Car}
+            title="Brak pojazdów spełniających wybrane kryteria"
+            description="Zmień filtry wyszukiwania lub dodaj nowy pojazd do rejestru floty ADD."
+            actions={
+              <>
+                {(search || urgencyFilter !== 'all' || departmentFilter !== 'all') && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSearch('');
+                      setUrgencyFilter('all');
+                      setDepartmentFilter('all');
+                    }}
+                    className="h-9 px-3.5 text-xs font-medium text-[#374151] bg-white border border-[#D4D6DA] hover:bg-[#F6F6F7] rounded-md cursor-pointer"
+                  >
+                    Wyczyść filtry
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={onAddVehicle}
+                  className="h-9 px-4 text-xs font-semibold text-[#1D1E20] bg-white border border-[#D4D6DA] hover:bg-[#F6F6F7] rounded-md cursor-pointer"
+                >
+                  Dodaj pojazd
+                </button>
+              </>
+            }
+          />
         ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full min-w-[880px] text-left border-collapse">
-              <thead>
-                <tr className="border-b border-[#E4E5E7] bg-[#FAFAFB] text-xs font-semibold text-[#525866]">
-                  <th className="py-3 px-4 whitespace-nowrap">Pojazd / Rejestracja</th>
-                  <th className="py-3 px-4 whitespace-nowrap">Kierowca / Dział</th>
-                  <th className="py-3 px-4 whitespace-nowrap text-right">Przebieg</th>
-                  <th className="py-3 px-4 whitespace-nowrap">Wymiana oleju</th>
-                  <th className="py-3 px-4 whitespace-nowrap">Przegląd tech.</th>
-                  <th className="py-3 px-4 whitespace-nowrap">Ubezpieczenie</th>
-                  <th className="py-3 px-4 whitespace-nowrap text-right">Alerty</th>
-                  <th className="py-3 px-4 whitespace-nowrap text-right">Akcje</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-[#E4E5E7] text-xs">
-                {filtered.map((vehicle) => {
-                  const oil = evaluateOilDeadline(vehicle);
-                  const insp = evaluateInspectionDeadline(vehicle);
-                  const ins = evaluateInsuranceDeadline(vehicle);
-                  return (
-                    <tr
-                      key={vehicle.id}
-                      onClick={() => onSelectVehicle(vehicle)}
-                      className="hover:bg-[#FAFAFB] transition-colors cursor-pointer"
-                    >
-                      <td className="py-3.5 px-4 whitespace-nowrap">
-                        <div className="flex items-center gap-3">
-                          <VehiclePreviewIcon
-                            make={vehicle.make}
-                            model={vehicle.model}
-                            color={vehicle.color}
-                            bodyType={vehicle.bodyType}
-                            size="sm"
-                          />
-                          <div className="min-w-0">
-                            <div className="flex items-center gap-2">
-                              <span className="font-mono font-semibold text-[#1D1E20] text-sm whitespace-nowrap shrink-0">
-                                {vehicle.plateNumber}
-                              </span>
-                              {vehicle.status === 'service' && (
-                                <span className="text-[11px] font-medium text-amber-700">
-                                  · W serwisie
+          <>
+            {/* Desktop Table */}
+            <div className="hidden md:block overflow-x-auto">
+              <table className="w-full min-w-[880px] text-left border-collapse">
+                <thead>
+                  <tr className="border-b border-[#E4E5E7] bg-[#F9FAFB] text-[11px] font-semibold uppercase tracking-wide text-[#4B5563]">
+                    <SortableHeader
+                      label="Pojazd / Rejestracja"
+                      sortKey="plateNumber"
+                      sort={sort}
+                      onSort={handleSort}
+                      className="py-3 px-4 whitespace-nowrap"
+                    />
+                    <th className="py-3 px-4 whitespace-nowrap">Kierowca / Dział</th>
+                    <SortableHeader
+                      label="Przebieg"
+                      sortKey="currentMileage"
+                      sort={sort}
+                      onSort={handleSort}
+                      align="right"
+                      className="py-3 px-4 whitespace-nowrap text-right"
+                    />
+                    <SortableHeader
+                      label="Wymiana oleju"
+                      sortKey="oilNextDate"
+                      sort={sort}
+                      onSort={handleSort}
+                      className="py-3 px-4 whitespace-nowrap"
+                    />
+                    <SortableHeader
+                      label="Przegląd tech."
+                      sortKey="inspectionNextDate"
+                      sort={sort}
+                      onSort={handleSort}
+                      className="py-3 px-4 whitespace-nowrap"
+                    />
+                    <SortableHeader
+                      label="Ubezpieczenie"
+                      sortKey="insuranceNextDate"
+                      sort={sort}
+                      onSort={handleSort}
+                      className="py-3 px-4 whitespace-nowrap"
+                    />
+                    <th className="py-3 px-4 whitespace-nowrap text-right">Alerty</th>
+                    <th className="py-3 px-4 whitespace-nowrap text-right">Akcje</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#ECEEF1] text-xs">
+                  {paginated.map((vehicle) => {
+                    const oil = evaluateOilDeadline(vehicle);
+                    const insp = evaluateInspectionDeadline(vehicle);
+                    const ins = evaluateInsuranceDeadline(vehicle);
+                    return (
+                      <tr
+                        key={vehicle.id}
+                        onClick={() => onSelectVehicle(vehicle)}
+                        className="hover:bg-[#FAFAFB] transition-colors cursor-pointer"
+                      >
+                        <td className="py-3.5 px-4 whitespace-nowrap">
+                          <div className="flex items-center gap-3">
+                            <VehiclePreviewIcon
+                              make={vehicle.make}
+                              model={vehicle.model}
+                              color={vehicle.color}
+                              bodyType={vehicle.bodyType}
+                              size="sm"
+                            />
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-2">
+                                <span className="font-mono font-semibold text-[#1D1E20] text-sm whitespace-nowrap shrink-0">
+                                  {vehicle.plateNumber}
                                 </span>
-                              )}
-                              {vehicle.status === 'archived' && (
-                                <span className="text-[11px] font-medium text-[#525866]">
-                                  · Archiwum
-                                </span>
-                              )}
-                            </div>
-                            <div className="text-[#4B5563] mt-0.5">
-                              {vehicle.make} {vehicle.model} · {vehicle.year}
+                                {vehicle.status === 'service' && (
+                                  <StatusBadge label="W serwisie" tone="warning" />
+                                )}
+                                {vehicle.status === 'archived' && (
+                                  <StatusBadge label="Archiwum" tone="neutral" />
+                                )}
+                              </div>
+                              <div className="text-[#4B5563] mt-0.5">
+                                {vehicle.make} {vehicle.model} · {vehicle.year}
+                              </div>
                             </div>
                           </div>
-                        </div>
-                      </td>
+                        </td>
 
-                      <td className="py-3.5 px-4 whitespace-nowrap">
-                        <div className="font-medium text-[#1D1E20]">
-                          {vehicle.driverName || 'Nieprzypisany'}
-                        </div>
-                        <div className="text-[#525866] mt-0.5">{vehicle.department || '—'}</div>
-                      </td>
+                        <td className="py-3.5 px-4 whitespace-nowrap">
+                          <div className="font-medium text-[#1D1E20]">
+                            {vehicle.driverName || 'Nieprzypisany'}
+                          </div>
+                          <div className="text-[#4B5563] mt-0.5">{vehicle.department || '—'}</div>
+                        </td>
 
-                      <td className="py-3.5 px-4 whitespace-nowrap text-right font-mono tabular-nums text-[#1D1E20] font-medium">
-                        {formatKm(vehicle.currentMileage)}
-                      </td>
+                        <td className="py-3.5 px-4 whitespace-nowrap text-right font-mono tabular-nums text-[#1D1E20] font-medium">
+                          {formatKm(vehicle.currentMileage)}
+                        </td>
 
-                      <td className="py-3.5 px-4 whitespace-nowrap font-mono tabular-nums">
-                        <div className={urgencyColor(oil.urgency)}>
-                          {formatPlDate(vehicle.oilNextDate)}
-                        </div>
-                        <div className="text-[11px] text-[#4B5563] font-sans mt-0.5">
-                          {oil.kmRemaining !== undefined && oil.kmRemaining <= 0
-                            ? `Przekr. ${formatKm(Math.abs(oil.kmRemaining))}`
-                            : `Pozostało ${formatKm(oil.kmRemaining ?? 0)}`}
-                        </div>
-                      </td>
+                        <td className="py-3.5 px-4 whitespace-nowrap font-mono tabular-nums">
+                          <div className={urgencyColor(oil.urgency)}>
+                            {formatPlDate(vehicle.oilNextDate)}
+                          </div>
+                          <div className="text-[11px] text-[#4B5563] font-sans mt-0.5">
+                            {oil.kmRemaining !== undefined && oil.kmRemaining <= 0
+                              ? `Przekr. ${formatKm(Math.abs(oil.kmRemaining))}`
+                              : `Pozostało ${formatKm(oil.kmRemaining ?? 0)}`}
+                          </div>
+                        </td>
 
-                      <td className="py-3.5 px-4 whitespace-nowrap font-mono tabular-nums">
-                        <div className={urgencyColor(insp.urgency)}>
-                          {formatPlDate(vehicle.inspectionNextDate)}
-                        </div>
-                        <div className="text-[11px] text-[#4B5563] font-sans mt-0.5">
-                          {insp.summaryText}
-                        </div>
-                      </td>
+                        <td className="py-3.5 px-4 whitespace-nowrap font-mono tabular-nums">
+                          <div className={urgencyColor(insp.urgency)}>
+                            {formatPlDate(vehicle.inspectionNextDate)}
+                          </div>
+                          <div className="text-[11px] text-[#4B5563] font-sans mt-0.5">
+                            {insp.summaryText}
+                          </div>
+                        </td>
 
-                      <td className="py-3.5 px-4 whitespace-nowrap font-mono tabular-nums">
-                        <div className={urgencyColor(ins.urgency)}>
-                          {formatPlDate(vehicle.insuranceNextDate)}
-                        </div>
-                        <div className="text-[11px] text-[#525866] font-sans mt-0.5">
-                          {vehicle.insuranceProvider || '—'} · {ins.summaryText}
-                        </div>
-                      </td>
+                        <td className="py-3.5 px-4 whitespace-nowrap font-mono tabular-nums">
+                          <div className={urgencyColor(ins.urgency)}>
+                            {formatPlDate(vehicle.insuranceNextDate)}
+                          </div>
+                          <div className="text-[11px] text-[#4B5563] font-sans mt-0.5">
+                            {vehicle.insuranceProvider || '—'} · {ins.summaryText}
+                          </div>
+                        </td>
 
-                      <td className="py-3.5 px-4 whitespace-nowrap text-right">
-                        <div className="inline-flex items-center gap-2 text-[#4B5563]">
-                          <span
-                            title={
-                              vehicle.emailReminderEnabled
-                                ? 'Przypomnienia e-mail włączone'
-                                : 'Przypomnienia e-mail wyłączone'
-                            }
-                            className={
-                              vehicle.emailReminderEnabled ? 'text-[#1D1E20]' : 'text-[#CBD5E1]'
-                            }
-                          >
-                            <Mail className="w-4 h-4" />
-                          </span>
-                          <span
-                            title={
-                              vehicle.pushReminderEnabled
-                                ? 'Powiadomienia Push włączone'
-                                : 'Powiadomienia Push wyłączone'
-                            }
-                            className={
-                              vehicle.pushReminderEnabled ? 'text-[#E22322]' : 'text-[#CBD5E1]'
-                            }
-                          >
-                            <BellRing className="w-4 h-4" />
-                          </span>
-                        </div>
-                      </td>
+                        <td className="py-3.5 px-4 whitespace-nowrap text-right">
+                          <div className="inline-flex items-center gap-2 text-[#4B5563]">
+                            <span
+                              title={
+                                vehicle.emailReminderEnabled
+                                  ? 'Przypomnienia e-mail włączone'
+                                  : 'Przypomnienia e-mail wyłączone'
+                              }
+                              className={
+                                vehicle.emailReminderEnabled ? 'text-[#1D1E20]' : 'text-[#CBD5E1]'
+                              }
+                            >
+                              <Mail className="w-4 h-4" />
+                            </span>
+                            <span
+                              title={
+                                vehicle.pushReminderEnabled
+                                  ? 'Powiadomienia Push włączone'
+                                  : 'Powiadomienia Push wyłączone'
+                              }
+                              className={
+                                vehicle.pushReminderEnabled ? 'text-[#E22322]' : 'text-[#CBD5E1]'
+                              }
+                            >
+                              <BellRing className="w-4 h-4" />
+                            </span>
+                          </div>
+                        </td>
 
-                      <td
-                        className="py-2.5 px-4 whitespace-nowrap text-right"
-                        onClick={(e) => e.stopPropagation()}
+                        <td
+                          className="py-2.5 px-4 whitespace-nowrap text-right"
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          <div className="inline-flex items-center justify-end gap-1.5">
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onSelectVehicle(vehicle);
+                              }}
+                              title="Otwórz kartę"
+                              aria-label={`Otwórz kartę pojazdu ${vehicle.plateNumber}`}
+                              className="w-8 h-8 inline-flex items-center justify-center rounded-md border border-[#D4D6DA] bg-white text-[#374151] hover:text-[#E22322] hover:border-[#E22322]/50 hover:bg-[#FDF7F7] transition-colors cursor-pointer"
+                            >
+                              <ExternalLink className="w-3.5 h-3.5" />
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onEditVehicle(vehicle);
+                              }}
+                              title="Edytuj"
+                              aria-label={`Edytuj pojazd ${vehicle.plateNumber}`}
+                              className="w-8 h-8 inline-flex items-center justify-center rounded-md border border-[#D4D6DA] bg-white text-[#374151] hover:text-[#1D1E20] hover:border-[#1D1E20]/50 hover:bg-[#F3F4F6] transition-colors cursor-pointer"
+                            >
+                              <Edit3 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+
+            {/* Mobile Card Layout (< md) */}
+            <div className="md:hidden divide-y divide-[#ECEEF1]">
+              {paginated.map((vehicle) => {
+                const oil = evaluateOilDeadline(vehicle);
+                const insp = evaluateInspectionDeadline(vehicle);
+                const ins = evaluateInsuranceDeadline(vehicle);
+                const worst = getVehicleWorstUrgency(vehicle);
+                return (
+                  <div
+                    key={vehicle.id}
+                    onClick={() => onSelectVehicle(vehicle)}
+                    className="p-4 space-y-3 hover:bg-[#FAFAFB] cursor-pointer"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <VehiclePreviewIcon
+                          make={vehicle.make}
+                          model={vehicle.model}
+                          color={vehicle.color}
+                          bodyType={vehicle.bodyType}
+                          size="sm"
+                        />
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="font-mono font-bold text-sm text-[#1D1E20]">
+                              {vehicle.plateNumber}
+                            </span>
+                            {worst === 'overdue' && (
+                              <StatusBadge label="Po terminie" tone="danger" dot />
+                            )}
+                            {worst === 'warning' && (
+                              <StatusBadge label="Wkrótce" tone="warning" dot />
+                            )}
+                          </div>
+                          <p className="text-xs text-[#4B5563] truncate">
+                            {vehicle.make} {vehicle.model} · {vehicle.driverName || 'Bez kierowcy'}
+                          </p>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onEditVehicle(vehicle);
+                        }}
+                        aria-label={`Edytuj pojazd ${vehicle.plateNumber}`}
+                        className="w-8 h-8 inline-flex items-center justify-center rounded-md border border-[#D4D6DA] bg-white text-[#374151] shrink-0 cursor-pointer"
                       >
-                        <div className="inline-flex items-center justify-end gap-1.5">
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              onSelectVehicle(vehicle);
-                            }}
-                            title="Otwórz kartę"
-                            aria-label={`Otwórz kartę pojazdu ${vehicle.plateNumber}`}
-                            className="relative group/btn w-9 h-9 inline-flex items-center justify-center rounded-md border border-[#D4D6DA] bg-white text-[#374151] hover:text-[#E22322] hover:border-[#E22322]/50 hover:bg-[#FDF7F7] transition-colors cursor-pointer"
-                          >
-                            <ExternalLink className="w-4 h-4" />
-                            <span
-                              role="tooltip"
-                              className="pointer-events-none opacity-0 group-hover/btn:opacity-100 group-focus-visible/btn:opacity-100 transition-opacity absolute bottom-full right-0 mb-1.5 px-2 py-1 text-[11px] font-medium text-white bg-[#1D1E20] rounded shadow-md whitespace-nowrap z-20"
-                            >
-                              Otwórz kartę
-                            </span>
-                          </button>
+                        <Edit3 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
 
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              onEditVehicle(vehicle);
-                            }}
-                            title="Edytuj"
-                            aria-label={`Edytuj pojazd ${vehicle.plateNumber}`}
-                            className="relative group/btn w-9 h-9 inline-flex items-center justify-center rounded-md border border-[#D4D6DA] bg-white text-[#374151] hover:text-[#1D1E20] hover:border-[#1D1E20]/50 hover:bg-[#F3F4F6] transition-colors cursor-pointer"
-                          >
-                            <Edit3 className="w-4 h-4" />
-                            <span
-                              role="tooltip"
-                              className="pointer-events-none opacity-0 group-hover/btn:opacity-100 group-focus-visible/btn:opacity-100 transition-opacity absolute bottom-full right-0 mb-1.5 px-2 py-1 text-[11px] font-medium text-white bg-[#1D1E20] rounded shadow-md whitespace-nowrap z-20"
-                            >
-                              Edytuj
-                            </span>
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
+                    <div className="grid grid-cols-3 gap-2 pt-2 border-t border-[#F0F1F3] text-[11px]">
+                      <div>
+                        <span className="text-[#6B7280] block">Olej</span>
+                        <span className={`font-mono tabular-nums ${urgencyColor(oil.urgency)}`}>
+                          {formatPlDate(vehicle.oilNextDate)}
+                        </span>
+                      </div>
+                      <div>
+                        <span className="text-[#6B7280] block">Przegląd</span>
+                        <span className={`font-mono tabular-nums ${urgencyColor(insp.urgency)}`}>
+                          {formatPlDate(vehicle.inspectionNextDate)}
+                        </span>
+                      </div>
+                      <div>
+                        <span className="text-[#6B7280] block">OC/AC</span>
+                        <span className={`font-mono tabular-nums ${urgencyColor(ins.urgency)}`}>
+                          {formatPlDate(vehicle.insuranceNextDate)}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            <Pagination
+              totalItems={filtered.length}
+              page={page}
+              pageSize={pageSize}
+              onPageChange={setPage}
+              onPageSizeChange={setPageSize}
+              itemLabel="pojazdów"
+            />
+          </>
         )}
       </div>
     </div>

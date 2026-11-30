@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { LogOut, MailCheck, RefreshCw, ShieldAlert } from 'lucide-react';
+import { AddBrandLogo } from './ui';
 
 interface AccessGateScreenProps {
   mode: 'unverified_email' | 'unauthorized';
@@ -59,23 +60,13 @@ export function AccessGateScreen({
   };
 
   return (
-    <div className="min-h-screen bg-[#F6F6F7] flex flex-col">
-      <header className="w-full border-b border-[#E4E5E7] bg-white px-6 lg:px-10 h-16 flex items-center justify-between">
-        <div className="flex items-center gap-3 whitespace-nowrap shrink-0">
-          <img
-            src="/assets/aistudio/logo_add_79e45cd0.svg"
-            alt="Logo ADD"
-            className="h-7 w-auto"
-          />
-          <span className="h-5 w-px bg-[#D4D6DA]" aria-hidden="true" />
-          <span className="font-display text-lg font-bold tracking-tight text-[#1D1E20]">
-            Panel
-          </span>
-        </div>
+    <div className="min-h-screen bg-[var(--color-add-canvas)] flex flex-col">
+      <header className="w-full border-b border-[var(--color-add-border)] bg-white px-6 lg:px-10 h-16 flex items-center justify-between">
+        <AddBrandLogo variant="lockup" sizeClassName="h-7" />
         <button
           type="button"
           onClick={onLogout}
-          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#4B5563] hover:text-[#1D1E20] border border-[#D4D6DA] hover:bg-[#F6F6F7] rounded-md transition-colors cursor-pointer whitespace-nowrap"
+          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium add-btn-secondary rounded-md transition-colors cursor-pointer whitespace-nowrap"
         >
           <LogOut className="w-3.5 h-3.5" />
           Wyloguj się
@@ -142,7 +133,7 @@ export function AccessGateScreen({
               type="button"
               disabled={busy}
               onClick={handleRefresh}
-              className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-[#E22322] hover:bg-[#C61D1C] disabled:opacity-50 rounded-md transition-colors cursor-pointer whitespace-nowrap"
+              className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold add-btn-primary disabled:opacity-50 rounded-md transition-colors cursor-pointer whitespace-nowrap"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${busy ? 'animate-spin' : ''}`} />
               {mode === 'unverified_email' ? 'Potwierdziłem e-mail — wejdź' : 'Sprawdź dostęp ponownie'}
@@ -153,7 +144,7 @@ export function AccessGateScreen({
                 type="button"
                 disabled={resending}
                 onClick={handleResend}
-                className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium text-[#333333] bg-white border border-[#D4D6DA] hover:bg-[#F6F6F7] disabled:opacity-50 rounded-md transition-colors cursor-pointer whitespace-nowrap"
+                className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium add-btn-secondary disabled:opacity-50 rounded-md transition-colors cursor-pointer whitespace-nowrap"
               >
                 {resending ? 'Wysyłanie...' : 'Wyślij link ponownie'}
               </button>

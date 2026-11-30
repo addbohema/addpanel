@@ -60,6 +60,7 @@ import { SupportHoursView, type SupportSubView } from './components/SupportHours
 import { TimelineView } from './components/TimelineView';
 import { VehicleDetailDrawer } from './components/VehicleDetailDrawer';
 import { VehicleModal } from './components/VehicleModal';
+import { AddBrandLogo, ADD_LOGO_SRC } from './components/ui';
 import { useAdminModulesData } from './hooks/useAdminModulesData';
 import { useAuditLogs } from './hooks/useAuditLogs';
 import { useAuthSession } from './hooks/useAuthSession';
@@ -611,7 +612,7 @@ function AuthenticatedApp() {
                   mins <= 0 ? 'Rozpoczyna się teraz' : `Za ${mins} min (${log.startTime})`;
                 new Notification(`Call support: ${log.clientName} — ${whenText}`, {
                   body: log.description,
-                  icon: '/assets/aistudio/logo_add_79e45cd0.svg',
+                  icon: ADD_LOGO_SRC,
                   tag: `add-support-call-${log.id}`,
                 });
               } catch {
@@ -1525,13 +1526,9 @@ function AuthenticatedApp() {
 
   if (!authReady || accessStatus === 'loading') {
     return (
-      <div className="min-h-screen bg-[#F6F6F7] flex items-center justify-center">
-        <div className="flex items-center gap-3 text-sm text-[#4B5563]">
-          <img
-            src="/assets/aistudio/logo_add_79e45cd0.svg"
-            alt="ADD"
-            className="h-6 w-auto"
-          />
+      <div className="min-h-screen bg-[var(--color-add-canvas)] flex items-center justify-center">
+        <div className="flex items-center gap-3 text-sm text-[var(--color-add-text-muted)]">
+          <AddBrandLogo variant="standalone" sizeClassName="h-6" />
           <span>Ładowanie ADD Panel...</span>
         </div>
       </div>
@@ -1587,20 +1584,29 @@ function AuthenticatedApp() {
       case 'sales-accepted':
         return { parentLabel: 'Oferty handlowe', parentTab: 'sales-all', title: 'Lista ofert' };
       case 'hikvision-active':
+        return { parentLabel: 'Zamówienia Hikvision', parentTab: 'hikvision-active', title: 'Aktywne' };
       case 'hikvision-watch':
+        return { parentLabel: 'Zamówienia Hikvision', parentTab: 'hikvision-active', title: 'Do pilnowania' };
       case 'hikvision-completed':
-        return { title: 'Zamówienia Hikvision' };
+        return { parentLabel: 'Zamówienia Hikvision', parentTab: 'hikvision-active', title: 'Zakończone' };
       case 'invoices-all':
+        return { parentLabel: 'Dokumenty okresowe', parentTab: 'invoices-all', title: 'Wszystkie' };
       case 'invoices-urgent':
+        return { parentLabel: 'Dokumenty okresowe', parentTab: 'invoices-all', title: 'Pilne' };
       case 'invoices-service':
+        return { parentLabel: 'Dokumenty okresowe', parentTab: 'invoices-all', title: 'Serwisowe' };
       case 'invoices-periodic':
-        return { title: 'Dokumenty okresowe' };
+        return { parentLabel: 'Dokumenty okresowe', parentTab: 'invoices-all', title: 'Okresowe' };
       case 'inspections-all':
+        return { parentLabel: 'Przeglądy serwisowe', parentTab: 'inspections-all', title: 'Wszystkie' };
       case 'inspections-urgent':
+        return { parentLabel: 'Przeglądy serwisowe', parentTab: 'inspections-all', title: 'Zaplanowane' };
       case 'inspections-completed':
+        return { parentLabel: 'Przeglądy serwisowe', parentTab: 'inspections-all', title: 'Wykonane' };
       case 'inspections-paid':
+        return { parentLabel: 'Przeglądy serwisowe', parentTab: 'inspections-all', title: 'Płatne' };
       case 'inspections-contract':
-        return { title: 'Przeglądy serwisowe' };
+        return { parentLabel: 'Przeglądy serwisowe', parentTab: 'inspections-all', title: 'Umowne' };
       case 'support-calendar':
         return {
           parentLabel: 'Wsparcie techniczne',
@@ -1621,10 +1627,13 @@ function AuthenticatedApp() {
           title: 'Rejestr godzin',
         };
       case 'packages-all':
+        return { parentLabel: 'Paczki zagraniczne', parentTab: 'packages-all', title: 'Wszystkie aktywne' };
       case 'packages-export':
+        return { parentLabel: 'Paczki zagraniczne', parentTab: 'packages-all', title: 'Eksport' };
       case 'packages-import':
+        return { parentLabel: 'Paczki zagraniczne', parentTab: 'packages-all', title: 'Import' };
       case 'packages-archived':
-        return { title: 'Paczki zagraniczne' };
+        return { parentLabel: 'Paczki zagraniczne', parentTab: 'packages-all', title: 'Archiwum' };
       default:
         return { title: 'Pulpit' };
     }
@@ -1824,69 +1833,84 @@ function AuthenticatedApp() {
   };
 
   const renderSidebar = (collapsed: boolean) => (
-    <div className="flex flex-col h-full bg-white">
-      {/* Brand Header + Collapse Toggle */}
+    <div className="flex flex-col h-full bg-[var(--color-add-graphite)] text-white">
+      {/* Brand Header on crisp white plate to preserve original #333333 + #E22322 logo contrast */}
       <div
-        className={`h-16 border-b border-[#E4E5E7] flex items-center shrink-0 ${
+        className={`h-16 bg-white border-b border-[var(--color-add-border)] flex items-center shrink-0 ${
           collapsed ? 'justify-center px-2' : 'justify-between gap-2 px-4'
         }`}
       >
-        {!collapsed && (
+        {collapsed ? (
+          <button
+            type="button"
+            onClick={() => navigateTo('home')}
+            aria-label="ADD Panel — Pulpit"
+            title="ADD Panel — Pulpit"
+            className="w-full h-11 flex items-center justify-center rounded-md hover:bg-[var(--color-add-canvas)] transition-colors cursor-pointer"
+          >
+            <AddBrandLogo variant="compact" />
+          </button>
+        ) : (
           <button
             type="button"
             onClick={() => navigateTo('home')}
             aria-label="ADD Panel"
-            className="flex items-center gap-2.5 whitespace-nowrap shrink-0 cursor-pointer"
+            className="flex items-center whitespace-nowrap shrink-0 cursor-pointer rounded-md py-1"
           >
-            <img
-              src="/assets/aistudio/logo_add_79e45cd0.svg"
-              alt="Logo ADD"
-              className="h-5 w-auto"
-            />
-            <span className="h-4 w-px bg-[#D4D6DA]" aria-hidden="true" />
-            <span className="font-display text-[15px] font-bold tracking-tight text-[#1D1E20]">
-              Panel
-            </span>
+            <AddBrandLogo variant="lockup" />
+          </button>
+        )}
+
+        {!collapsed && (
+          <button
+            type="button"
+            onClick={toggleSidebarCollapsed}
+            className="hidden lg:inline-flex items-center justify-center w-8 h-8 text-[var(--color-add-text-secondary)] hover:text-[var(--color-add-graphite)] hover:bg-[var(--color-add-canvas)] rounded-md transition-colors cursor-pointer shrink-0"
+            title="Zwiń menu do ikon"
+            aria-label="Zwiń menu do ikon"
+            aria-expanded={true}
+          >
+            <PanelLeftClose className="w-4 h-4" />
           </button>
         )}
 
         <button
           type="button"
-          onClick={toggleSidebarCollapsed}
-          className="hidden lg:inline-flex items-center justify-center w-8 h-8 text-[#525866] hover:text-[#1D1E20] hover:bg-[#F6F6F7] rounded-md transition-colors cursor-pointer shrink-0"
-          title={collapsed ? 'Rozwiń menu boczne' : 'Zwiń menu do ikon'}
-          aria-label={collapsed ? 'Rozwiń menu boczne' : 'Zwiń menu do ikon'}
-          aria-expanded={!collapsed}
-        >
-          {collapsed ? (
-            <PanelLeftOpen className="w-4 h-4" />
-          ) : (
-            <PanelLeftClose className="w-4 h-4" />
-          )}
-        </button>
-
-        <button
-          type="button"
           onClick={() => setMobileMenuOpen(false)}
-          className="lg:hidden p-1.5 text-[#525866] hover:text-[#1D1E20] cursor-pointer shrink-0"
+          className="lg:hidden p-1.5 text-[var(--color-add-text-secondary)] hover:text-[var(--color-add-graphite)] cursor-pointer shrink-0"
           aria-label="Zamknij menu"
         >
           <X className="w-5 h-5" />
         </button>
       </div>
 
-      {/* Flat 4-Section / 9-Item Navigation (fits cleanly without vertical scrolling) */}
+      {collapsed && (
+        <div className="hidden lg:flex justify-center px-2 pt-2.5 pb-1.5 border-b border-white/10 shrink-0">
+          <button
+            type="button"
+            onClick={toggleSidebarCollapsed}
+            className="inline-flex items-center justify-center w-10 h-8 text-white/75 hover:text-white hover:bg-white/[0.10] rounded-md transition-colors cursor-pointer"
+            title="Rozwiń menu boczne"
+            aria-label="Rozwiń menu boczne"
+            aria-expanded={false}
+          >
+            <PanelLeftOpen className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
+      {/* Flat Navigation inside ADD Graphite rail */}
       <nav
-        className={`flex-1 overflow-y-auto ${collapsed ? 'px-2 py-3 space-y-3' : 'px-3 py-3.5 space-y-4'}`}
+        className={`flex-1 overflow-y-auto ${collapsed ? 'px-2 py-2.5 space-y-2.5' : 'px-3 py-3.5 space-y-4'}`}
         aria-label="Nawigacja główna"
       >
         {sidebarSections.map((section, sectionIdx) => (
           <div key={section.key}>
             {collapsed ? (
-              sectionIdx > 0 && <div className="my-2 border-t border-[#E4E5E7]" />
+              sectionIdx > 0 && <div className="my-2 border-t border-white/10" />
             ) : (
               <div className="px-2.5 pb-1.5">
-                <span className="text-[11px] font-bold uppercase tracking-[0.07em] text-[#4B5563]">
+                <span className="text-[11px] font-bold uppercase tracking-[0.07em] text-[#9CA3AF]">
                   {section.title}
                 </span>
               </div>
@@ -1907,20 +1931,20 @@ function AuthenticatedApp() {
                         : undefined
                     }
                     aria-label={item.label}
-                    className={`relative w-full flex items-center rounded-md transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1D1E20]/30 ${
+                    className={`relative w-full flex items-center rounded-md transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40 ${
                       collapsed
                         ? 'justify-center h-10 px-0'
                         : 'justify-between gap-2 pl-3 pr-2.5 py-2 text-[13px] text-left'
                     } ${
                       item.isActive
-                        ? 'bg-[#FEF2F2] text-[#B91C1C] font-bold before:absolute before:left-0 before:top-1.5 before:bottom-1.5 before:w-[3px] before:rounded-r-full before:bg-[#E22322]'
-                        : 'text-[#374151] font-medium hover:bg-[#F4F5F7] hover:text-[#1D1E20]'
+                        ? 'bg-white/[0.12] text-white font-semibold before:absolute before:left-0 before:top-1.5 before:bottom-1.5 before:w-[3px] before:rounded-r-full before:bg-[var(--color-add-red)]'
+                        : 'text-white/80 font-medium hover:bg-white/[0.08] hover:text-white'
                     }`}
                   >
                     <span className="flex items-center gap-2.5 min-w-0">
                       <ItemIcon
                         className={`w-4 h-4 shrink-0 ${
-                          item.isActive ? 'text-[#B91C1C]' : 'text-[#4B5563]'
+                          item.isActive ? 'text-white' : 'text-white/65'
                         }`}
                         aria-hidden="true"
                       />
@@ -1935,10 +1959,10 @@ function AuthenticatedApp() {
                       <span
                         className={`inline-flex items-center justify-center min-w-[20px] px-1.5 py-0.5 rounded font-mono tabular-nums text-[11px] font-semibold leading-none shrink-0 ${
                           item.badgeUrgent
-                            ? 'bg-[#FEF2F2] text-[#B91C1C] border border-[#FECACA]'
+                            ? 'bg-[var(--color-add-red)] text-white'
                             : item.isActive
-                              ? 'bg-white/90 text-[#B91C1C] border border-[#FECACA]'
-                              : 'bg-[#F3F4F6] text-[#374151] border border-[#E5E7EB]'
+                              ? 'bg-white/20 text-white border border-white/20'
+                              : 'bg-white/10 text-white/85 border border-white/15'
                         }`}
                       >
                         {item.badgeText}
@@ -1947,7 +1971,7 @@ function AuthenticatedApp() {
 
                     {collapsed && item.badgeUrgent && (
                       <span
-                        className="absolute top-2 right-2 w-2 h-2 rounded-full bg-[#DC2626]"
+                        className="absolute top-2 right-2 w-2 h-2 rounded-full bg-[var(--color-add-red)]"
                         aria-hidden="true"
                       />
                     )}
@@ -1959,9 +1983,9 @@ function AuthenticatedApp() {
         ))}
       </nav>
 
-      {/* Account Footer — cleanly separated Context/Profile zone vs Logout action */}
+      {/* Account Footer inside ADD Graphite rail */}
       <div
-        className={`border-t border-[#E4E5E7] shrink-0 ${
+        className={`border-t border-white/10 shrink-0 ${
           collapsed ? 'p-2 flex flex-col items-center gap-2' : 'p-3.5 space-y-3'
         }`}
       >
@@ -1972,17 +1996,17 @@ function AuthenticatedApp() {
               onClick={() => navigateTo('settings')}
               title={`${defaultEmployeeName} (${getRoleShortTag(effectiveRole)}) — Ustawienia`}
               aria-label="Ustawienia konta"
-              className="w-9 h-9 rounded-md bg-[#F4F5F7] border border-[#E5E7EB] hover:border-[#1D1E20] flex items-center justify-center text-xs font-bold text-[#1D1E20] cursor-pointer transition-colors"
+              className="w-9 h-9 rounded-md bg-white/10 border border-white/15 hover:border-white/35 hover:bg-white/15 flex items-center justify-center text-xs font-bold text-white cursor-pointer transition-colors"
             >
               {(defaultEmployeeName || 'A').slice(0, 1).toUpperCase()}
             </button>
-            <div className="w-6 border-t border-[#ECEEF1]" aria-hidden="true" />
+            <div className="w-6 border-t border-white/10" aria-hidden="true" />
             <button
               type="button"
               onClick={logout}
               title="Wyloguj się"
               aria-label="Wyloguj się"
-              className="w-9 h-9 rounded-md border border-[#D4D6DA] hover:border-[#FECACA] hover:bg-[#FEF2F2] flex items-center justify-center text-[#374151] hover:text-[#B91C1C] cursor-pointer transition-colors"
+              className="w-9 h-9 rounded-md border border-white/20 hover:border-[var(--color-add-red)] hover:bg-[var(--color-add-red)] flex items-center justify-center text-white/80 hover:text-white cursor-pointer transition-colors"
             >
               <LogOut className="w-4 h-4" />
             </button>
@@ -1994,31 +2018,31 @@ function AuthenticatedApp() {
               <button
                 type="button"
                 onClick={() => navigateTo('settings')}
-                className="w-full text-left flex items-center gap-2.5 rounded-md px-2 py-1.5 -mx-2 hover:bg-[#F4F5F7] transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1D1E20]/30"
+                className="w-full text-left flex items-center gap-2.5 rounded-md px-2 py-1.5 -mx-2 hover:bg-white/[0.08] transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40"
                 title={
                   sidebarContactEmail
                     ? `${defaultEmployeeName} (${sidebarContactEmail}) — Ustawienia konta`
                     : 'Ustawienia konta'
                 }
               >
-                <span className="w-8 h-8 rounded-md bg-[#F4F5F7] border border-[#E5E7EB] flex items-center justify-center text-xs font-bold text-[#1D1E20] shrink-0">
+                <span className="w-8 h-8 rounded-md bg-white/12 border border-white/20 flex items-center justify-center text-xs font-bold text-white shrink-0">
                   {(defaultEmployeeName || 'A').slice(0, 1).toUpperCase()}
                 </span>
                 <div className="min-w-0 flex-1">
-                  <p className="text-[13px] font-semibold text-[#1D1E20] leading-snug truncate">
+                  <p className="text-[13px] font-semibold text-white leading-snug truncate">
                     {defaultEmployeeName}
                   </p>
-                  <p className="text-xs font-medium text-[#4B5563] leading-snug truncate">
+                  <p className="text-xs font-medium text-[#D1D5DB] leading-snug truncate">
                     {getRoleShortTag(effectiveRole)}
                   </p>
                 </div>
               </button>
 
               {isAdmin && (
-                <div className="bg-[#F9FAFB] border border-[#E5E7EB] rounded-md p-2 space-y-1">
+                <div className="bg-[var(--color-add-graphite-hover)] border border-white/12 rounded-md p-2 space-y-1">
                   <label
                     htmlFor="admin-team-view-switcher"
-                    className="block text-[11px] font-semibold text-[#4B5563]"
+                    className="block text-[11px] font-semibold text-[#D1D5DB]"
                   >
                     Podgląd widoku zespołu
                   </label>
@@ -2033,7 +2057,7 @@ function AuthenticatedApp() {
                         window.history.replaceState(null, '', '#/home');
                       }
                     }}
-                    className="w-full h-8 px-2 text-xs font-medium bg-white border border-[#D4D6DA] rounded-md text-[#1D1E20] focus:outline-none focus:border-[#1D1E20]"
+                    className="w-full h-8 px-2 text-xs font-medium bg-[var(--color-add-graphite)] border border-white/20 rounded-md text-white focus:outline-none focus:border-white/50"
                   >
                     <option value="">Management (Wszystko)</option>
                     <option value="sales">Handel (Oferty)</option>
@@ -2045,11 +2069,11 @@ function AuthenticatedApp() {
             </div>
 
             {/* Zone 2: Clearly separated Logout action */}
-            <div className="pt-2.5 border-t border-[#ECEEF1]">
+            <div className="pt-2.5 border-t border-white/10">
               <button
                 type="button"
                 onClick={logout}
-                className="w-full flex items-center justify-center gap-2 px-3 py-1.5 text-xs font-semibold text-[#374151] hover:text-[#B91C1C] border border-[#D4D6DA] hover:border-[#FECACA] hover:bg-[#FEF2F2] rounded-md transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1D1E20]/30"
+                className="w-full flex items-center justify-center gap-2 px-3 py-1.5 text-xs font-semibold text-white/90 hover:text-white border border-white/20 hover:border-white/35 hover:bg-white/[0.08] rounded-md transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40"
               >
                 <LogOut className="w-3.5 h-3.5" aria-hidden="true" />
                 Wyloguj się
@@ -2062,10 +2086,10 @@ function AuthenticatedApp() {
   );
 
   return (
-    <div className="min-h-screen bg-[#F6F6F7] flex print:block print:bg-white">
+    <div className="min-h-screen bg-[var(--color-add-canvas)] flex print:block print:bg-white">
       {/* Desktop Fixed Flat Sidebar — collapsible between 264px and 64px (w-16) */}
       <aside
-        className={`no-print hidden lg:block shrink-0 border-r border-[#E4E5E7] fixed inset-y-0 left-0 z-20 transition-[width] duration-200 ${
+        className={`no-print hidden lg:block shrink-0 border-r border-[#262626] fixed inset-y-0 left-0 z-20 transition-[width] duration-200 ${
           sidebarCollapsed ? 'w-16' : 'w-[264px]'
         }`}
       >
@@ -2080,7 +2104,7 @@ function AuthenticatedApp() {
           aria-modal="true"
           aria-label="Menu nawigacji ADD Panel"
         >
-          <div className="w-[264px] max-w-[85vw] h-full border-r border-[#E4E5E7] relative z-10 shadow-xl">
+          <div className="w-[264px] max-w-[85vw] h-full border-r border-[#262626] relative z-10 shadow-xl">
             {renderSidebar(false)}
           </div>
           <div
@@ -2098,12 +2122,12 @@ function AuthenticatedApp() {
         }`}
       >
         {/* Top Bar: Non-repetitive breadcrumb left, quiet Search (Ctrl+K) + single contextual CTA right */}
-        <header className="no-print sticky top-0 z-10 h-16 bg-white border-b border-[#E4E5E7] px-4 sm:px-6 xl:px-8 flex items-center justify-between gap-4">
+        <header className="no-print sticky top-0 z-10 h-16 bg-white border-b border-[var(--color-add-border)] px-4 sm:px-6 xl:px-8 flex items-center justify-between gap-4">
           <div className="flex items-center gap-3 min-w-0">
             <button
               type="button"
               onClick={() => setMobileMenuOpen(true)}
-              className="lg:hidden p-2 -ml-2 text-[#333333] hover:text-[#1D1E20] rounded-md hover:bg-[#F6F6F7] transition-colors cursor-pointer"
+              className="lg:hidden p-2 -ml-2 text-[var(--color-add-graphite)] hover:bg-[var(--color-add-canvas)] rounded-md transition-colors cursor-pointer"
               aria-label="Otwórz nawigację"
               aria-expanded={mobileMenuOpen}
             >
@@ -2112,11 +2136,13 @@ function AuthenticatedApp() {
             <div className="flex items-center gap-2 text-sm whitespace-nowrap truncate">
               {activeTab === 'home' ? (
                 <>
-                  <span className="font-display font-bold text-[#1D1E20]">Pulpit</span>
+                  <span className="font-display font-bold text-[var(--color-add-graphite)]">
+                    Pulpit
+                  </span>
                   <span className="text-[#9CA3AF] hidden sm:inline" aria-hidden="true">
                     ·
                   </span>
-                  <span className="text-xs font-medium text-[#525866] hidden sm:inline">
+                  <span className="text-xs font-medium text-[var(--color-add-text-secondary)] hidden sm:inline">
                     {getRoleShortTag(effectiveRole)}
                   </span>
                 </>
@@ -2127,7 +2153,7 @@ function AuthenticatedApp() {
                       <button
                         type="button"
                         onClick={() => navigateTo(breadcrumbInfo.parentTab!)}
-                        className="text-[#525866] hover:text-[#1D1E20] font-medium transition-colors cursor-pointer hidden sm:inline"
+                        className="text-[var(--color-add-text-secondary)] hover:text-[var(--color-add-graphite)] font-medium transition-colors cursor-pointer hidden sm:inline"
                       >
                         {breadcrumbInfo.parentLabel}
                       </button>
@@ -2136,7 +2162,7 @@ function AuthenticatedApp() {
                       </span>
                     </>
                   )}
-                  <span className="font-display font-bold text-[#1D1E20] truncate">
+                  <span className="font-display font-bold text-[var(--color-add-graphite)] truncate">
                     {breadcrumbInfo.title}
                   </span>
                 </>
@@ -2149,11 +2175,13 @@ function AuthenticatedApp() {
               type="button"
               onClick={() => setGlobalSearchOpen(true)}
               title="Szybkie wyszukiwanie w ADD Panel (Ctrl+K)"
-              className="inline-flex items-center gap-2 h-9 px-3 text-xs font-medium text-[#374151] bg-[#FAFAFB] hover:bg-[#F3F4F6] border border-[#D4D6DA] rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="inline-flex items-center gap-2 h-9 px-3 text-xs font-medium add-btn-secondary rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
-              <Search className="w-3.5 h-3.5 text-[#525866]" />
-              <span className="hidden md:inline text-[#525866]">Szukaj...</span>
-              <kbd className="hidden lg:inline-block px-1.5 py-0.5 text-[10px] font-mono text-[#525866] bg-white border border-[#E4E5E7] rounded">
+              <Search className="w-3.5 h-3.5 text-[var(--color-add-text-secondary)]" />
+              <span className="hidden md:inline text-[var(--color-add-text-secondary)]">
+                Szukaj...
+              </span>
+              <kbd className="hidden lg:inline-block px-1.5 py-0.5 text-[10px] font-mono text-[var(--color-add-text-secondary)] bg-[var(--color-add-canvas)] border border-[var(--color-add-border)] rounded">
                 Ctrl K
               </kbd>
             </button>
@@ -2165,7 +2193,7 @@ function AuthenticatedApp() {
                   onClick={() => setQuickCreateOpen((prev) => !prev)}
                   aria-haspopup="menu"
                   aria-expanded={quickCreateOpen}
-                  className="inline-flex items-center gap-2 h-9 px-3.5 text-xs font-semibold text-white bg-[#E22322] hover:bg-[#C61D1C] rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  className="inline-flex items-center gap-2 h-9 px-3.5 text-xs font-semibold add-btn-primary rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   <Plus className="w-4 h-4" />
                   <span>Dodaj</span>
@@ -2174,7 +2202,7 @@ function AuthenticatedApp() {
                 {quickCreateOpen && (
                   <div
                     role="menu"
-                    className="absolute right-0 mt-2 w-60 bg-white border border-[#E4E5E7] rounded-lg shadow-lg py-1.5 z-30"
+                    className="absolute right-0 mt-2 w-60 bg-white border border-[var(--color-add-border)] rounded-lg shadow-lg py-1.5 z-30"
                   >
                     {homeQuickCreateOptions.map((opt) => {
                       const OptIcon = opt.icon;
@@ -2187,9 +2215,9 @@ function AuthenticatedApp() {
                             setQuickCreateOpen(false);
                             opt.onClick();
                           }}
-                          className="w-full px-3.5 py-2.5 text-left text-[13px] font-medium text-[#1D1E20] hover:bg-[#F6F6F7] hover:text-[#E22322] flex items-center gap-2.5 transition-colors cursor-pointer"
+                          className="w-full px-3.5 py-2.5 text-left text-[13px] font-medium text-[var(--color-add-graphite)] hover:bg-[var(--color-add-canvas)] hover:text-[var(--color-add-red)] flex items-center gap-2.5 transition-colors cursor-pointer"
                         >
-                          <OptIcon className="w-4 h-4 text-[#4B5563] shrink-0" />
+                          <OptIcon className="w-4 h-4 text-[var(--color-add-text-secondary)] shrink-0" />
                           <span>{opt.label}</span>
                         </button>
                       );
@@ -2202,7 +2230,7 @@ function AuthenticatedApp() {
                 <button
                   type="button"
                   onClick={topBarPrimaryAction.onClick}
-                  className="inline-flex items-center gap-2 h-9 px-3.5 text-xs font-semibold text-white bg-[#E22322] hover:bg-[#C61D1C] rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  className="inline-flex items-center gap-2 h-9 px-3.5 text-xs font-semibold add-btn-primary rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   <Plus className="w-4 h-4" />
                   <span>{topBarPrimaryAction.label}</span>
@@ -2226,10 +2254,10 @@ function AuthenticatedApp() {
                 <div
                   key={`${log.id}-${isTest ? 'test' : 'live'}`}
                   role="alert"
-                  className="bg-[#1D1E20] text-white border border-[#E22322] rounded-md px-4 py-3 flex flex-col md:flex-row md:items-center justify-between gap-3"
+                  className="bg-[var(--color-add-graphite)] text-white border border-[var(--color-add-red)] rounded-md px-4 py-3 flex flex-col md:flex-row md:items-center justify-between gap-3"
                 >
                   <div className="min-w-0 flex items-start gap-3">
-                    <BellRing className="w-4 h-4 text-[#E22322] shrink-0 mt-0.5" />
+                    <BellRing className="w-4 h-4 text-[var(--color-add-red)] shrink-0 mt-0.5" />
                     <div className="min-w-0">
                       <p className="text-xs font-semibold">
                         Call support: <span className="text-white">{log.clientName}</span> ·{' '}
@@ -2244,7 +2272,7 @@ function AuthenticatedApp() {
                         href={log.meetingUrl}
                         target="_blank"
                         rel="noopener noreferrer"
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-[#E22322] hover:bg-[#C61D1C] rounded-md transition-colors whitespace-nowrap"
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold add-btn-primary rounded-md transition-colors whitespace-nowrap"
                       >
                         <Video className="w-3.5 h-3.5" />
                         Dołącz do calla
@@ -2267,7 +2295,7 @@ function AuthenticatedApp() {
                     <button
                       type="button"
                       onClick={() => handleDismissCallAlert(log.id, isTest)}
-                      className="p-1 text-gray-400 hover:text-white cursor-pointer"
+                      className="p-1 text-white/70 hover:text-white cursor-pointer"
                       aria-label="Zamknij alert calla"
                     >
                       <X className="w-4 h-4" />
@@ -2586,6 +2614,8 @@ function AuthenticatedApp() {
               catalog={offerCatalog}
               companies={companies}
               canViewMargins={effectivePermissions.canViewMargins}
+              isAdmin={isAdmin && !previewRole}
+              currentUserUid={user?.uid || ''}
               loading={loadingSalesOffers}
               loadingCatalog={loadingOfferCatalog}
               activeSubView={salesSubViewMap[activeTab] || 'all'}
@@ -2632,6 +2662,14 @@ function AuthenticatedApp() {
               serviceInspections={serviceInspections}
               supportLogs={supportLogs}
               recurringInvoices={recurringInvoices}
+              canViewFinancials={effectivePermissions.canViewFinancials}
+              canAccessSales={effectivePermissions.canAccessSales}
+              canAccessInvoices={effectivePermissions.canAccessInvoices}
+              canAccessInspections={effectivePermissions.canAccessInspections}
+              canAccessSupport={effectivePermissions.canAccessSupport}
+              canAccessHikvision={effectivePermissions.canAccessHikvision}
+              isAdmin={isAdmin && !previewRole}
+              currentUserUid={user?.uid || ''}
               loading={loadingCompanies}
               externalCreateTrigger={companiesCreateTrigger}
               initialSelectedCompanyId={selectedCompany360Id}

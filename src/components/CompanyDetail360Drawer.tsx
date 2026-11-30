@@ -51,6 +51,12 @@ interface CompanyDetail360DrawerProps {
   serviceInspections: ServiceInspection[];
   supportLogs: SupportLog[];
   recurringInvoices: RecurringInvoice[];
+  canViewFinancials?: boolean;
+  canAccessSales?: boolean;
+  canAccessInvoices?: boolean;
+  canAccessInspections?: boolean;
+  canAccessSupport?: boolean;
+  canAccessHikvision?: boolean;
   onUpdateCompany: (companyId: string, data: CompanyRecordFormData) => Promise<void>;
   onEditCompany: (company: CompanyRecord) => void;
   onStartOfferForSite?: (company: CompanyRecord, site?: CompanySite) => void;
@@ -99,6 +105,12 @@ export function CompanyDetail360Drawer({
   serviceInspections,
   supportLogs,
   recurringInvoices,
+  canViewFinancials = false,
+  canAccessSales = false,
+  canAccessInvoices = false,
+  canAccessInspections = false,
+  canAccessSupport = false,
+  canAccessHikvision = false,
   onUpdateCompany,
   onEditCompany,
   onStartOfferForSite,
@@ -180,29 +192,41 @@ export function CompanyDetail360Drawer({
     [linkedOrders]
   );
 
+  const showInvoicesSection = canAccessInvoices || canViewFinancials;
+
   const nearestEvent = useMemo(() => {
     const candidates: Array<{ date: string; label: string; kind: 'inspection' | 'invoice' }> = [];
-    linkedInspections
-      .filter((i) => i.status === 'active' && i.nextDueDate)
-      .forEach((i) =>
-        candidates.push({
-          date: i.nextDueDate,
-          label: `Przegląd: ${i.systemScope}`,
-          kind: 'inspection',
-        })
-      );
-    linkedInvoices
-      .filter((i) => i.status === 'active' && i.nextDueDate)
-      .forEach((i) =>
-        candidates.push({
-          date: i.nextDueDate,
-          label: `Faktura: ${i.title}`,
-          kind: 'invoice',
-        })
-      );
+    if (canAccessInspections || canViewFinancials) {
+      linkedInspections
+        .filter((i) => i.status === 'active' && i.nextDueDate)
+        .forEach((i) =>
+          candidates.push({
+            date: i.nextDueDate,
+            label: `Przegląd: ${i.systemScope}`,
+            kind: 'inspection',
+          })
+        );
+    }
+    if (showInvoicesSection) {
+      linkedInvoices
+        .filter((i) => i.status === 'active' && i.nextDueDate)
+        .forEach((i) =>
+          candidates.push({
+            date: i.nextDueDate,
+            label: `Faktura: ${i.title}`,
+            kind: 'invoice',
+          })
+        );
+    }
     candidates.sort((a, b) => a.date.localeCompare(b.date));
     return candidates[0] || null;
-  }, [linkedInspections, linkedInvoices]);
+  }, [
+    linkedInspections,
+    linkedInvoices,
+    canAccessInspections,
+    canViewFinancials,
+    showInvoicesSection,
+  ]);
 
   const recentEvents = useMemo(() => {
     const events: Array<{
@@ -214,66 +238,90 @@ export function CompanyDetail360Drawer({
       targetTab: string;
     }> = [];
 
-    linkedOffers.forEach((o) => {
-      events.push({
-        id: `offer-${o.id}`,
-        date: o.documentDate || '',
-        module: 'Oferty',
-        title: `${o.refNumber} — ${o.systemName || o.siteName || 'Oferta handlowa'}`,
-        detail: `${formatPln(o.totalNet)} netto · ${OFFER_STATUS_LABELS[o.status]?.label || o.status}`,
-        targetTab: 'sales-offers',
+    if (canAccessSales) {
+      linkedOffers.forEach((o) => {
+        events.push({
+          id: `offer-${o.id}`,
+          date: o.documentDate || '',
+          module: 'Oferty',
+          title: `${o.refNumber} — ${o.systemName || o.siteName || 'Oferta handlowa'}`,
+          detail: `${formatPln(o.totalNet)} netto · ${OFFER_STATUS_LABELS[o.status]?.label || o.status}`,
+          targetTab: 'sales-all',
+        });
       });
-    });
+    }
 
-    linkedOrders.forEach((o) => {
-      const dateIso = o.createdAt?.toDate
-        ? o.createdAt.toDate().toISOString().slice(0, 10)
-        : '';
-      events.push({
-        id: `order-${o.id}`,
-        date: dateIso,
-        module: 'Hikvision',
-        title: `Zamówienie ${o.zdNumber}${o.offerCode ? ` (${o.offerCode})` : ''}`,
-        detail: getHikvisionOrderGuidance(o).text,
-        targetTab: 'hikvision-orders',
+    if (canAccessHikvision) {
+      linkedOrders.forEach((o) => {
+        const dateIso = o.createdAt?.toDate
+          ? o.createdAt.toDate().toISOString().slice(0, 10)
+          : '';
+        events.push({
+          id: `order-${o.id}`,
+          date: dateIso,
+          module: 'Hikvision',
+          title: `Zamówienie ${o.zdNumber}${o.offerCode ? ` (${o.offerCode})` : ''}`,
+          detail: getHikvisionOrderGuidance(o).text,
+          targetTab: 'hikvision-active',
+        });
       });
-    });
+    }
 
-    linkedSupportLogs.forEach((l) => {
-      events.push({
-        id: `support-${l.id}`,
-        date: l.date || '',
-        module: 'Wsparcie',
-        title: `${formatHours(l.hours)} · ${l.description || 'Zgłoszenie wsparcia'}`,
-        detail: `${(l.status || 'completed') === 'planned' ? 'Zaplanowane' : 'Wykonane'} · ${getSupportBillingLabel(l.billingMode)}`,
-        targetTab: 'support-hours',
+    if (canAccessSupport) {
+      linkedSupportLogs.forEach((l) => {
+        events.push({
+          id: `support-${l.id}`,
+          date: l.date || '',
+          module: 'Wsparcie',
+          title: `${formatHours(l.hours)} · ${l.description || 'Zgłoszenie wsparcia'}`,
+          detail: `${(l.status || 'completed') === 'planned' ? 'Zaplanowane' : 'Wykonane'} · ${getSupportBillingLabel(l.billingMode)}`,
+          targetTab: 'support-list',
+        });
       });
-    });
+    }
 
-    linkedInspections.forEach((i) => {
-      events.push({
-        id: `insp-${i.id}`,
-        date: i.lastCompletedDate || i.nextDueDate || '',
-        module: 'Przeglądy',
-        title: i.systemScope,
-        detail: `Termin: ${formatPlDate(i.nextDueDate)} · ${getInspectionBillingLabel(i.billingType)}`,
-        targetTab: 'service-inspections',
+    if (canAccessInspections) {
+      linkedInspections.forEach((i) => {
+        events.push({
+          id: `insp-${i.id}`,
+          date: i.lastCompletedDate || i.nextDueDate || '',
+          module: 'Przeglądy',
+          title: i.systemScope,
+          detail: `Termin: ${formatPlDate(i.nextDueDate)} · ${getInspectionBillingLabel(i.billingType)}`,
+          targetTab: 'inspections-all',
+        });
       });
-    });
+    }
 
-    linkedInvoices.forEach((inv) => {
-      events.push({
-        id: `inv-${inv.id}`,
-        date: inv.lastIssuedDate || inv.nextDueDate || '',
-        module: 'Dokumenty',
-        title: inv.title,
-        detail: `${formatPln(inv.netAmountPln)} netto · następna: ${formatPlDate(inv.nextDueDate)}`,
-        targetTab: 'recurring-invoices',
+    if (showInvoicesSection) {
+      linkedInvoices.forEach((inv) => {
+        events.push({
+          id: `inv-${inv.id}`,
+          date: inv.lastIssuedDate || inv.nextDueDate || '',
+          module: 'Dokumenty',
+          title: inv.title,
+          detail: canViewFinancials
+            ? `${formatPln(inv.netAmountPln)} netto · następna: ${formatPlDate(inv.nextDueDate)}`
+            : `Następna: ${formatPlDate(inv.nextDueDate)}`,
+          targetTab: 'invoices-all',
+        });
       });
-    });
+    }
 
     return events.sort((a, b) => (b.date || '').localeCompare(a.date || '')).slice(0, 10);
-  }, [linkedOffers, linkedOrders, linkedSupportLogs, linkedInspections, linkedInvoices]);
+  }, [
+    linkedOffers,
+    linkedOrders,
+    linkedSupportLogs,
+    linkedInspections,
+    linkedInvoices,
+    canAccessSales,
+    canAccessHikvision,
+    canAccessSupport,
+    canAccessInspections,
+    showInvoicesSection,
+    canViewFinancials,
+  ]);
 
   if (!company || !metrics) return null;
 
@@ -318,18 +366,41 @@ export function CompanyDetail360Drawer({
   const tabs: Array<{ id: DrawerTab; label: string; count?: number }> = [
     { id: 'summary', label: 'Podsumowanie' },
     { id: 'sites', label: 'Obiekty', count: company.sites?.length || 0 },
-    {
-      id: 'offers_orders',
-      label: 'Oferty i zamówienia',
-      count: linkedOffers.length + linkedOrders.length,
-    },
-    {
-      id: 'inspections_support',
-      label: 'Przeglądy i wsparcie',
-      count: linkedInspections.length + linkedSupportLogs.length,
-    },
-    { id: 'invoices', label: 'Faktury cykliczne', count: linkedInvoices.length },
+    ...(canAccessSales || canAccessHikvision
+      ? [
+          {
+            id: 'offers_orders' as const,
+            label: canAccessHikvision ? 'Oferty i zamówienia' : 'Oferty handlowe',
+            count:
+              (canAccessSales ? linkedOffers.length : 0) +
+              (canAccessHikvision ? linkedOrders.length : 0),
+          },
+        ]
+      : []),
+    ...(canAccessInspections || canAccessSupport
+      ? [
+          {
+            id: 'inspections_support' as const,
+            label:
+              canAccessInspections && canAccessSupport
+                ? 'Przeglądy i wsparcie'
+                : canAccessInspections
+                  ? 'Przeglądy serwisowe'
+                  : 'Rejestr wsparcia',
+            count:
+              (canAccessInspections ? linkedInspections.length : 0) +
+              (canAccessSupport ? linkedSupportLogs.length : 0),
+          },
+        ]
+      : []),
+    ...(showInvoicesSection
+      ? [{ id: 'invoices' as const, label: 'Faktury cykliczne', count: linkedInvoices.length }]
+      : []),
   ];
+
+  const effectiveActiveTab: DrawerTab = tabs.some((t) => t.id === activeTab)
+    ? activeTab
+    : 'summary';
 
   const barWidthPct =
     metrics.usagePercent !== null ? Math.min(100, Math.max(0, metrics.usagePercent)) : 0;
@@ -355,15 +426,17 @@ export function CompanyDetail360Drawer({
                   <Building2 className="w-3.5 h-3.5 text-[#E22322]" />
                   Karta klienta 360°
                 </span>
-                <span
-                  className={`inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-semibold rounded-md whitespace-nowrap ${getProfitabilityBadgeClass(metrics.status)}`}
-                >
-                  {metrics.status === 'exceeded' && <AlertTriangle className="w-3 h-3" />}
-                  {metrics.statusLabel}
-                  {metrics.usagePercent !== null && (
-                    <span className="font-mono tabular-nums">({metrics.usagePercent}%)</span>
-                  )}
-                </span>
+                {canViewFinancials && (
+                  <span
+                    className={`inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-semibold rounded-md whitespace-nowrap ${getProfitabilityBadgeClass(metrics.status)}`}
+                  >
+                    {metrics.status === 'exceeded' && <AlertTriangle className="w-3 h-3" />}
+                    {metrics.statusLabel}
+                    {metrics.usagePercent !== null && (
+                      <span className="font-mono tabular-nums">({metrics.usagePercent}%)</span>
+                    )}
+                  </span>
+                )}
               </div>
 
               <h2 className="font-display text-xl font-bold text-[#1D1E20] tracking-tight mt-1">
@@ -412,34 +485,49 @@ export function CompanyDetail360Drawer({
           </div>
 
           {/* Header Key Strip */}
-          <div className="mt-4 grid grid-cols-2 sm:grid-cols-4 gap-3">
-            <div className="bg-white border border-[#E4E5E7] rounded-md px-3.5 py-2.5">
-              <p className="text-[11px] text-[#525866]">Miesięczny ryczałt (MRR)</p>
-              <p className="font-display text-base font-bold font-mono tabular-nums text-[#1D1E20] mt-0.5 whitespace-nowrap">
-                {metrics.mrrNet > 0 ? formatPln(metrics.mrrNet) : '0 zł'}
-              </p>
-            </div>
+          <div
+            className={`mt-4 grid grid-cols-2 ${canViewFinancials ? 'sm:grid-cols-4' : 'sm:grid-cols-2'} gap-3`}
+          >
+            {canViewFinancials && (
+              <div className="bg-white border border-[#E4E5E7] rounded-md px-3.5 py-2.5">
+                <p className="text-[11px] text-[#525866]">Miesięczny ryczałt (MRR)</p>
+                <p className="font-display text-base font-bold font-mono tabular-nums text-[#1D1E20] mt-0.5 whitespace-nowrap">
+                  {metrics.mrrNet > 0 ? formatPln(metrics.mrrNet) : '0 zł'}
+                </p>
+              </div>
+            )}
             <div className="bg-white border border-[#E4E5E7] rounded-md px-3.5 py-2.5">
               <p className="text-[11px] text-[#525866]">Obiekty techniczne</p>
               <p className="font-display text-base font-bold font-mono tabular-nums text-[#1D1E20] mt-0.5">
                 {company.sites?.length || 0}
               </p>
             </div>
-            <div className="bg-white border border-[#E4E5E7] rounded-md px-3.5 py-2.5">
-              <p className="text-[11px] text-[#525866]">Pakiet wsparcia ({monthKey})</p>
-              <p className="font-display text-base font-bold font-mono tabular-nums text-[#1D1E20] mt-0.5 whitespace-nowrap">
-                {formatHours(metrics.workedHoursThisMonth)}
-                {metrics.monthlyHoursLimit > 0 ? ` / ${formatHours(metrics.monthlyHoursLimit)}` : ''}
-              </p>
-            </div>
-            <div className="bg-white border border-[#E4E5E7] rounded-md px-3.5 py-2.5">
-              <p className="text-[11px] text-[#525866]">Realna stawka / godz.</p>
-              <p className="font-display text-base font-bold font-mono tabular-nums text-[#1D1E20] mt-0.5 whitespace-nowrap">
-                {metrics.realHourlyRatePln !== null
-                  ? `${formatPln(metrics.realHourlyRatePln)}/h`
-                  : '—'}
-              </p>
-            </div>
+            {canViewFinancials ? (
+              <>
+                <div className="bg-white border border-[#E4E5E7] rounded-md px-3.5 py-2.5">
+                  <p className="text-[11px] text-[#525866]">Pakiet wsparcia ({monthKey})</p>
+                  <p className="font-display text-base font-bold font-mono tabular-nums text-[#1D1E20] mt-0.5 whitespace-nowrap">
+                    {formatHours(metrics.workedHoursThisMonth)}
+                    {metrics.monthlyHoursLimit > 0 ? ` / ${formatHours(metrics.monthlyHoursLimit)}` : ''}
+                  </p>
+                </div>
+                <div className="bg-white border border-[#E4E5E7] rounded-md px-3.5 py-2.5">
+                  <p className="text-[11px] text-[#525866]">Realna stawka / godz.</p>
+                  <p className="font-display text-base font-bold font-mono tabular-nums text-[#1D1E20] mt-0.5 whitespace-nowrap">
+                    {metrics.realHourlyRatePln !== null
+                      ? `${formatPln(metrics.realHourlyRatePln)}/h`
+                      : '—'}
+                  </p>
+                </div>
+              </>
+            ) : (
+              <div className="bg-white border border-[#E4E5E7] rounded-md px-3.5 py-2.5">
+                <p className="text-[11px] text-[#525866]">Rodzaj współpracy</p>
+                <p className="font-display text-sm font-bold text-[#1D1E20] mt-0.5 truncate">
+                  {company.contractType || 'Kontrahent B2B'}
+                </p>
+              </div>
+            )}
           </div>
         </header>
 
@@ -449,7 +537,7 @@ export function CompanyDetail360Drawer({
           className="px-6 border-b border-[#E4E5E7] bg-white flex items-center gap-1 overflow-x-auto shrink-0"
         >
           {tabs.map((tab) => {
-            const isActive = activeTab === tab.id;
+            const isActive = effectiveActiveTab === tab.id;
             return (
               <button
                 key={tab.id}
@@ -482,112 +570,132 @@ export function CompanyDetail360Drawer({
         {/* Tab Body */}
         <div className="flex-1 overflow-y-auto p-6 space-y-6 bg-[#F6F6F7]/40">
           {/* TAB 1: PODSUMOWANIE */}
-          {activeTab === 'summary' && (
+          {effectiveActiveTab === 'summary' && (
             <>
               {/* Profitability / Support Package Monitor */}
-              <section className="bg-white border border-[#E4E5E7] rounded-lg p-5 space-y-4">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <h3 className="font-display text-sm font-bold text-[#1D1E20]">
-                      Rentowność umowy serwisowej ({monthKey})
-                    </h3>
-                    <p className="text-xs text-[#525866] mt-0.5">
-                      Zestawienie przepracowanych godzin wsparcia z pakietem w umowie cyklicznej.
-                    </p>
+              {canViewFinancials && (
+                <section className="bg-white border border-[#E4E5E7] rounded-lg p-5 space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h3 className="font-display text-sm font-bold text-[#1D1E20]">
+                        Rentowność umowy serwisowej ({monthKey})
+                      </h3>
+                      <p className="text-xs text-[#525866] mt-0.5">
+                        Zestawienie przepracowanych godzin wsparcia z pakietem w umowie cyklicznej.
+                      </p>
+                    </div>
+                    <span
+                      className={`inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold rounded-md whitespace-nowrap ${getProfitabilityBadgeClass(metrics.status)}`}
+                    >
+                      {metrics.status === 'exceeded' && <AlertTriangle className="w-3.5 h-3.5" />}
+                      {metrics.statusLabel}
+                    </span>
                   </div>
-                  <span
-                    className={`inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold rounded-md whitespace-nowrap ${getProfitabilityBadgeClass(metrics.status)}`}
-                  >
-                    {metrics.status === 'exceeded' && <AlertTriangle className="w-3.5 h-3.5" />}
-                    {metrics.statusLabel}
-                  </span>
-                </div>
 
-                {metrics.monthlyHoursLimit > 0 ? (
-                  <div className="space-y-2">
-                    <div className="flex items-center justify-between text-xs">
-                      <span className="text-[#525866]">
-                        Wykorzystanie pakietu:{' '}
-                        <strong className="font-mono tabular-nums text-[#1D1E20]">
-                          {formatHours(metrics.workedHoursThisMonth)} /{' '}
-                          {formatHours(metrics.monthlyHoursLimit)}
-                        </strong>
-                      </span>
-                      <span
-                        className={`font-mono tabular-nums font-semibold ${
-                          metrics.status === 'exceeded'
-                            ? 'text-[#E22322]'
-                            : metrics.status === 'warning'
-                              ? 'text-amber-700'
-                              : 'text-emerald-700'
-                        }`}
-                      >
-                        {metrics.usagePercent}%
-                      </span>
+                  {metrics.monthlyHoursLimit > 0 ? (
+                    <div className="space-y-2">
+                      <div className="flex items-center justify-between text-xs">
+                        <span className="text-[#525866]">
+                          Wykorzystanie pakietu:{' '}
+                          <strong className="font-mono tabular-nums text-[#1D1E20]">
+                            {formatHours(metrics.workedHoursThisMonth)} /{' '}
+                            {formatHours(metrics.monthlyHoursLimit)}
+                          </strong>
+                        </span>
+                        <span
+                          className={`font-mono tabular-nums font-semibold ${
+                            metrics.status === 'exceeded'
+                              ? 'text-[#E22322]'
+                              : metrics.status === 'warning'
+                                ? 'text-amber-700'
+                                : 'text-emerald-700'
+                          }`}
+                        >
+                          {metrics.usagePercent}%
+                        </span>
+                      </div>
+                      <div className="w-full h-2.5 bg-[#F0F1F3] rounded-full overflow-hidden">
+                        <div
+                          className={`h-full rounded-full transition-all ${getProfitabilityBarClass(metrics.status)}`}
+                          style={{ width: `${barWidthPct}%` }}
+                        />
+                      </div>
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#525866] pt-1">
+                        <span>
+                          Ryczałt miesięczny:{' '}
+                          <strong className="font-mono text-[#1D1E20]">
+                            {formatPln(metrics.mrrNet)} netto
+                          </strong>
+                        </span>
+                        <span>
+                          Realna stawka godzinowa:{' '}
+                          <strong className="font-mono text-[#1D1E20]">
+                            {metrics.realHourlyRatePln !== null
+                              ? `${formatPln(metrics.realHourlyRatePln)}/h netto`
+                              : 'Brak przepracowanych godzin w tym miesiącu'}
+                          </strong>
+                        </span>
+                      </div>
                     </div>
-                    <div className="w-full h-2.5 bg-[#F0F1F3] rounded-full overflow-hidden">
-                      <div
-                        className={`h-full rounded-full transition-all ${getProfitabilityBarClass(metrics.status)}`}
-                        style={{ width: `${barWidthPct}%` }}
-                      />
-                    </div>
-                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#525866] pt-1">
-                      <span>
-                        Ryczałt miesięczny:{' '}
-                        <strong className="font-mono text-[#1D1E20]">
-                          {formatPln(metrics.mrrNet)} netto
-                        </strong>
-                      </span>
-                      <span>
-                        Realna stawka godzinowa:{' '}
-                        <strong className="font-mono text-[#1D1E20]">
-                          {metrics.realHourlyRatePln !== null
-                            ? `${formatPln(metrics.realHourlyRatePln)}/h netto`
-                            : 'Brak przepracowanych godzin w tym miesiącu'}
-                        </strong>
-                      </span>
-                    </div>
-                  </div>
-                ) : (
-                  <p className="text-xs text-[#525866] bg-[#FAFAFB] border border-[#E4E5E7] rounded-md px-3.5 py-2.5">
-                    Brak aktywnego limitu godzin wsparcia w umowie cyklicznej. Ustaw pole{' '}
-                    <strong className="text-[#1D1E20]">Limit godzin wsparcia (mies.)</strong> w
-                    module Dokumenty okresowe, aby monitorować rentowność pakietu.
-                  </p>
-                )}
-              </section>
+                  ) : (
+                    <p className="text-xs text-[#525866] bg-[#FAFAFB] border border-[#E4E5E7] rounded-md px-3.5 py-2.5">
+                      Brak aktywnego limitu godzin wsparcia w umowie cyklicznej. Ustaw pole{' '}
+                      <strong className="text-[#1D1E20]">Limit godzin wsparcia (mies.)</strong> w
+                      module Dokumenty okresowe, aby monitorować rentowność pakietu.
+                    </p>
+                  )}
+                </section>
+              )}
 
               {/* Quick Summary Metrics */}
-              <section className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div className="bg-white border border-[#E4E5E7] rounded-lg p-4 space-y-1">
-                  <p className="text-xs font-medium text-[#525866]">Aktywne oferty i zamówienia</p>
-                  <p className="font-display text-2xl font-bold font-mono tabular-nums text-[#1D1E20]">
-                    {activeOffersCount + activeOrdersCount}
-                  </p>
-                  <p className="text-xs text-[#525866]">
-                    Otwarte oferty: {activeOffersCount} · Aktywne ZD Hikvision: {activeOrdersCount}
-                  </p>
-                </div>
-
-                <div className="bg-white border border-[#E4E5E7] rounded-lg p-4 space-y-1">
-                  <p className="text-xs font-medium text-[#525866]">
-                    Najbliższy termin przeglądu / faktury
-                  </p>
-                  {nearestEvent ? (
-                    <>
-                      <p className="font-display text-xl font-bold font-mono tabular-nums text-[#1D1E20]">
-                        {formatPlDate(nearestEvent.date)}
+              {(canAccessSales ||
+                canAccessHikvision ||
+                canAccessInspections ||
+                showInvoicesSection) && (
+                <section className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  {(canAccessSales || canAccessHikvision) && (
+                    <div className="bg-white border border-[#E4E5E7] rounded-lg p-4 space-y-1">
+                      <p className="text-xs font-medium text-[#525866]">
+                        {canAccessHikvision
+                          ? 'Aktywne oferty i zamówienia'
+                          : 'Aktywne oferty handlowe'}
                       </p>
-                      <p className="text-xs text-[#525866] truncate">{nearestEvent.label}</p>
-                    </>
-                  ) : (
-                    <>
-                      <p className="font-display text-xl font-bold text-[#9CA3AF]">—</p>
-                      <p className="text-xs text-[#525866]">Brak zaplanowanych terminów</p>
-                    </>
+                      <p className="font-display text-2xl font-bold font-mono tabular-nums text-[#1D1E20]">
+                        {(canAccessSales ? activeOffersCount : 0) +
+                          (canAccessHikvision ? activeOrdersCount : 0)}
+                      </p>
+                      <p className="text-xs text-[#525866]">
+                        {canAccessSales ? `Otwarte oferty: ${activeOffersCount}` : ''}
+                        {canAccessSales && canAccessHikvision ? ' · ' : ''}
+                        {canAccessHikvision ? `Aktywne ZD Hikvision: ${activeOrdersCount}` : ''}
+                      </p>
+                    </div>
                   )}
-                </div>
-              </section>
+
+                  {(canAccessInspections || showInvoicesSection) && (
+                    <div className="bg-white border border-[#E4E5E7] rounded-lg p-4 space-y-1">
+                      <p className="text-xs font-medium text-[#525866]">
+                        {showInvoicesSection
+                          ? 'Najbliższy termin przeglądu / faktury'
+                          : 'Najbliższy termin przeglądu'}
+                      </p>
+                      {nearestEvent ? (
+                        <>
+                          <p className="font-display text-xl font-bold font-mono tabular-nums text-[#1D1E20]">
+                            {formatPlDate(nearestEvent.date)}
+                          </p>
+                          <p className="text-xs text-[#525866] truncate">{nearestEvent.label}</p>
+                        </>
+                      ) : (
+                        <>
+                          <p className="font-display text-xl font-bold text-[#9CA3AF]">—</p>
+                          <p className="text-xs text-[#525866]">Brak zaplanowanych terminów</p>
+                        </>
+                      )}
+                    </div>
+                  )}
+                </section>
+              )}
 
               {/* Company Profile & SLA */}
               {(company.companyAddress || company.slaNotes) && (
@@ -667,7 +775,7 @@ export function CompanyDetail360Drawer({
           )}
 
           {/* TAB 2: OBIEKTY */}
-          {activeTab === 'sites' && (
+          {effectiveActiveTab === 'sites' && (
             <section className="space-y-4">
               <div className="flex items-center justify-between gap-3">
                 <div>
@@ -729,14 +837,14 @@ export function CompanyDetail360Drawer({
                     <button
                       type="button"
                       onClick={() => setAddingSite(false)}
-                      className="px-3 py-1.5 text-xs text-[#525866] bg-white border border-[#D4D6DA] rounded-md cursor-pointer"
+                      className="px-3 py-1.5 text-xs font-medium add-btn-secondary rounded-md cursor-pointer"
                     >
                       Anuluj
                     </button>
                     <button
                       type="submit"
                       disabled={savingSite}
-                      className="px-3.5 py-1.5 text-xs font-semibold text-white bg-[#1D1E20] hover:bg-[#333333] disabled:opacity-50 rounded-md cursor-pointer"
+                      className="px-3.5 py-1.5 text-xs font-semibold add-btn-primary disabled:opacity-50 rounded-md cursor-pointer"
                     >
                       {savingSite ? 'Zapisywanie...' : 'Zapisz obiekt'}
                     </button>
@@ -795,9 +903,10 @@ export function CompanyDetail360Drawer({
           )}
 
           {/* TAB 3: OFERTY I ZAMÓWIENIA */}
-          {activeTab === 'offers_orders' && (
+          {effectiveActiveTab === 'offers_orders' && (
             <div className="space-y-6">
               {/* Sales Offers */}
+              {canAccessSales && (
               <section className="bg-white border border-[#E4E5E7] rounded-lg overflow-hidden">
                 <div className="px-4 py-3 border-b border-[#E4E5E7] flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
@@ -824,7 +933,7 @@ export function CompanyDetail360Drawer({
                         type="button"
                         onClick={() => {
                           onClose();
-                          onNavigateModule('sales-offers');
+                          onNavigateModule('sales-all');
                         }}
                         className="text-xs text-[#525866] hover:text-[#1D1E20] inline-flex items-center gap-0.5 cursor-pointer"
                       >
@@ -886,8 +995,10 @@ export function CompanyDetail360Drawer({
                   </div>
                 )}
               </section>
+              )}
 
               {/* Hikvision Orders */}
+              {canAccessHikvision && (
               <section className="bg-white border border-[#E4E5E7] rounded-lg overflow-hidden">
                 <div className="px-4 py-3 border-b border-[#E4E5E7] flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
@@ -901,7 +1012,7 @@ export function CompanyDetail360Drawer({
                       type="button"
                       onClick={() => {
                         onClose();
-                        onNavigateModule('hikvision-orders');
+                        onNavigateModule('hikvision-active');
                       }}
                       className="text-xs text-[#525866] hover:text-[#1D1E20] inline-flex items-center gap-0.5 cursor-pointer"
                     >
@@ -959,13 +1070,15 @@ export function CompanyDetail360Drawer({
                   </ul>
                 )}
               </section>
+              )}
             </div>
           )}
 
           {/* TAB 4: PRZEGLĄDY I WSPARCIE */}
-          {activeTab === 'inspections_support' && (
+          {effectiveActiveTab === 'inspections_support' && (
             <div className="space-y-6">
               {/* Service Inspections */}
+              {canAccessInspections && (
               <section className="bg-white border border-[#E4E5E7] rounded-lg overflow-hidden">
                 <div className="px-4 py-3 border-b border-[#E4E5E7] flex items-center justify-between">
                   <div className="flex items-center gap-2">
@@ -979,7 +1092,7 @@ export function CompanyDetail360Drawer({
                       type="button"
                       onClick={() => {
                         onClose();
-                        onNavigateModule('service-inspections');
+                        onNavigateModule('inspections-all');
                       }}
                       className="text-xs text-[#525866] hover:text-[#1D1E20] inline-flex items-center gap-0.5 cursor-pointer"
                     >
@@ -1011,7 +1124,9 @@ export function CompanyDetail360Drawer({
                           </p>
                           <p className="text-[11px] text-[#525866] mt-0.5">
                             {getInspectionBillingLabel(insp.billingType)}
-                            {insp.billingType === 'paid' && ` · ${formatPln(insp.priceNetPln)}`}
+                            {canViewFinancials &&
+                              insp.billingType === 'paid' &&
+                              ` · ${formatPln(insp.priceNetPln)}`}
                           </p>
                         </div>
                       </li>
@@ -1019,8 +1134,10 @@ export function CompanyDetail360Drawer({
                   </ul>
                 )}
               </section>
+              )}
 
               {/* Support Logs */}
+              {canAccessSupport && (
               <section className="bg-white border border-[#E4E5E7] rounded-lg overflow-hidden">
                 <div className="px-4 py-3 border-b border-[#E4E5E7] flex items-center justify-between">
                   <div className="flex items-center gap-2">
@@ -1034,7 +1151,7 @@ export function CompanyDetail360Drawer({
                       type="button"
                       onClick={() => {
                         onClose();
-                        onNavigateModule('support-hours');
+                        onNavigateModule('support-list');
                       }}
                       className="text-xs text-[#525866] hover:text-[#1D1E20] inline-flex items-center gap-0.5 cursor-pointer"
                     >
@@ -1082,11 +1199,12 @@ export function CompanyDetail360Drawer({
                   </ul>
                 )}
               </section>
+              )}
             </div>
           )}
 
           {/* TAB 5: FAKTURY CYKLICZNE */}
-          {activeTab === 'invoices' && (
+          {effectiveActiveTab === 'invoices' && showInvoicesSection && (
             <section className="bg-white border border-[#E4E5E7] rounded-lg overflow-hidden">
               <div className="px-4 py-3 border-b border-[#E4E5E7] flex items-center justify-between">
                 <div className="flex items-center gap-2">
@@ -1095,12 +1213,12 @@ export function CompanyDetail360Drawer({
                     Faktury cykliczne i umowy ryczałtowe ({linkedInvoices.length})
                   </h3>
                 </div>
-                {onNavigateModule && (
+                {onNavigateModule && canAccessInvoices && (
                   <button
                     type="button"
                     onClick={() => {
                       onClose();
-                      onNavigateModule('recurring-invoices');
+                      onNavigateModule('invoices-all');
                     }}
                     className="text-xs text-[#525866] hover:text-[#1D1E20] inline-flex items-center gap-0.5 cursor-pointer"
                   >
@@ -1121,7 +1239,9 @@ export function CompanyDetail360Drawer({
                         <th className="py-2.5 px-4 font-medium">Cykl</th>
                         <th className="py-2.5 px-4 font-medium">Pakiet wsparcia</th>
                         <th className="py-2.5 px-4 font-medium">Następny termin</th>
-                        <th className="py-2.5 px-4 font-medium text-right">Kwota netto</th>
+                        {canViewFinancials && (
+                          <th className="py-2.5 px-4 font-medium text-right">Kwota netto</th>
+                        )}
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-[#E4E5E7]">
@@ -1151,9 +1271,11 @@ export function CompanyDetail360Drawer({
                           <td className="py-2.5 px-4 font-mono tabular-nums text-[#1D1E20] whitespace-nowrap">
                             {formatPlDate(inv.nextDueDate)}
                           </td>
-                          <td className="py-2.5 px-4 text-right font-mono tabular-nums font-semibold text-[#1D1E20] whitespace-nowrap">
-                            {formatPln(inv.netAmountPln)}
-                          </td>
+                          {canViewFinancials && (
+                            <td className="py-2.5 px-4 text-right font-mono tabular-nums font-semibold text-[#1D1E20] whitespace-nowrap">
+                              {formatPln(inv.netAmountPln)}
+                            </td>
+                          )}
                         </tr>
                       ))}
                     </tbody>

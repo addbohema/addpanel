@@ -35,56 +35,101 @@ service cloud.firestore {
       return isVerified() && request.auth.token.email.lower() in ['add.bohema@gmail.com', 'inna.didenko46@gmail.com'];
     }
 
-    function getMemberRole() {
-      return isBootstrappedAdmin()
-        ? 'admin'
-        : (
-            isVerified() &&
-            exists(/databases/$(database)/documents/authorizedMembers/$(callerEmailId())) &&
-            get(/databases/$(database)/documents/authorizedMembers/$(callerEmailId())).data.status == 'active'
-              ? get(/databases/$(database)/documents/authorizedMembers/$(callerEmailId())).data.role
-              : ''
-          );
+    function memberDocPath() {
+      return /databases/$(database)/documents/authorizedMembers/$(callerEmailId());
+    }
+
+    function memberData() {
+      return get(memberDocPath()).data;
+    }
+
+    function isActiveMemberDoc() {
+      return isVerified() &&
+        exists(memberDocPath()) &&
+        memberData().status == 'active';
+    }
+
+    function memberHasRole(r) {
+      return isActiveMemberDoc() && (
+        memberData().role == r ||
+        ('roles' in memberData() && memberData().roles is list && memberData().roles.hasAny([r]))
+      );
+    }
+
+    function memberHasGrant(perm) {
+      return isActiveMemberDoc() &&
+        'grants' in memberData() &&
+        memberData().grants is list &&
+        memberData().grants.hasAny([perm]);
+    }
+
+    function memberHasDeny(perm) {
+      return isActiveMemberDoc() &&
+        'denies' in memberData() &&
+        memberData().denies is list &&
+        memberData().denies.hasAny([perm]);
     }
 
     function isAdmin() {
-      return getMemberRole() == 'admin';
+      return isBootstrappedAdmin() || memberHasRole('admin');
     }
 
     function isTeamMember() {
-      return getMemberRole() in ['admin', 'member', 'sales', 'support', 'service', 'ops'];
+      return isBootstrappedAdmin() || (
+        isActiveMemberDoc() && (
+          memberData().role in ['admin', 'member', 'sales', 'support', 'service', 'ops'] ||
+          ('roles' in memberData() && memberData().roles is list &&
+            memberData().roles.hasAny(['admin', 'member', 'sales', 'support', 'service', 'ops']))
+        )
+      );
     }
 
     function canAccessFleet() {
-      return getMemberRole() in ['admin', 'member'];
+      return isAdmin() || (!memberHasDeny('module.fleet') && (memberHasRole('member') || memberHasGrant('module.fleet')));
     }
 
     function canAccessHikvision() {
-      return getMemberRole() in ['admin', 'member'];
+      return isAdmin() || (!memberHasDeny('module.hikvision') && (memberHasRole('member') || memberHasGrant('module.hikvision')));
     }
 
     function canAccessSales() {
-      return getMemberRole() in ['admin', 'member', 'sales'];
+      return isAdmin() || (!memberHasDeny('module.sales') && (memberHasRole('member') || memberHasRole('sales') || memberHasGrant('module.sales')));
     }
 
     function canAccessInvoices() {
-      return getMemberRole() in ['admin', 'member'];
+      return isAdmin() || (!memberHasDeny('module.invoices') && (memberHasRole('member') || memberHasGrant('module.invoices')));
     }
 
     function canAccessInspections() {
-      return getMemberRole() in ['admin', 'member', 'service', 'ops'];
+      return isAdmin() || (!memberHasDeny('module.inspections') && (memberHasRole('member') || memberHasRole('service') || memberHasRole('ops') || memberHasGrant('module.inspections')));
     }
 
     function canAccessSupport() {
-      return getMemberRole() in ['admin', 'member', 'support'];
+      return isAdmin() || (!memberHasDeny('module.support') && (memberHasRole('member') || memberHasRole('support') || memberHasGrant('module.support')));
     }
 
     function canAccessCompanies() {
-      return getMemberRole() in ['admin', 'member', 'sales', 'service', 'ops'];
+      return isAdmin() || (!memberHasDeny('module.companies') && (memberHasRole('member') || memberHasRole('sales') || memberHasRole('service') || memberHasRole('ops') || memberHasGrant('module.companies')));
     }
 
     function canAccessPackages() {
-      return getMemberRole() in ['admin', 'member'];
+      return isAdmin() || (!memberHasDeny('module.packages') && (memberHasRole('member') || memberHasGrant('module.packages')));
+    }
+
+    function canDeleteOwnRecord() {
+      return isAdmin() || (!memberHasDeny('ops.delete_records') && (isTeamMember() || memberHasGrant('ops.delete_records')));
+    }
+
+    function canEditAcceptedOffers() {
+      return isAdmin() || (canAccessSales() && !memberHasDeny('ops.edit_accepted_offers') && memberHasGrant('ops.edit_accepted_offers'));
+    }
+
+    function canManageCatalog() {
+      return isAdmin() || (canAccessSales() && !memberHasDeny('ops.manage_catalog') && (memberHasRole('member') || memberHasRole('sales') || memberHasGrant('ops.manage_catalog')));
+    }
+
+    function canManageSupportClients() {
+      return isAdmin() || (canAccessSupport() && !memberHasDeny('ops.manage_support_clients') && (memberHasRole('member') || memberHasRole('support') || memberHasGrant('ops.manage_support_clients')));
     }
 
     function isValidId(id) {
@@ -139,12 +184,24 @@ service cloud.firestore {
     // Validation Blueprints (Anti-Update-Gap)
     // =========================================================================
 
+    function isValidPermissionList(arr) {
+      return arr is list &&
+        arr.size() <= 20 &&
+        arr.hasOnly([
+          'module.companies', 'module.sales', 'module.hikvision', 'module.inspections',
+          'module.support', 'module.invoices', 'module.fleet', 'module.packages',
+          'data.financials', 'data.margins',
+          'ops.delete_records', 'ops.edit_accepted_offers', 'ops.manage_catalog', 'ops.manage_support_clients'
+        ]);
+    }
+
     function isValidAuthorizedMember(data, memberId) {
       return data.keys().hasAll([
           'email', 'displayName', 'role', 'status', 'addedBy', 'createdAt', 'updatedAt'
         ]) &&
         data.keys().hasOnly([
-          'email', 'displayName', 'role', 'status', 'addedBy', 'createdAt', 'updatedAt'
+          'email', 'displayName', 'role', 'roles', 'grants', 'denies',
+          'status', 'addedBy', 'createdAt', 'updatedAt'
         ]) &&
         isNonEmptyEmail(data.email) &&
         data.email.size() <= 120 &&
@@ -152,6 +209,14 @@ service cloud.firestore {
         memberId == emailToId(data.email) &&
         data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100 &&
         data.role in ['admin', 'member', 'sales', 'support', 'service', 'ops'] &&
+        (!('roles' in data) || (
+          data.roles is list &&
+          data.roles.size() >= 1 &&
+          data.roles.size() <= 6 &&
+          data.roles.hasOnly(['admin', 'member', 'sales', 'support', 'service', 'ops'])
+        )) &&
+        (!('grants' in data) || isValidPermissionList(data.grants)) &&
+        (!('denies' in data) || isValidPermissionList(data.denies)) &&
         data.status in ['active', 'revoked'] &&
         isValidId(data.addedBy) &&
         data.createdAt is timestamp &&
@@ -628,8 +693,8 @@ service cloud.firestore {
         data.grossWeightKg is number && data.grossWeightKg >= 0 && data.grossWeightKg <= 100000 &&
         data.netProductWeightKg is number && data.netProductWeightKg >= 0 && data.netProductWeightKg <= 100000 &&
         data.packagingWeightKg is number && data.packagingWeightKg >= 0 && data.packagingWeightKg <= 100000 &&
-        data.grossWeightKg + 0.01 >= data.netProductWeightKg &&
-        data.grossWeightKg + 0.01 >= data.packagingWeightKg &&
+        data.grossWeightKg + 0.02 >= data.netProductWeightKg + data.packagingWeightKg &&
+        data.grossWeightKg <= data.netProductWeightKg + data.packagingWeightKg + 0.02 &&
         data.status in ['recorded', 'verified', 'archived'] &&
         data.notes is string && data.notes.size() <= 600 &&
         data.recordedBy is string && data.recordedBy.size() >= 1 && data.recordedBy.size() <= 120 &&
@@ -691,7 +756,7 @@ service cloud.firestore {
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
         incoming().diff(existing()).affectedKeys().hasOnly([
-          'displayName', 'role', 'status', 'updatedAt'
+          'displayName', 'role', 'roles', 'grants', 'denies', 'status', 'updatedAt'
         ]);
       allow delete: if isAdmin() && isValidId(memberId);
     }
@@ -699,13 +764,13 @@ service cloud.firestore {
     match /supportClients/{clientId} {
       allow get: if canAccessSupport() && isValidId(clientId);
       allow list: if canAccessSupport();
-      allow create: if canAccessSupport() &&
+      allow create: if canManageSupportClients() &&
         isValidId(clientId) &&
         isValidSupportClient(incoming()) &&
         incoming().ownerId == request.auth.uid &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time;
-      allow update: if canAccessSupport() &&
+      allow update: if canManageSupportClients() &&
         isValidId(clientId) &&
         isValidSupportClient(incoming()) &&
         incoming().ownerId == existing().ownerId &&
@@ -716,7 +781,7 @@ service cloud.firestore {
             'name', 'defaultBillingMode', 'notes', 'active', 'updatedAt'
           ])
         );
-      allow delete: if canAccessSupport() && isValidId(clientId) && (existing().ownerId == request.auth.uid || isAdmin());
+      allow delete: if canManageSupportClients() && isValidId(clientId) && ((canDeleteOwnRecord() && existing().ownerId == request.auth.uid) || isAdmin());
     }
 
     match /users/{userId} {
@@ -787,7 +852,7 @@ service cloud.firestore {
             'oilReminderKmBefore', 'additionalNotifyEmail', 'status', 'notes', 'updatedAt'
           ])
         );
-      allow delete: if canAccessFleet() && isValidId(vehicleId) && (existing().ownerId == request.auth.uid || isAdmin());
+      allow delete: if canAccessFleet() && isValidId(vehicleId) && ((canDeleteOwnRecord() && existing().ownerId == request.auth.uid) || isAdmin());
 
       match /serviceLogs/{logId} {
         allow get: if canAccessFleet() && isValidId(vehicleId) && isValidId(logId) && vehicleExists(vehicleId);
@@ -802,7 +867,7 @@ service cloud.firestore {
         allow update: if false;
         allow delete: if canAccessFleet() && isValidId(vehicleId) && isValidId(logId) &&
           vehicleExists(vehicleId) &&
-          (existing().ownerId == request.auth.uid || isAdmin());
+          ((canDeleteOwnRecord() && existing().ownerId == request.auth.uid) || isAdmin());
       }
     }
 
@@ -816,7 +881,7 @@ service cloud.firestore {
         incoming().createdAt == request.time &&
         vehicleExists(incoming().vehicleId);
       allow update: if false;
-      allow delete: if canAccessFleet() && isValidId(reminderId) && (existing().ownerId == request.auth.uid || isAdmin());
+      allow delete: if canAccessFleet() && isValidId(reminderId) && ((canDeleteOwnRecord() && existing().ownerId == request.auth.uid) || isAdmin());
     }
 
     match /hikvisionOrders/{orderId} {
@@ -846,7 +911,7 @@ service cloud.firestore {
           incoming().diff(existing()).affectedKeys().hasOnly(['sapAddedToZd', 'updatedAt']) ||
           incoming().diff(existing()).affectedKeys().hasOnly(['publicTrackingToken', 'updatedAt'])
         );
-      allow delete: if canAccessHikvision() && isValidId(orderId) && (existing().ownerId == request.auth.uid || isAdmin());
+      allow delete: if canAccessHikvision() && isValidId(orderId) && ((canDeleteOwnRecord() && existing().ownerId == request.auth.uid) || isAdmin());
     }
 
     match /publicOrderTrackers/{token} {
@@ -872,7 +937,9 @@ service cloud.firestore {
             'hasOfferCode', 'acceptedOnHik', 'hasSapNumber', 'completed', 'active', 'updatedAt'
           ])
         );
-      allow delete: if canAccessHikvision() && isValidTrackerToken(token);
+      allow delete: if canAccessHikvision() &&
+        isValidTrackerToken(token) &&
+        ((canDeleteOwnRecord() && existing().ownerId == request.auth.uid) || isAdmin());
     }
 
     match /moduleSettings/{settingId} {
@@ -949,7 +1016,7 @@ service cloud.firestore {
             'lastInvoiceNumber', 'status', 'notes', 'updatedAt'
           ])
         );
-      allow delete: if canAccessInvoices() && isValidId(invoiceId) && (existing().ownerId == request.auth.uid || isAdmin());
+      allow delete: if canAccessInvoices() && isValidId(invoiceId) && ((canDeleteOwnRecord() && existing().ownerId == request.auth.uid) || isAdmin());
     }
 
     match /serviceInspections/{inspectionId} {
@@ -978,7 +1045,7 @@ service cloud.firestore {
             'assignedTechnician', 'reminderDaysBefore', 'status', 'notes', 'updatedAt'
           ])
         );
-      allow delete: if canAccessInspections() && isValidId(inspectionId) && (existing().ownerId == request.auth.uid || isAdmin());
+      allow delete: if canAccessInspections() && isValidId(inspectionId) && ((canDeleteOwnRecord() && existing().ownerId == request.auth.uid) || isAdmin());
     }
 
     match /supportLogs/{logId} {
@@ -1005,7 +1072,7 @@ service cloud.firestore {
             'updatedAt'
           ])
         );
-      allow delete: if canAccessSupport() && isValidId(logId) && (existing().ownerId == request.auth.uid || isAdmin());
+      allow delete: if canAccessSupport() && isValidId(logId) && ((canDeleteOwnRecord() && existing().ownerId == request.auth.uid) || isAdmin());
     }
 
     match /salesOffers/{offerId} {
@@ -1020,6 +1087,7 @@ service cloud.firestore {
       allow update: if canAccessSales() &&
         isValidId(offerId) &&
         isValidSalesOffer(incoming()) &&
+        (existing().status != 'accepted' || canEditAcceptedOffers()) &&
         incoming().ownerId == existing().ownerId &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time && (
@@ -1035,19 +1103,19 @@ service cloud.firestore {
             'commercialTerms', 'internalNotes', 'updatedAt'
           ])
         );
-      allow delete: if canAccessSales() && isValidId(offerId) && (existing().ownerId == request.auth.uid || isAdmin());
+      allow delete: if canAccessSales() && isValidId(offerId) && ((canDeleteOwnRecord() && existing().ownerId == request.auth.uid) || isAdmin());
     }
 
     match /offerCatalog/{itemId} {
       allow get: if canAccessSales() && isValidId(itemId);
       allow list: if canAccessSales();
-      allow create: if canAccessSales() &&
+      allow create: if canManageCatalog() &&
         isValidId(itemId) &&
         isValidOfferCatalogItem(incoming()) &&
         incoming().ownerId == request.auth.uid &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time;
-      allow update: if canAccessSales() &&
+      allow update: if canManageCatalog() &&
         isValidId(itemId) &&
         isValidOfferCatalogItem(incoming()) &&
         incoming().ownerId == existing().ownerId &&
@@ -1058,12 +1126,12 @@ service cloud.firestore {
             'category', 'symbol', 'description', 'unitPriceNet', 'manufacturer', 'updatedAt'
           ])
         );
-      allow delete: if canAccessSales() && isValidId(itemId) && (existing().ownerId == request.auth.uid || isAdmin());
+      allow delete: if canManageCatalog() && isValidId(itemId) && ((canDeleteOwnRecord() && existing().ownerId == request.auth.uid) || isAdmin());
     }
 
     match /companies/{companyId} {
-      allow get: if isTeamMember() && isValidId(companyId);
-      allow list: if isTeamMember();
+      allow get: if canAccessCompanies() && isValidId(companyId);
+      allow list: if canAccessCompanies();
       allow create: if canAccessCompanies() &&
         isValidId(companyId) &&
         isValidCompanyRecord(incoming()) &&
@@ -1082,7 +1150,7 @@ service cloud.firestore {
             'contractType', 'slaNotes', 'sites', 'active', 'updatedAt'
           ])
         );
-      allow delete: if canAccessCompanies() && isValidId(companyId) && (existing().ownerId == request.auth.uid || isAdmin());
+      allow delete: if canAccessCompanies() && isValidId(companyId) && ((canDeleteOwnRecord() && existing().ownerId == request.auth.uid) || isAdmin());
     }
 
     match /auditLogs/{logId} {
@@ -1123,7 +1191,7 @@ service cloud.firestore {
             'status', 'notes', 'recordedBy', 'updatedAt'
           ])
         );
-      allow delete: if canAccessPackages() && isValidId(packageId) && (existing().ownerId == request.auth.uid || isAdmin());
+      allow delete: if canAccessPackages() && isValidId(packageId) && ((canDeleteOwnRecord() && existing().ownerId == request.auth.uid) || isAdmin());
     }
   }
 }

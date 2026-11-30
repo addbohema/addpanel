@@ -24,6 +24,16 @@ app.use(express.json({ limit: '1mb' }));
 // Server-Side Firebase ID Token Verification & Per-User Rate Limiting
 // ============================================================================
 
+type ServerMemberRole = 'admin' | 'member' | 'sales' | 'support' | 'service';
+
+interface ServerMemberPermissions {
+  role: ServerMemberRole;
+  isAdmin: boolean;
+  canAccessFleet: boolean;
+  canAccessSales: boolean;
+  canAccessSupport: boolean;
+}
+
 interface VerifiedAuthUser {
   uid: string;
   email: string;
@@ -32,25 +42,43 @@ interface VerifiedAuthUser {
 
 interface AuthenticatedRequest extends express.Request {
   authUser?: VerifiedAuthUser;
+  authMember?: ServerMemberPermissions;
 }
 
-function loadFirebaseProjectId(): string {
-  if (process.env.FIREBASE_PROJECT_ID) {
-    return process.env.FIREBASE_PROJECT_ID.trim();
-  }
+const BOOTSTRAPPED_ADMIN_EMAILS = new Set([
+  'add.bohema@gmail.com',
+  'inna.didenko46@gmail.com',
+]);
+
+function loadFirebaseConfig(): { projectId: string; databaseId: string } {
+  let projectId = process.env.FIREBASE_PROJECT_ID ? process.env.FIREBASE_PROJECT_ID.trim() : '';
+  let databaseId = process.env.FIRESTORE_DATABASE_ID
+    ? process.env.FIRESTORE_DATABASE_ID.trim()
+    : '';
   try {
     const cfgPath = path.resolve(__dirname, 'firebase-applet-config.json');
     if (fs.existsSync(cfgPath)) {
-      const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf8')) as { projectId?: string };
-      if (parsed.projectId) return String(parsed.projectId).trim();
+      const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf8')) as {
+        projectId?: string;
+        firestoreDatabaseId?: string;
+      };
+      if (!projectId && parsed.projectId) projectId = String(parsed.projectId).trim();
+      if (!databaseId && parsed.firestoreDatabaseId) {
+        databaseId = String(parsed.firestoreDatabaseId).trim();
+      }
     }
   } catch (err) {
-    console.warn('Could not read firebase-applet-config.json projectId:', err);
+    console.warn('Could not read firebase-applet-config.json:', err);
   }
-  return '';
+  return {
+    projectId,
+    databaseId: databaseId || '(default)',
+  };
 }
 
-const FIREBASE_PROJECT_ID = loadFirebaseProjectId();
+const FIREBASE_CFG = loadFirebaseConfig();
+const FIREBASE_PROJECT_ID = FIREBASE_CFG.projectId;
+const FIRESTORE_DATABASE_ID = FIREBASE_CFG.databaseId;
 const GOOGLE_CERTS_URL =
   'https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com';
 
@@ -152,6 +180,166 @@ async function verifyFirebaseIdToken(idToken: string): Promise<VerifiedAuthUser 
   };
 }
 
+function emailToMemberId(email: string): string {
+  return email
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]/g, '_');
+}
+
+function buildMemberPermissions(input: {
+  roles: ServerMemberRole[];
+  grants?: string[];
+  denies?: string[];
+}): ServerMemberPermissions {
+  const rolesSet = new Set<ServerMemberRole>(input.roles);
+  const grantsSet = new Set<string>(input.grants || []);
+  const deniesSet = new Set<string>(input.denies || []);
+
+  const isAdmin = rolesSet.has('admin');
+  const isMember = rolesSet.has('member');
+  const primaryRole: ServerMemberRole = isAdmin
+    ? 'admin'
+    : isMember
+      ? 'member'
+      : input.roles[0] || 'member';
+
+  return {
+    role: primaryRole,
+    isAdmin,
+    canAccessFleet:
+      isAdmin || (!deniesSet.has('module.fleet') && (isMember || grantsSet.has('module.fleet'))),
+    canAccessSales:
+      isAdmin ||
+      (!deniesSet.has('module.sales') &&
+        (isMember || rolesSet.has('sales') || grantsSet.has('module.sales'))),
+    canAccessSupport:
+      isAdmin ||
+      (!deniesSet.has('module.support') &&
+        (isMember || rolesSet.has('support') || grantsSet.has('module.support'))),
+  };
+}
+
+function normalizeServerMemberRole(raw: string): ServerMemberRole | null {
+  if (raw === 'ops') return 'service';
+  if (
+    raw === 'admin' ||
+    raw === 'member' ||
+    raw === 'sales' ||
+    raw === 'support' ||
+    raw === 'service'
+  ) {
+    return raw;
+  }
+  return null;
+}
+
+function extractFirestoreStringArray(field?: {
+  arrayValue?: { values?: Array<{ stringValue?: string }> };
+}): string[] {
+  const values = field?.arrayValue?.values;
+  if (!Array.isArray(values)) return [];
+  return values
+    .map((v) => (typeof v?.stringValue === 'string' ? v.stringValue.trim() : ''))
+    .filter(Boolean);
+}
+
+const MEMBER_ACCESS_CACHE_TTL_MS = 15_000;
+const memberAccessCache = new Map<
+  string,
+  { permissions: ServerMemberPermissions | null; expiresAt: number }
+>();
+
+async function resolveServerMemberAccess(
+  idToken: string,
+  verified: VerifiedAuthUser
+): Promise<ServerMemberPermissions | null> {
+  const email = verified.email.trim().toLowerCase();
+  if (BOOTSTRAPPED_ADMIN_EMAILS.has(email)) {
+    return buildMemberPermissions({ roles: ['admin'] });
+  }
+
+  const cacheKey = `${verified.uid}:${email}`;
+  const now = Date.now();
+  const cached = memberAccessCache.get(cacheKey);
+  if (cached && cached.expiresAt > now) {
+    return cached.permissions;
+  }
+
+  const memberId = emailToMemberId(email);
+  const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+    FIREBASE_PROJECT_ID
+  )}/databases/${encodeURIComponent(
+    FIRESTORE_DATABASE_ID
+  )}/documents/authorizedMembers/${encodeURIComponent(memberId)}`;
+
+  const response = await fetch(url, {
+    method: 'GET',
+    headers: {
+      Authorization: `Bearer ${idToken}`,
+    },
+  });
+
+  if (response.status === 404 || response.status === 403) {
+    memberAccessCache.set(cacheKey, {
+      permissions: null,
+      expiresAt: now + MEMBER_ACCESS_CACHE_TTL_MS,
+    });
+    return null;
+  }
+
+  if (!response.ok) {
+    throw new Error(`Firestore authorizedMembers lookup failed (${response.status})`);
+  }
+
+  const docJson = (await response.json()) as {
+    fields?: {
+      status?: { stringValue?: string };
+      role?: { stringValue?: string };
+      roles?: { arrayValue?: { values?: Array<{ stringValue?: string }> } };
+      grants?: { arrayValue?: { values?: Array<{ stringValue?: string }> } };
+      denies?: { arrayValue?: { values?: Array<{ stringValue?: string }> } };
+    };
+  };
+
+  const statusVal = docJson.fields?.status?.stringValue;
+  const rawRole = docJson.fields?.role?.stringValue || '';
+  const rawRoles = extractFirestoreStringArray(docJson.fields?.roles);
+  const resolvedRoles: ServerMemberRole[] = [];
+  for (const r of rawRoles) {
+    const normalized = normalizeServerMemberRole(r);
+    if (normalized && !resolvedRoles.includes(normalized)) resolvedRoles.push(normalized);
+  }
+  if (resolvedRoles.length === 0) {
+    const fallback = normalizeServerMemberRole(rawRole);
+    if (fallback) resolvedRoles.push(fallback);
+  }
+
+  if (statusVal !== 'active' || resolvedRoles.length === 0) {
+    memberAccessCache.set(cacheKey, {
+      permissions: null,
+      expiresAt: now + MEMBER_ACCESS_CACHE_TTL_MS,
+    });
+    return null;
+  }
+
+  const grants = extractFirestoreStringArray(docJson.fields?.grants);
+  const denies = extractFirestoreStringArray(docJson.fields?.denies);
+  const permissions = buildMemberPermissions({ roles: resolvedRoles, grants, denies });
+  memberAccessCache.set(cacheKey, {
+    permissions,
+    expiresAt: now + MEMBER_ACCESS_CACHE_TTL_MS,
+  });
+
+  if (memberAccessCache.size > 500) {
+    for (const [k, v] of memberAccessCache.entries()) {
+      if (v.expiresAt <= now) memberAccessCache.delete(k);
+    }
+  }
+
+  return permissions;
+}
+
 async function requireAuthenticatedUser(
   req: AuthenticatedRequest,
   res: express.Response,
@@ -179,14 +367,37 @@ async function requireAuthenticatedUser(
       });
       return;
     }
+
+    const memberPermissions = await resolveServerMemberAccess(token, verified);
+    if (!memberPermissions) {
+      res.status(403).json({
+        error: 'Konto nie ma aktywnego dostępu w zespole ADD Panel.',
+      });
+      return;
+    }
+
     req.authUser = verified;
+    req.authMember = memberPermissions;
     next();
   } catch (err) {
-    console.error('Firebase token verification error:', err);
+    console.error('Firebase token/member verification error:', err);
     res.status(401).json({
-      error: 'Nie udało się zweryfikować sesji użytkownika. Odśwież stronę i spróbuj ponownie.',
+      error: 'Nie udało się zweryfikować uprawnień użytkownika. Odśwież stronę i spróbuj ponownie.',
     });
   }
+}
+
+function requireMemberPermission(
+  predicate: (member: ServerMemberPermissions) => boolean,
+  errorMessage: string
+) {
+  return (req: AuthenticatedRequest, res: express.Response, next: express.NextFunction): void => {
+    if (!req.authMember || !predicate(req.authMember)) {
+      res.status(403).json({ error: errorMessage });
+      return;
+    }
+    next();
+  };
 }
 
 function createUserRateLimiter(maxRequests: number, windowMs: number) {
@@ -270,6 +481,8 @@ interface StoredSubscription {
     auth: string;
   };
   userId?: string;
+  userRole?: ServerMemberRole;
+  canAccessFleet: boolean;
   subscribedAt: string;
 }
 
@@ -387,79 +600,118 @@ app.get('/api/health', (_req, res) => {
   res.json({ status: 'ok', service: 'add-administration' });
 });
 
-app.get('/api/notifications/config', requireAuthenticatedUser, configRateLimiter, (_req, res) => {
-  res.json({
-    smtpConfigured: isSmtpConfigured(),
-    smtpHost: process.env.SMTP_HOST ? `${process.env.SMTP_HOST}:${process.env.SMTP_PORT || 587}` : null,
-    smtpFrom: process.env.SMTP_FROM || 'ADD Panel <admin@add-firma.pl>',
-    vapidPublicKey: vapidKeys.publicKey,
-    activePushSubscriptions: pushSubscriptions.size,
-  });
-});
-
-app.post('/api/push/subscribe', requireAuthenticatedUser, notifyRateLimiter, (req: AuthenticatedRequest, res) => {
-  const { subscription } = req.body || {};
-  if (!subscription || !subscription.endpoint || !subscription.keys?.p256dh || !subscription.keys?.auth) {
-    res.status(400).json({ error: 'Nieprawidłowy obiekt subskrypcji Web Push.' });
-    return;
+app.get(
+  '/api/notifications/config',
+  requireAuthenticatedUser,
+  configRateLimiter,
+  (req: AuthenticatedRequest, res) => {
+    const canFleet = Boolean(req.authMember?.canAccessFleet);
+    const fleetSubCount = Array.from(pushSubscriptions.values()).filter(
+      (s) => s.canAccessFleet
+    ).length;
+    res.json({
+      smtpConfigured: canFleet ? isSmtpConfigured() : false,
+      smtpHost:
+        canFleet && process.env.SMTP_HOST
+          ? `${process.env.SMTP_HOST}:${process.env.SMTP_PORT || 587}`
+          : null,
+      smtpFrom: canFleet ? process.env.SMTP_FROM || 'ADD Panel <admin@add-firma.pl>' : null,
+      vapidPublicKey: vapidKeys.publicKey,
+      activePushSubscriptions: canFleet ? fleetSubCount : 0,
+    });
   }
-  pushSubscriptions.set(subscription.endpoint, {
-    endpoint: subscription.endpoint,
-    keys: {
-      p256dh: subscription.keys.p256dh,
-      auth: subscription.keys.auth,
-    },
-    userId: req.authUser?.uid,
-    subscribedAt: new Date().toISOString(),
-  });
-  res.json({ subscribed: true, totalSubscriptions: pushSubscriptions.size });
-});
+);
 
-app.post('/api/push/send', requireAuthenticatedUser, notifyRateLimiter, async (req, res) => {
-  const { title, body, vehicleId, tag } = req.body || {};
-  if (!title || !body) {
-    res.status(400).json({ error: 'Wymagany tytuł i treść powiadomienia push.' });
-    return;
+app.post(
+  '/api/push/subscribe',
+  requireAuthenticatedUser,
+  notifyRateLimiter,
+  (req: AuthenticatedRequest, res) => {
+    const { subscription } = req.body || {};
+    if (!subscription || !subscription.endpoint || !subscription.keys?.p256dh || !subscription.keys?.auth) {
+      res.status(400).json({ error: 'Nieprawidłowy obiekt subskrypcji Web Push.' });
+      return;
+    }
+    pushSubscriptions.set(subscription.endpoint, {
+      endpoint: subscription.endpoint,
+      keys: {
+        p256dh: subscription.keys.p256dh,
+        auth: subscription.keys.auth,
+      },
+      userId: req.authUser?.uid,
+      userRole: req.authMember?.role,
+      canAccessFleet: Boolean(req.authMember?.canAccessFleet),
+      subscribedAt: new Date().toISOString(),
+    });
+    res.json({ subscribed: true, totalSubscriptions: pushSubscriptions.size });
   }
+);
 
-  const payload = JSON.stringify({
-    title: String(title).slice(0, 120),
-    body: String(body).slice(0, 300),
-    vehicleId: vehicleId ? String(vehicleId) : null,
-    tag: tag ? String(tag) : 'add-flota-reminder',
-  });
+app.post(
+  '/api/push/send',
+  requireAuthenticatedUser,
+  requireMemberPermission(
+    (m) => m.canAccessFleet,
+    'Brak uprawnień do wysyłania powiadomień push modułu Flota.'
+  ),
+  notifyRateLimiter,
+  async (req, res) => {
+    const { title, body, vehicleId, tag } = req.body || {};
+    if (!title || !body) {
+      res.status(400).json({ error: 'Wymagany tytuł i treść powiadomienia push.' });
+      return;
+    }
 
-  let deliveredCount = 0;
-  let failedCount = 0;
+    const payload = JSON.stringify({
+      title: String(title).slice(0, 120),
+      body: String(body).slice(0, 300),
+      vehicleId: vehicleId ? String(vehicleId) : null,
+      tag: tag ? String(tag) : 'add-flota-reminder',
+    });
 
-  for (const [endpoint, sub] of pushSubscriptions.entries()) {
-    try {
-      await webpush.sendNotification(
-        {
-          endpoint: sub.endpoint,
-          keys: sub.keys,
-        },
-        payload
-      );
-      deliveredCount += 1;
-    } catch (err: unknown) {
-      failedCount += 1;
-      const statusCode = (err as { statusCode?: number })?.statusCode;
-      if (statusCode === 404 || statusCode === 410) {
-        pushSubscriptions.delete(endpoint);
+    let deliveredCount = 0;
+    let failedCount = 0;
+    let fleetSubscriptionsCount = 0;
+
+    for (const [endpoint, sub] of pushSubscriptions.entries()) {
+      if (!sub.canAccessFleet) continue;
+      fleetSubscriptionsCount += 1;
+      try {
+        await webpush.sendNotification(
+          {
+            endpoint: sub.endpoint,
+            keys: sub.keys,
+          },
+          payload
+        );
+        deliveredCount += 1;
+      } catch (err: unknown) {
+        failedCount += 1;
+        const statusCode = (err as { statusCode?: number })?.statusCode;
+        if (statusCode === 404 || statusCode === 410) {
+          pushSubscriptions.delete(endpoint);
+        }
       }
     }
+
+    res.json({
+      ok: true,
+      deliveredCount,
+      failedCount,
+      registeredSubscriptions: fleetSubscriptionsCount,
+    });
   }
+);
 
-  res.json({
-    ok: true,
-    deliveredCount,
-    failedCount,
-    registeredSubscriptions: pushSubscriptions.size,
-  });
-});
-
-app.post('/api/reminders/send-email', requireAuthenticatedUser, notifyRateLimiter, async (req, res) => {
+app.post(
+  '/api/reminders/send-email',
+  requireAuthenticatedUser,
+  requireMemberPermission(
+    (m) => m.canAccessFleet,
+    'Brak uprawnień do wysyłania powiadomień e-mail modułu Flota.'
+  ),
+  notifyRateLimiter,
+  async (req, res) => {
   const {
     to,
     cc,
@@ -633,7 +885,15 @@ const HTTP_URL_RE = /^https?:\/\/[^\s]+$/i;
 const VALID_CATEGORIES = new Set(['remote', 'phone', 'onsite', 'incident', 'config']);
 const VALID_BILLING = new Set(['contract', 'billable', 'warranty']);
 
-app.post('/api/support/parse-email', requireAuthenticatedUser, aiRateLimiter, async (req, res) => {
+app.post(
+  '/api/support/parse-email',
+  requireAuthenticatedUser,
+  requireMemberPermission(
+    (m) => m.canAccessSupport,
+    'Brak uprawnień do analizy zgłoszeń w module Wsparcie.'
+  ),
+  aiRateLimiter,
+  async (req, res) => {
   const { emailText, clients, todayIso } = req.body || {};
 
   if (!emailText || typeof emailText !== 'string' || emailText.trim().length < 5) {
@@ -931,7 +1191,15 @@ function clampMoneyServer(val: unknown, max = 10000000): number {
   return Math.round(Math.min(max, n) * 100) / 100;
 }
 
-app.post('/api/sales/parse-offer', requireAuthenticatedUser, aiRateLimiter, async (req, res) => {
+app.post(
+  '/api/sales/parse-offer',
+  requireAuthenticatedUser,
+  requireMemberPermission(
+    (m) => m.canAccessSales,
+    'Brak uprawnień do generatora ofert w module Handel.'
+  ),
+  aiRateLimiter,
+  async (req, res) => {
   const { briefText, catalog, companies, todayIso } = req.body || {};
 
   if (!briefText || typeof briefText !== 'string' || briefText.trim().length < 8) {
@@ -1211,7 +1479,15 @@ const DEFAULT_ADD_CATALOG_CATEGORIES = [
   'Urządzenia sieciowe / UPS',
 ];
 
-app.post('/api/sales/parse-catalog-item', requireAuthenticatedUser, aiRateLimiter, async (req, res) => {
+app.post(
+  '/api/sales/parse-catalog-item',
+  requireAuthenticatedUser,
+  requireMemberPermission(
+    (m) => m.canAccessSales,
+    'Brak uprawnień do katalogu urządzeń w module Handel.'
+  ),
+  aiRateLimiter,
+  async (req, res) => {
   const { rawText, categories } = req.body || {};
 
   if (!rawText || typeof rawText !== 'string' || rawText.trim().length < 3) {
@@ -1656,11 +1932,28 @@ async function executeBackgroundDigestDispatch(trigger: 'scheduled' | 'manual'):
   }
 }
 
-app.get('/api/reminders/background-status', requireAuthenticatedUser, configRateLimiter, (_req, res) => {
-  res.json(getBackgroundStatusPayload());
-});
+app.get(
+  '/api/reminders/background-status',
+  requireAuthenticatedUser,
+  requireMemberPermission(
+    (m) => m.isAdmin,
+    'Raport terminów w tle wymaga uprawnień Administratora.'
+  ),
+  configRateLimiter,
+  (_req, res) => {
+    res.json(getBackgroundStatusPayload());
+  }
+);
 
-app.post('/api/reminders/background-sync', requireAuthenticatedUser, notifyRateLimiter, (req, res) => {
+app.post(
+  '/api/reminders/background-sync',
+  requireAuthenticatedUser,
+  requireMemberPermission(
+    (m) => m.isAdmin,
+    'Konfiguracja harmonogramu w tle wymaga uprawnień Administratora.'
+  ),
+  notifyRateLimiter,
+  (req, res) => {
   const { enabled, recipientEmail, ccEmail, intervalHours, sendHourLocal, items } = req.body || {};
 
   const cleanRecipient = typeof recipientEmail === 'string' ? recipientEmail.trim().slice(0, 160) : '';
@@ -1717,7 +2010,15 @@ app.post('/api/reminders/background-sync', requireAuthenticatedUser, notifyRateL
   res.json({ ok: true, status: getBackgroundStatusPayload() });
 });
 
-app.post('/api/reminders/background-send-now', requireAuthenticatedUser, notifyRateLimiter, async (_req, res) => {
+app.post(
+  '/api/reminders/background-send-now',
+  requireAuthenticatedUser,
+  requireMemberPermission(
+    (m) => m.isAdmin,
+    'Ręczne uruchomienie raportu w tle wymaga uprawnień Administratora.'
+  ),
+  notifyRateLimiter,
+  async (_req, res) => {
   const result = await executeBackgroundDigestDispatch('manual');
   res.status(result.ok ? 200 : 400).json({
     ...result,

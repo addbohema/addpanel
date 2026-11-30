@@ -119,11 +119,11 @@ export function EmailPreviewModal({
           )}
         </div>
 
-        <div className="px-6 py-3.5 border-t border-[#E4E5E7] flex justify-end">
+        <div className="px-6 py-3.5 border-t border-[var(--color-add-border)] flex justify-end">
           <button
             type="button"
             onClick={onClose}
-            className="px-4 py-2 text-sm font-medium text-white bg-[#333333] hover:bg-[#1D1E20] rounded-md transition-colors cursor-pointer"
+            className="px-4 py-2 text-sm font-medium add-btn-secondary rounded-md transition-colors cursor-pointer"
           >
             Zamknij podgląd
           </button>

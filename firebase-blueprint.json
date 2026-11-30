@@ -977,7 +977,19 @@
         "role": {
           "type": "string",
           "enum": ["admin", "member", "sales", "support", "service", "ops"],
-          "description": "Departmental access role within the shared ADD Administration workspace."
+          "description": "Primary departmental access role within the shared ADD Administration workspace."
+        },
+        "roles": {
+          "type": "array",
+          "description": "Optional multi-role array combined with union semantics (V2 mixed RBAC)."
+        },
+        "grants": {
+          "type": "array",
+          "description": "Optional individual permission grants extending role defaults."
+        },
+        "denies": {
+          "type": "array",
+          "description": "Optional individual permission denies overriding role and grant permissions."
         },
         "status": {
           "type": "string",

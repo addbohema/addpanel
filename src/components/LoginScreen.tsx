@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { Car, ClipboardCheck, Clock, FileText, Mail, Package } from 'lucide-react';
+import { AddBrandLogo } from './ui';
 
 interface LoginScreenProps {
   onSignInGoogle: () => void;
@@ -99,41 +100,25 @@ export function LoginScreen({
 
   const shownError = localError || error;
   const inputClass =
-    'w-full h-10 px-3 text-sm bg-white border border-[#D4D6DA] rounded-md text-[#1D1E20] focus:outline-none focus:border-[#E22322]';
+    'w-full h-10 px-3 text-sm bg-white border border-[var(--color-add-border-input)] rounded-md text-[var(--color-add-graphite)] focus:outline-none focus:border-[var(--color-add-red)]';
 
   return (
-    <div className="min-h-screen bg-[#F6F6F7] flex flex-col">
-      <header className="w-full border-b border-[#E4E5E7] bg-white px-6 lg:px-10 h-16 flex items-center justify-between">
-        <div className="flex items-center gap-3 whitespace-nowrap shrink-0">
-          <img
-            src="/assets/aistudio/logo_add_79e45cd0.svg"
-            alt="Logo ADD"
-            className="h-7 w-auto"
-          />
-          <span className="h-5 w-px bg-[#D4D6DA]" aria-hidden="true" />
-          <span className="font-display text-lg font-bold tracking-tight text-[#1D1E20]">
-            Panel
-          </span>
-        </div>
-        <span className="text-xs text-[#4B5563] whitespace-nowrap shrink-0 hidden sm:inline">
+    <div className="min-h-screen bg-[var(--color-add-canvas)] flex flex-col">
+      <header className="w-full border-b border-[var(--color-add-border)] bg-white px-6 lg:px-10 h-16 flex items-center justify-between">
+        <AddBrandLogo variant="lockup" sizeClassName="h-7" />
+        <span className="text-xs text-[var(--color-add-text-secondary)] whitespace-nowrap shrink-0 hidden sm:inline">
           Firmowy system zespołów ADD
         </span>
       </header>
 
       <main className="flex-1 flex items-center justify-center p-6 lg:p-12">
         <div className="w-full max-w-5xl grid grid-cols-1 lg:grid-cols-12 gap-8 items-stretch">
-          {/* Left column: Brand & Operational scope */}
-          <section className="lg:col-span-7 bg-[#222326] text-white rounded-lg p-8 lg:p-12 flex flex-col justify-between">
+          {/* Left column: Brand & Operational scope in ADD Graphite #333333 */}
+          <section className="lg:col-span-7 bg-[var(--color-add-graphite)] text-white rounded-lg p-8 lg:p-12 flex flex-col justify-between">
             <div>
               <div className="inline-flex items-center gap-3 mb-8">
-                <div className="bg-white rounded px-3 py-1.5">
-                  <img
-                    src="/assets/aistudio/logo_add_79e45cd0.svg"
-                    alt="ADD"
-                    className="h-6 w-auto"
-                  />
-                </div>
-                <span className="font-display text-sm font-semibold tracking-wide text-white/80">
+                <AddBrandLogo variant="plate" sizeClassName="h-6" />
+                <span className="font-display text-sm font-semibold tracking-wide text-white/85">
                   ADD Panel
                 </span>
               </div>
@@ -208,10 +193,12 @@ export function LoginScreen({
           </section>
 
           {/* Right column: Sign-in / Corporate Email Registration Card */}
-          <section className="lg:col-span-5 bg-white border border-[#E4E5E7] rounded-lg p-7 lg:p-9 flex flex-col justify-center">
+          <section className="lg:col-span-5 bg-white border border-[var(--color-add-border)] rounded-lg p-7 lg:p-9 flex flex-col justify-center">
             <div className="mb-5">
-              <p className="text-xs font-medium text-[#E22322] mb-1.5">Dostęp autoryzowany</p>
-              <h2 className="font-display text-2xl font-bold text-[#1D1E20] tracking-tight">
+              <p className="text-xs font-medium text-[var(--color-add-red)] mb-1.5">
+                Dostęp autoryzowany
+              </p>
+              <h2 className="font-display text-2xl font-bold text-[var(--color-add-graphite)] tracking-tight">
                 {mode === 'login'
                   ? 'Zaloguj się do ADD Panel'
                   : mode === 'register'
@@ -221,14 +208,14 @@ export function LoginScreen({
             </div>
 
             {/* Clean Underline Mode Tabs */}
-            <div className="flex items-center gap-5 border-b border-[#E4E5E7] mb-5 text-xs font-medium">
+            <div className="flex items-center gap-5 border-b border-[var(--color-add-border)] mb-5 text-xs font-medium">
               <button
                 type="button"
                 onClick={() => switchMode('login')}
                 className={`pb-2.5 border-b-2 transition-colors whitespace-nowrap cursor-pointer ${
                   mode === 'login'
-                    ? 'border-[#E22322] text-[#1D1E20] font-semibold'
-                    : 'border-transparent text-[#6B7280] hover:text-[#1D1E20]'
+                    ? 'border-[var(--color-add-red)] text-[var(--color-add-graphite)] font-semibold'
+                    : 'border-transparent text-[var(--color-add-text-secondary)] hover:text-[var(--color-add-graphite)]'
                 }`}
               >
                 Logowanie
@@ -238,8 +225,8 @@ export function LoginScreen({
                 onClick={() => switchMode('register')}
                 className={`pb-2.5 border-b-2 transition-colors whitespace-nowrap cursor-pointer ${
                   mode === 'register'
-                    ? 'border-[#E22322] text-[#1D1E20] font-semibold'
-                    : 'border-transparent text-[#6B7280] hover:text-[#1D1E20]'
+                    ? 'border-[var(--color-add-red)] text-[var(--color-add-graphite)] font-semibold'
+                    : 'border-transparent text-[var(--color-add-text-secondary)] hover:text-[var(--color-add-graphite)]'
                 }`}
               >
                 Pierwsze logowanie (e-mail firmowy)
@@ -340,7 +327,7 @@ export function LoginScreen({
               <button
                 type="submit"
                 disabled={submitting}
-                className="w-full h-10 px-4 rounded-md bg-[#E22322] hover:bg-[#C61D1C] disabled:opacity-50 text-white font-medium text-sm transition-colors flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap"
+                className="w-full h-10 px-4 rounded-md add-btn-primary disabled:opacity-50 font-medium text-sm transition-colors flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap"
               >
                 <Mail className="w-4 h-4 shrink-0" />
                 {submitting
@@ -356,7 +343,7 @@ export function LoginScreen({
                 <button
                   type="button"
                   onClick={() => switchMode('login')}
-                  className="w-full text-xs text-[#6B7280] hover:text-[#1D1E20] py-1 cursor-pointer"
+                  className="w-full text-xs add-btn-tertiary rounded-md py-1.5 cursor-pointer"
                 >
                   Wróć do logowania
                 </button>
@@ -366,15 +353,15 @@ export function LoginScreen({
             {mode !== 'reset' && (
               <>
                 <div className="my-5 flex items-center gap-3">
-                  <span className="h-px flex-1 bg-[#E4E5E7]" aria-hidden="true" />
-                  <span className="text-[11px] text-[#6B7280]">lub</span>
-                  <span className="h-px flex-1 bg-[#E4E5E7]" aria-hidden="true" />
+                  <span className="h-px flex-1 bg-[var(--color-add-border)]" aria-hidden="true" />
+                  <span className="text-[11px] text-[var(--color-add-text-secondary)]">lub</span>
+                  <span className="h-px flex-1 bg-[var(--color-add-border)]" aria-hidden="true" />
                 </div>
 
                 <button
                   type="button"
                   onClick={onSignInGoogle}
-                  className="w-full h-10 px-4 rounded-md bg-white hover:bg-[#F6F6F7] border border-[#D4D6DA] text-[#1D1E20] font-medium text-sm transition-colors flex items-center justify-center gap-2.5 cursor-pointer whitespace-nowrap"
+                  className="w-full h-10 px-4 rounded-md add-btn-secondary font-medium text-sm transition-colors flex items-center justify-center gap-2.5 cursor-pointer whitespace-nowrap"
                 >
                   <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
                     <path

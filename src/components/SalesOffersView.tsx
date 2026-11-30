@@ -63,6 +63,8 @@ export type SalesSubView = 'all' | 'draft' | 'sent' | 'accepted' | 'catalog';
 
 interface SalesOffersViewProps {
   canViewMargins?: boolean;
+  isAdmin?: boolean;
+  currentUserUid?: string;
   offers: SalesOffer[];
   catalog: OfferCatalogItem[];
   companies: CompanyRecord[];
@@ -133,6 +135,8 @@ function formatCompanyB2BDetails(company: CompanyRecord): string {
 
 export function SalesOffersView({
   canViewMargins = true,
+  isAdmin = false,
+  currentUserUid = '',
   offers,
   catalog,
   companies,
@@ -346,6 +350,14 @@ export function SalesOffersView({
     setEditorMode(initialMode);
     setEditorOpen(true);
   };
+
+  const editingOfferObj = useMemo(
+    () => (editingOfferId ? offers.find((o) => o.id === editingOfferId) || null : null),
+    [editingOfferId, offers]
+  );
+  const isAcceptedLocked = Boolean(
+    editingOfferObj && editingOfferObj.status === 'accepted' && !isAdmin
+  );
 
   const editorTotals = useMemo(() => computeSalesOfferTotals(form), [form]);
 
@@ -648,6 +660,13 @@ export function SalesOffersView({
   };
 
   const handleSaveOffer = async (switchToPreview = false) => {
+    if (isAcceptedLocked) {
+      onToast(
+        'Zaakceptowana oferta jest zablokowana do edycji. Utwórz nową rewizję, aby wprowadzić zmiany.',
+        'error'
+      );
+      return;
+    }
     if (!form.clientName.trim()) {
       onToast('Podaj nazwę klienta w polu „Oferta dla”.', 'error');
       return;
@@ -1662,15 +1681,42 @@ export function SalesOffersView({
 
             <button
               type="button"
-              disabled={saving}
+              disabled={saving || isAcceptedLocked}
+              title={
+                isAcceptedLocked
+                  ? 'Zaakceptowaną ofertę może edytować wyłącznie Administrator — utwórz nową rewizję'
+                  : undefined
+              }
               onClick={() => handleSaveOffer(false)}
-              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-white bg-[#E22322] hover:bg-[#C61D1C] disabled:opacity-60 rounded-md transition-colors cursor-pointer whitespace-nowrap"
+              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-white bg-[#E22322] hover:bg-[#C61D1C] disabled:opacity-50 rounded-md transition-colors cursor-pointer whitespace-nowrap"
             >
               <Save className="w-3.5 h-3.5" />
-              {saving ? 'Zapisywanie...' : 'Zapisz ofertę'}
+              {saving ? 'Zapisywanie...' : isAcceptedLocked ? 'Zablokowana (zaakceptowana)' : 'Zapisz ofertę'}
             </button>
           </div>
         </div>
+
+        {isAcceptedLocked && editingOfferObj && (
+          <div className="no-print bg-amber-50 border border-amber-200 rounded-lg px-5 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-amber-900">
+            <div>
+              <p className="font-semibold">
+                Oferta {editingOfferObj.refNumber} ma status „Zaakceptowana” — bezpośredni zapis zmian jest zablokowany.
+              </p>
+              <p className="text-amber-800 mt-0.5">
+                Możesz pobrać PDF/CSV, wysłać e-mail albo utworzyć nową rewizję (wersję roboczą) do dalszych zmian.
+              </p>
+            </div>
+            <button
+              type="button"
+              disabled={busyOfferId === editingOfferObj.id}
+              onClick={() => handleCreateRevisionFromOffer(editingOfferObj)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-[#1D1E20] bg-white border border-amber-300 hover:bg-amber-100 rounded-md cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <Copy className="w-3.5 h-3.5" />
+              Utwórz nową rewizję
+            </button>
+          </div>
+        )}
 
         {/* AI Single-Field Autofill Feedback Banner (Hidden on Print) */}
         {aiFeedback && (
@@ -3099,7 +3145,7 @@ export function SalesOffersView({
                     <button
                       type="button"
                       onClick={() => handleOpenDraftInCatalogModal(quickCatalogDrafts[0])}
-                      className="px-3 py-1.5 text-xs font-medium text-[#333333] bg-white border border-[#D4D6DA] hover:bg-[#F6F6F7] rounded-md cursor-pointer whitespace-nowrap"
+                      className="px-3 py-1.5 text-xs font-medium add-btn-secondary rounded-md cursor-pointer whitespace-nowrap"
                     >
                       Otwórz w formularzu
                     </button>
@@ -3108,7 +3154,7 @@ export function SalesOffersView({
                     type="button"
                     disabled={savingQuickCatalog}
                     onClick={handleSaveQuickCatalogDrafts}
-                    className="inline-flex items-center gap-1.5 px-4 py-1.5 text-xs font-semibold text-white bg-[#1D1E20] hover:bg-[#333333] disabled:opacity-60 rounded-md cursor-pointer whitespace-nowrap"
+                    className="inline-flex items-center gap-1.5 px-4 py-1.5 text-xs font-semibold add-btn-primary disabled:opacity-60 rounded-md cursor-pointer whitespace-nowrap"
                   >
                     {savingQuickCatalog ? (
                       <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -3953,7 +3999,12 @@ export function SalesOffersView({
                 >
                   <div
                     className="min-w-0 flex-1 cursor-pointer"
-                    onClick={() => openEditOfferEditor(offer, 'form')}
+                    onClick={() =>
+                      openEditOfferEditor(
+                        offer,
+                        offer.status === 'accepted' && !isAdmin ? 'preview' : 'form'
+                      )
+                    }
                   >
                     <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs">
                       <span className="font-mono font-bold text-[#1D1E20] tabular-nums whitespace-nowrap">
@@ -3998,6 +4049,12 @@ export function SalesOffersView({
 
                     <select
                       aria-label={`Zmień status oferty ${offer.refNumber}`}
+                      disabled={offer.status === 'accepted' && !isAdmin}
+                      title={
+                        offer.status === 'accepted' && !isAdmin
+                          ? 'Zaakceptowaną ofertę może zmienić wyłącznie Administrator'
+                          : undefined
+                      }
                       value={offer.status}
                       onChange={async (e) => {
                         const nextStatus = e.target.value as SalesOfferStatus;
@@ -4006,7 +4063,7 @@ export function SalesOffersView({
                           `Status oferty ${offer.refNumber}: ${getOfferStatusMeta(nextStatus).label}.`
                         );
                       }}
-                      className="h-8 px-2.5 text-xs bg-white border border-[#D4D6DA] rounded-md text-[#1D1E20] focus:outline-none focus:border-[#E22322]"
+                      className="h-8 px-2.5 text-xs bg-white border border-[#D4D6DA] rounded-md text-[#1D1E20] focus:outline-none focus:border-[#E22322] disabled:bg-[#F3F4F6] disabled:text-[#6B7280] disabled:cursor-not-allowed"
                     >
                       <option value="draft">Wersja robocza</option>
                       <option value="sent">Wysłana</option>
@@ -4018,7 +4075,9 @@ export function SalesOffersView({
                     <SalesOfferRowMenu
                       offer={offer}
                       busy={isBusy}
-                      onEdit={(o) => openEditOfferEditor(o, 'form')}
+                      canEdit={!(offer.status === 'accepted' && !isAdmin)}
+                      canDelete={isAdmin || (Boolean(currentUserUid) && offer.ownerId === currentUserUid)}
+                      onEdit={(o) => openEditOfferEditor(o, o.status === 'accepted' && !isAdmin ? 'preview' : 'form')}
                       onPreviewPdf={(o) => setPreviewOffer(o)}
                       onDuplicateRevision={(o) => handleCreateRevisionFromOffer(o)}
                       onSendEmail={(o) => onSendOfferEmail(o)}

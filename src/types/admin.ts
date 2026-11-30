@@ -232,11 +232,33 @@ export interface AdminUrgentTask {
 export type AuthorizedMemberRole = 'admin' | 'member' | 'sales' | 'support' | 'service' | 'ops';
 export type AuthorizedMemberStatus = 'active' | 'revoked';
 
+export type PermissionKey =
+  | 'module.companies'
+  | 'module.sales'
+  | 'module.hikvision'
+  | 'module.inspections'
+  | 'module.support'
+  | 'module.invoices'
+  | 'module.fleet'
+  | 'module.packages'
+  | 'data.financials'
+  | 'data.margins'
+  | 'ops.delete_records'
+  | 'ops.edit_accepted_offers'
+  | 'ops.manage_catalog'
+  | 'ops.manage_support_clients';
+
 export interface AuthorizedMember {
   id: string;
   email: string;
   displayName: string;
   role: AuthorizedMemberRole;
+  /** Optional multi-role list (V2 mixed RBAC); when omitted, falls back to [role] */
+  roles?: AuthorizedMemberRole[];
+  /** Optional individual allow overrides extending role permissions */
+  grants?: PermissionKey[];
+  /** Optional individual deny overrides taking precedence over roles and grants */
+  denies?: PermissionKey[];
   status: AuthorizedMemberStatus;
   addedBy: string;
   createdAt?: Timestamp;
@@ -247,6 +269,9 @@ export interface AuthorizedMemberFormData {
   email: string;
   displayName: string;
   role: AuthorizedMemberRole;
+  roles?: AuthorizedMemberRole[];
+  grants?: PermissionKey[];
+  denies?: PermissionKey[];
 }
 
 export type WorkspaceAccessStatus =

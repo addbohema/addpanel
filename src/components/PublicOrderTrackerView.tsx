@@ -11,6 +11,7 @@ import {
 import { db } from '../firebase';
 import type { PublicOrderTracker } from '../types/admin';
 import { formatRelativeTimePl } from '../utils/adminUtils';
+import { AddBrandLogo } from './ui';
 
 interface PublicOrderTrackerViewProps {
   token: string;
@@ -126,21 +127,15 @@ export function PublicOrderTrackerView({ token }: PublicOrderTrackerViewProps) {
   const progressPercent = tracker ? Math.round((tracker.currentStage / 5) * 100) : 0;
 
   return (
-    <div className="min-h-screen bg-[#F6F6F7] text-[#1D1E20] flex flex-col">
+    <div className="min-h-screen bg-[var(--color-add-canvas)] text-[var(--color-add-graphite)] flex flex-col">
       {/* Minimal Brand Header */}
-      <header className="bg-white border-b border-[#E4E5E7]">
+      <header className="bg-white border-b border-[var(--color-add-border)]">
         <div className="max-w-2xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <img
-              src="/assets/aistudio/logo_add_79e45cd0.svg"
-              alt="Logo ADD"
-              className="h-5 w-auto shrink-0"
-            />
-            <span className="h-4 w-px bg-[#D4D6DA] shrink-0" aria-hidden="true" />
-            <span className="font-display text-sm sm:text-[15px] font-bold tracking-tight text-[#1D1E20] truncate">
-              Status realizacji zamówienia
-            </span>
-          </div>
+          <AddBrandLogo
+            variant="lockup"
+            label="Status realizacji zamówienia"
+            className="min-w-0"
+          />
           {!loading && tracker && (
             <span className="inline-flex items-center gap-1.5 text-xs text-[#6B7280] shrink-0">
               <RefreshCw className="w-3.5 h-3.5 text-emerald-600" />
@@ -206,7 +201,7 @@ export function PublicOrderTrackerView({ token }: PublicOrderTrackerViewProps) {
                 className={`rounded-md border p-4 flex items-start gap-3 ${
                   tracker.completed
                     ? 'bg-emerald-50/70 border-emerald-200'
-                    : 'bg-[#FAFAFB] border-[#E4E5E7] border-l-4 border-l-[#E22322]'
+                    : 'bg-[var(--color-add-surface-subtle)] border-[var(--color-add-border)]'
                 }`}
               >
                 {tracker.completed ? (

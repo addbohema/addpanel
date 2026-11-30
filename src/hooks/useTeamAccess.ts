@@ -17,135 +17,36 @@ import type {
   AuthorizedMemberFormData,
   AuthorizedMemberRole,
   AuthorizedMemberStatus,
+  PermissionKey,
   WorkspaceAccessStatus,
 } from '../types/admin';
 import { emailToMemberId, isBootstrappedAdminEmail } from '../utils/adminUtils';
+import {
+  formatRolesSummaryTag,
+  getEffectivePermissions,
+  getPrimaryRoleFromRoles,
+  getRoleLabel,
+  getRoleModulePermissions,
+  getRoleShortTag,
+  normalizeMemberRole,
+  normalizeMemberRoles,
+  sanitizePermissionKeys,
+  type EffectivePermissions,
+  type RoleModulePermissions,
+} from '../utils/rbac';
+
+export {
+  formatRolesSummaryTag,
+  getEffectivePermissions,
+  getRoleLabel,
+  getRoleModulePermissions,
+  getRoleShortTag,
+  normalizeMemberRole,
+  type EffectivePermissions,
+  type RoleModulePermissions,
+};
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-const VALID_ROLES: AuthorizedMemberRole[] = [
-  'admin',
-  'member',
-  'sales',
-  'support',
-  'service',
-  'ops',
-];
-
-export function normalizeMemberRole(raw: unknown): AuthorizedMemberRole {
-  if (raw === 'ops') return 'service';
-  return typeof raw === 'string' && (VALID_ROLES as string[]).includes(raw)
-    ? (raw as AuthorizedMemberRole)
-    : 'member';
-}
-
-export function getRoleLabel(role: AuthorizedMemberRole): string {
-  switch (role) {
-    case 'admin':
-      return 'Management (Administrator)';
-    case 'member':
-      return 'Management (Pełny dostęp)';
-    case 'sales':
-      return 'Handel (Oferty)';
-    case 'support':
-      return 'Projektanci / Support';
-    case 'service':
-    case 'ops':
-      return 'Serwisanci';
-    default:
-      return 'Management';
-  }
-}
-
-export function getRoleShortTag(role: AuthorizedMemberRole): string {
-  switch (role) {
-    case 'admin':
-    case 'member':
-      return 'Management';
-    case 'sales':
-      return 'Handel';
-    case 'support':
-      return 'Projektanci / Support';
-    case 'service':
-    case 'ops':
-      return 'Serwisanci';
-    default:
-      return 'Management';
-  }
-}
-
-export interface RoleModulePermissions {
-  canAccessFleet: boolean;
-  canAccessHikvision: boolean;
-  canAccessSales: boolean;
-  canAccessInvoices: boolean;
-  canAccessInspections: boolean;
-  canAccessSupport: boolean;
-  canAccessCompanies: boolean;
-  canAccessPackages: boolean;
-  canViewMargins: boolean;
-  canViewFinancials: boolean;
-}
-
-export function getRoleModulePermissions(role: AuthorizedMemberRole): RoleModulePermissions {
-  // 1. Management — wszystko
-  if (role === 'admin' || role === 'member') {
-    return {
-      canAccessFleet: true,
-      canAccessHikvision: true,
-      canAccessSales: true,
-      canAccessInvoices: true,
-      canAccessInspections: true,
-      canAccessSupport: true,
-      canAccessCompanies: true,
-      canAccessPackages: true,
-      canViewMargins: true,
-      canViewFinancials: true,
-    };
-  }
-  // 2. Handel — oferty + kartoteka B2B (firmy i obiekty do ofert)
-  if (role === 'sales') {
-    return {
-      canAccessFleet: false,
-      canAccessHikvision: false,
-      canAccessSales: true,
-      canAccessInvoices: false,
-      canAccessInspections: false,
-      canAccessSupport: false,
-      canAccessCompanies: true,
-      canAccessPackages: false,
-      canViewMargins: true,
-      canViewFinancials: false,
-    };
-  }
-  // 3. Projektanci / Support — wyłącznie ewidencja godzin, kalendarz i klienci supportu
-  if (role === 'support') {
-    return {
-      canAccessFleet: false,
-      canAccessHikvision: false,
-      canAccessSales: false,
-      canAccessInvoices: false,
-      canAccessInspections: false,
-      canAccessSupport: true,
-      canAccessCompanies: false,
-      canAccessPackages: false,
-      canViewMargins: false,
-      canViewFinancials: false,
-    };
-  }
-  // 4. Serwisanci ('service' / legacy 'ops') — serwisy okresowe, zaplanowane, wykonane + kartoteka obiektów B2B
-  return {
-    canAccessFleet: false,
-    canAccessHikvision: false,
-    canAccessSales: false,
-    canAccessInvoices: false,
-    canAccessInspections: true,
-    canAccessSupport: false,
-    canAccessCompanies: true,
-    canAccessPackages: false,
-    canViewMargins: false,
-    canViewFinancials: false,
-  };
-}
 
 export function useTeamAccess(
   user: User | null,
@@ -154,7 +55,11 @@ export function useTeamAccess(
 ) {
   const [accessStatus, setAccessStatus] = useState<WorkspaceAccessStatus>('loading');
   const [memberRole, setMemberRole] = useState<AuthorizedMemberRole>('member');
+  const [memberRoles, setMemberRoles] = useState<Exclude<AuthorizedMemberRole, 'ops'>[]>(['member']);
+  const [memberGrants, setMemberGrants] = useState<PermissionKey[]>([]);
+  const [memberDenies, setMemberDenies] = useState<PermissionKey[]>([]);
   const [isAdmin, setIsAdmin] = useState(false);
+  const [isBootstrapped, setIsBootstrapped] = useState(false);
   const [members, setMembers] = useState<AuthorizedMember[]>([]);
   const [loadingMembers, setLoadingMembers] = useState(false);
 
@@ -168,7 +73,11 @@ export function useTeamAccess(
     if (!user) {
       setAccessStatus('signed_out');
       setIsAdmin(false);
+      setIsBootstrapped(false);
       setMemberRole('member');
+      setMemberRoles(['member']);
+      setMemberGrants([]);
+      setMemberDenies([]);
       setMembers([]);
       return;
     }
@@ -176,7 +85,11 @@ export function useTeamAccess(
     if (!user.emailVerified) {
       setAccessStatus('unverified_email');
       setIsAdmin(false);
+      setIsBootstrapped(false);
       setMemberRole('member');
+      setMemberRoles(['member']);
+      setMemberGrants([]);
+      setMemberDenies([]);
       setMembers([]);
       return;
     }
@@ -185,16 +98,22 @@ export function useTeamAccess(
     if (!normalizedEmail) {
       setAccessStatus('unauthorized');
       setIsAdmin(false);
+      setIsBootstrapped(false);
       return;
     }
 
     if (isBootstrappedAdminEmail(normalizedEmail)) {
       setAccessStatus('authorized');
       setIsAdmin(true);
+      setIsBootstrapped(true);
       setMemberRole('admin');
+      setMemberRoles(['admin']);
+      setMemberGrants([]);
+      setMemberDenies([]);
       return;
     }
 
+    setIsBootstrapped(false);
     setAccessStatus('loading');
     const memberId = emailToMemberId(normalizedEmail);
     const memberRef = doc(db, 'authorizedMembers', memberId);
@@ -205,21 +124,36 @@ export function useTeamAccess(
         if (snap.exists()) {
           const data = snap.data() as Omit<AuthorizedMember, 'id'>;
           if (data.status === 'active') {
-            const resolvedRole = normalizeMemberRole(data.role);
+            const resolvedRoles = normalizeMemberRoles({
+              role: data.role,
+              roles: data.roles,
+            });
+            const primaryRole = getPrimaryRoleFromRoles(resolvedRoles);
+            const grants = sanitizePermissionKeys(data.grants);
+            const denies = sanitizePermissionKeys(data.denies);
             setAccessStatus('authorized');
-            setMemberRole(resolvedRole);
-            setIsAdmin(resolvedRole === 'admin');
+            setMemberRole(primaryRole);
+            setMemberRoles(resolvedRoles);
+            setMemberGrants(grants);
+            setMemberDenies(denies);
+            setIsAdmin(resolvedRoles.includes('admin'));
             return;
           }
         }
         setAccessStatus('unauthorized');
         setMemberRole('member');
+        setMemberRoles(['member']);
+        setMemberGrants([]);
+        setMemberDenies([]);
         setIsAdmin(false);
       },
       (err) => {
         console.error('Team access check failed:', err);
         setAccessStatus('unauthorized');
         setMemberRole('member');
+        setMemberRoles(['member']);
+        setMemberGrants([]);
+        setMemberDenies([]);
         setIsAdmin(false);
       }
     );
@@ -269,7 +203,13 @@ export function useTeamAccess(
         throw new Error('Główne konto administratora ma już stały dostęp do bazy.');
       }
       const displayName = (form.displayName.trim() || normalizedEmail.split('@')[0]).slice(0, 100);
-      const role: AuthorizedMemberRole = normalizeMemberRole(form.role);
+      const roles = normalizeMemberRoles({
+        role: form.role,
+        roles: form.roles,
+      });
+      const role: AuthorizedMemberRole = getPrimaryRoleFromRoles(roles);
+      const grants = sanitizePermissionKeys(form.grants);
+      const denies = sanitizePermissionKeys(form.denies);
       const memberId = emailToMemberId(normalizedEmail);
       const ref = doc(db, 'authorizedMembers', memberId);
 
@@ -279,6 +219,9 @@ export function useTeamAccess(
           await updateDoc(ref, {
             displayName,
             role,
+            roles,
+            grants,
+            denies,
             status: 'active',
             updatedAt: serverTimestamp(),
           });
@@ -287,13 +230,16 @@ export function useTeamAccess(
             action: 'update',
             entityId: memberId,
             entityLabel: normalizedEmail,
-            summary: `Zaktualizowano dostęp pracownika ${displayName} (${normalizedEmail}) — rola: ${getRoleLabel(role)}.`,
+            summary: `Zaktualizowano dostęp pracownika ${displayName} (${normalizedEmail}) — role: ${formatRolesSummaryTag(roles)}.`,
           });
         } else {
           await setDoc(ref, {
             email: normalizedEmail,
             displayName,
             role,
+            roles,
+            grants,
+            denies,
             status: 'active',
             addedBy: user.uid,
             createdAt: serverTimestamp(),
@@ -304,7 +250,7 @@ export function useTeamAccess(
             action: 'create',
             entityId: memberId,
             entityLabel: normalizedEmail,
-            summary: `Dodano pracownika ${displayName} (${normalizedEmail}) z rolą ${getRoleLabel(role)}.`,
+            summary: `Dodano pracownika ${displayName} (${normalizedEmail}) — role: ${formatRolesSummaryTag(roles)}.`,
           });
         }
       } catch (err) {
@@ -317,7 +263,14 @@ export function useTeamAccess(
   const updateAuthorizedMember = useCallback(
     async (
       memberId: string,
-      patch: { displayName?: string; role?: AuthorizedMemberRole; status?: AuthorizedMemberStatus }
+      patch: {
+        displayName?: string;
+        role?: AuthorizedMemberRole;
+        roles?: AuthorizedMemberRole[];
+        grants?: PermissionKey[];
+        denies?: PermissionKey[];
+        status?: AuthorizedMemberStatus;
+      }
     ) => {
       if (!user || !isAdmin) {
         throw new Error('Tylko administrator może zmieniać uprawnienia.');
@@ -329,8 +282,22 @@ export function useTeamAccess(
       if (patch.displayName !== undefined) {
         payload.displayName = patch.displayName.trim().slice(0, 100) || 'Pracownik ADD';
       }
-      if (patch.role !== undefined) {
-        payload.role = normalizeMemberRole(patch.role);
+      let nextRoles: Exclude<AuthorizedMemberRole, 'ops'>[] | null = null;
+      if (patch.roles !== undefined) {
+        nextRoles = normalizeMemberRoles({ roles: patch.roles, role: patch.role });
+        payload.roles = nextRoles;
+        payload.role = getPrimaryRoleFromRoles(nextRoles);
+      } else if (patch.role !== undefined) {
+        const single = normalizeMemberRole(patch.role) as Exclude<AuthorizedMemberRole, 'ops'>;
+        nextRoles = [single];
+        payload.role = single;
+        payload.roles = nextRoles;
+      }
+      if (patch.grants !== undefined) {
+        payload.grants = sanitizePermissionKeys(patch.grants);
+      }
+      if (patch.denies !== undefined) {
+        payload.denies = sanitizePermissionKeys(patch.denies);
       }
       if (patch.status !== undefined) {
         payload.status = patch.status === 'revoked' ? 'revoked' : 'active';
@@ -339,8 +306,12 @@ export function useTeamAccess(
         await updateDoc(doc(db, 'authorizedMembers', memberId), payload);
         const label = existingMember?.email || memberId;
         const changes: string[] = [];
-        if (patch.role !== undefined) changes.push(`rola → ${getRoleLabel(normalizeMemberRole(patch.role))}`);
-        if (patch.status !== undefined) changes.push(`status → ${patch.status === 'revoked' ? 'zawieszony' : 'aktywny'}`);
+        if (nextRoles) changes.push(`role → ${formatRolesSummaryTag(nextRoles)}`);
+        if (patch.grants !== undefined) changes.push(`zezwolenia: ${sanitizePermissionKeys(patch.grants).length}`);
+        if (patch.denies !== undefined) changes.push(`zakazy: ${sanitizePermissionKeys(patch.denies).length}`);
+        if (patch.status !== undefined) {
+          changes.push(`status → ${patch.status === 'revoked' ? 'zawieszony' : 'aktywny'}`);
+        }
         recordAuditEvent(user, {
           module: 'team',
           action: patch.status !== undefined ? 'status_change' : 'update',
@@ -377,12 +348,35 @@ export function useTeamAccess(
     [user, isAdmin, members]
   );
 
-  const rolePermissions = getRoleModulePermissions(memberRole);
+  const effectivePermissions = getEffectivePermissions({
+    role: memberRole,
+    roles: memberRoles,
+    grants: memberGrants,
+    denies: memberDenies,
+    isBootstrappedAdmin: isBootstrapped,
+  });
+
+  const rolePermissions: RoleModulePermissions = {
+    canAccessFleet: effectivePermissions.canAccessFleet,
+    canAccessHikvision: effectivePermissions.canAccessHikvision,
+    canAccessSales: effectivePermissions.canAccessSales,
+    canAccessInvoices: effectivePermissions.canAccessInvoices,
+    canAccessInspections: effectivePermissions.canAccessInspections,
+    canAccessSupport: effectivePermissions.canAccessSupport,
+    canAccessCompanies: effectivePermissions.canAccessCompanies,
+    canAccessPackages: effectivePermissions.canAccessPackages,
+    canViewMargins: effectivePermissions.canViewMargins,
+    canViewFinancials: effectivePermissions.canViewFinancials,
+  };
 
   return {
     accessStatus,
     memberRole,
+    memberRoles,
+    memberGrants,
+    memberDenies,
     rolePermissions,
+    effectivePermissions,
     isAdmin,
     members,
     loadingMembers,

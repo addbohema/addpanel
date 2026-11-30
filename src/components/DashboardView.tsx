@@ -10,6 +10,7 @@ import {
 } from '../utils/fleetUtils';
 import { FleetDeadlineRowMenu } from './FleetDeadlineRowMenu';
 import { VehiclePreviewIcon } from './VehiclePreviewIcon';
+import { AddBrandLogo } from './ui';
 
 interface DashboardViewProps {
   vehicles: Vehicle[];
@@ -86,16 +87,12 @@ export function DashboardView({
 
   if (vehicles.length === 0) {
     return (
-      <div className="bg-white border border-[#E4E5E7] rounded-lg p-10 max-w-2xl mx-auto mt-8 text-center">
-        <img
-          src="/assets/aistudio/logo_add_79e45cd0.svg"
-          alt="Logo ADD"
-          className="h-9 w-auto mx-auto mb-6"
-        />
-        <h2 className="font-display text-2xl font-bold text-[#1D1E20] tracking-tight">
+      <div className="bg-white border border-[var(--color-add-border)] rounded-lg p-10 max-w-2xl mx-auto mt-8 text-center">
+        <AddBrandLogo variant="standalone" sizeClassName="h-9" className="mx-auto mb-6" />
+        <h2 className="font-display text-2xl font-bold text-[var(--color-add-graphite)] tracking-tight">
           Rozpocznij ewidencję floty ADD
         </h2>
-        <p className="text-sm text-[#4B5563] mt-2 max-w-md mx-auto leading-relaxed">
+        <p className="text-sm text-[var(--color-add-text-muted)] mt-2 max-w-md mx-auto leading-relaxed">
           Dodaj pierwszy samochód firmowy, aby śledzić wymiany oleju, przeglądy techniczne i polisy
           OC/AC z przypomnieniami e-mail i push — lub załaduj gotową flotę przykładową.
         </p>
@@ -103,7 +100,7 @@ export function DashboardView({
           <button
             type="button"
             onClick={onAddVehicle}
-            className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-semibold text-[#1D1E20] bg-white border border-[#D4D6DA] hover:bg-[#F4F5F7] rounded-md transition-colors cursor-pointer"
+            className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-semibold add-btn-primary rounded-md transition-colors cursor-pointer"
           >
             <Plus className="w-4 h-4" />
             Dodaj pierwszy pojazd
@@ -112,7 +109,7 @@ export function DashboardView({
             type="button"
             disabled={seeding}
             onClick={onSeedSampleFleet}
-            className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-semibold text-[#374151] bg-white border border-[#D4D6DA] hover:bg-[#F4F5F7] disabled:opacity-50 rounded-md transition-colors cursor-pointer"
+            className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-semibold add-btn-secondary disabled:opacity-50 rounded-md transition-colors cursor-pointer"
           >
             <Database className="w-4 h-4" />
             {seeding ? 'Ładowanie floty...' : 'Załaduj przykładową flotę ADD (6 aut)'}

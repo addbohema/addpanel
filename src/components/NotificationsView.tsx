@@ -159,9 +159,9 @@ export function NotificationsView({
             <button
               type="button"
               onClick={onEnablePush}
-              className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium text-white bg-[#333333] hover:bg-[#1D1E20] rounded-md transition-colors cursor-pointer whitespace-nowrap"
+              className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold add-btn-secondary rounded-md transition-colors cursor-pointer whitespace-nowrap"
             >
-              <BellRing className="w-3.5 h-3.5" />
+              <BellRing className="w-3.5 h-3.5 text-[var(--color-add-red)]" />
               {pushPermission === 'granted'
                 ? 'Odśwież subskrypcję Web Push'
                 : 'Włącz powiadomienia Push'}
@@ -208,7 +208,7 @@ export function NotificationsView({
               type="button"
               disabled={sendingBatch || urgentCount === 0}
               onClick={onSendBatchUrgent}
-              className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium text-white bg-[#1D1E20] hover:bg-[#333333] disabled:opacity-40 rounded-md transition-colors cursor-pointer whitespace-nowrap"
+              className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold add-btn-primary disabled:opacity-40 rounded-md transition-colors cursor-pointer whitespace-nowrap"
             >
               <Send className="w-3.5 h-3.5" />
               {sendingBatch
@@ -218,7 +218,7 @@ export function NotificationsView({
             <button
               type="button"
               onClick={() => onConnectGmail()}
-              className="inline-flex items-center gap-2 px-3 py-2 text-xs font-medium text-[#1D1E20] bg-white hover:bg-[#F6F6F7] border border-[#D4D6DA] rounded-md transition-colors cursor-pointer whitespace-nowrap"
+              className="inline-flex items-center gap-2 px-3 py-2 text-xs font-medium add-btn-secondary rounded-md transition-colors cursor-pointer whitespace-nowrap"
             >
               <svg className="w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
                 <path

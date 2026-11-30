@@ -314,7 +314,7 @@ function ModuleOverviewCard({
                 <dt className="text-xs font-medium text-[#4B5563] leading-snug">{row.label}</dt>
                 <dd title={row.title}>
                   <span
-                    className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full border text-xs font-semibold leading-5 whitespace-nowrap ${getStatusBadgeToneClass(
+                    className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md border text-[11px] font-semibold leading-4 whitespace-nowrap ${getStatusBadgeToneClass(
                       row.tone
                     )}`}
                   >

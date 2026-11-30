@@ -1745,7 +1745,7 @@ export function SupportHoursView({
                               {log.clientName}
                             </span>
                             <span
-                              className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[11px] font-semibold border ${getSupportBadgeClass(
+                              className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md text-[11px] font-semibold border ${getSupportBadgeClass(
                                 statusMeta.tone
                               )}`}
                             >
@@ -1909,7 +1909,7 @@ export function SupportHoursView({
                       <td className="py-4 px-5 text-right font-mono tabular-nums">
                         {item.billableHours > 0 ? (
                           <span
-                            className={`inline-flex items-center px-2 py-0.5 rounded-full text-xs font-semibold border ${getSupportBadgeClass(
+                            className={`inline-flex items-center px-2 py-0.5 rounded-md text-xs font-semibold border ${getSupportBadgeClass(
                               'warning'
                             )}`}
                           >
@@ -1956,12 +1956,12 @@ export function SupportHoursView({
                   <h3 className="font-display text-sm font-bold text-[#1D1E20]">
                     Zaplanowane spotkania i calle
                   </h3>
-                  <span className="px-2 py-0.5 rounded-full text-xs font-mono tabular-nums font-semibold bg-[#F3F4F6] text-[#374151] border border-[#E5E7EB]">
+                  <span className="px-2 py-0.5 rounded-md text-xs font-mono tabular-nums font-semibold bg-[#F3F4F6] text-[#374151] border border-[#E5E7EB]">
                     {upcomingPlanned.length}
                   </span>
                   {overduePlannedTotal > 0 && (
                     <span
-                      className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold border tabular-nums ${getSupportBadgeClass(
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md text-xs font-semibold border tabular-nums ${getSupportBadgeClass(
                         'danger'
                       )}`}
                     >
@@ -1994,7 +1994,7 @@ export function SupportHoursView({
                             {item.clientName}
                           </span>
                           <span
-                            className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[11px] font-semibold border ${getSupportBadgeClass(
+                            className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md text-[11px] font-semibold border ${getSupportBadgeClass(
                               statusMeta.tone
                             )}`}
                           >
@@ -2102,7 +2102,7 @@ export function SupportHoursView({
                 <p className="text-xs font-semibold text-[#4B5563]">Wykonane godziny</p>
                 {stats.overduePlannedCount > 0 ? (
                   <span
-                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold border tabular-nums ${getSupportBadgeClass(
+                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-semibold border tabular-nums ${getSupportBadgeClass(
                       'danger'
                     )}`}
                   >
@@ -2111,7 +2111,7 @@ export function SupportHoursView({
                   </span>
                 ) : stats.planned > 0 ? (
                   <span
-                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold border tabular-nums ${getSupportBadgeClass(
+                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-semibold border tabular-nums ${getSupportBadgeClass(
                       'warning'
                     )}`}
                   >
@@ -2120,7 +2120,7 @@ export function SupportHoursView({
                   </span>
                 ) : (
                   <span
-                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold border ${getSupportBadgeClass(
+                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-semibold border ${getSupportBadgeClass(
                       'neutral'
                     )}`}
                   >
@@ -2154,7 +2154,7 @@ export function SupportHoursView({
               <div className="flex items-center justify-between gap-2">
                 <p className="text-xs font-semibold text-[#4B5563]">Płatne dodatkowo</p>
                 <span
-                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold border ${getSupportBadgeClass(
+                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-semibold border ${getSupportBadgeClass(
                     stats.billable > 0 ? 'warning' : 'neutral'
                   )}`}
                 >
@@ -2236,7 +2236,7 @@ export function SupportHoursView({
 
                       {item.billableHours > 0 ? (
                         <span
-                          className={`self-start inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold border font-mono tabular-nums ${getSupportBadgeClass(
+                          className={`self-start inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-semibold border font-mono tabular-nums ${getSupportBadgeClass(
                             'warning'
                           )}`}
                         >
@@ -2390,7 +2390,7 @@ export function SupportHoursView({
                               </p>
                               <div className="flex flex-wrap items-center gap-1.5 mt-1.5">
                                 <span
-                                  className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[11px] font-semibold border ${getSupportBadgeClass(
+                                  className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md text-[11px] font-semibold border ${getSupportBadgeClass(
                                     statusMeta.tone
                                   )}`}
                                 >
@@ -2402,7 +2402,7 @@ export function SupportHoursView({
                                   {statusMeta.label}
                                 </span>
                                 <span
-                                  className={`inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-medium border ${
+                                  className={`inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-medium border ${
                                     log.billingMode === 'billable'
                                       ? getSupportBadgeClass('warning')
                                       : getSupportBadgeClass('neutral')
@@ -2755,21 +2755,21 @@ export function SupportHoursView({
                 />
               </div>
 
-              <div className="pt-3 border-t border-[#ECEEF1] flex justify-end gap-2">
+              <div className="pt-3 border-t border-[var(--color-add-border)] flex justify-end gap-2">
                 <button
                   type="button"
                   onClick={() => {
                     setEditingLog(null);
                     setEditForm(null);
                   }}
-                  className="h-9 px-4 text-xs font-medium text-[#374151] bg-white border border-[#D4D6DA] hover:bg-[#F3F4F6] rounded-md cursor-pointer transition-colors"
+                  className="h-9 px-4 text-xs font-medium add-btn-secondary rounded-md cursor-pointer transition-colors"
                 >
                   Anuluj
                 </button>
                 <button
                   type="submit"
                   disabled={savingEdit}
-                  className="h-9 px-4 text-xs font-semibold text-white bg-[#1D1E20] hover:bg-[#374151] disabled:opacity-50 rounded-md cursor-pointer transition-colors"
+                  className="h-9 px-4 text-xs font-semibold add-btn-primary disabled:opacity-50 rounded-md cursor-pointer transition-colors"
                 >
                   {savingEdit ? 'Zapisywanie...' : 'Zapisz zmiany'}
                 </button>

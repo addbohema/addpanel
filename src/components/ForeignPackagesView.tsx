@@ -12,7 +12,6 @@ import {
   Package,
   Plus,
   Scale,
-  Search,
   Trash2,
   X,
 } from 'lucide-react';
@@ -35,10 +34,27 @@ import {
 } from '../utils/adminUtils';
 import { formatNumberPl, formatPlDate } from '../utils/fleetUtils';
 import { CompanySelectField } from './CompanySelectField';
+import {
+  ConfirmDialog,
+  EmptyState,
+  KpiCard,
+  LoadingState,
+  PageHeader,
+  PageTabs,
+  PageToolbar,
+  Pagination,
+  SearchInput,
+  SortableHeader,
+  StatusBadge,
+  toggleSortState,
+  type SortState,
+  type StatusTone,
+} from './ui';
 
 export type PackageTabFilter = 'all' | 'export' | 'import' | 'archived';
 
 type WeightCalcMode = 'gross_and_packaging' | 'gross_and_product' | 'product_and_packaging';
+type PackageSortKey = 'shipmentDate' | 'grossWeightKg' | 'netProductWeightKg' | 'packagingWeightKg';
 
 interface ForeignPackagesViewProps {
   packages: ForeignPackage[];
@@ -125,25 +141,14 @@ function createEmptyPackageForm(defaultEmployeeName: string): ForeignPackageForm
   };
 }
 
-function getStatusBadgeClass(status: ForeignPackageStatus): string {
+function getStatusTone(status: ForeignPackageStatus): StatusTone {
   switch (status) {
     case 'verified':
-      return 'bg-[#ECFDF5] text-[#047857] border-[#A7F3D0]';
+      return 'success';
     case 'archived':
-      return 'bg-[#F3F4F6] text-[#4B5563] border-[#E5E7EB]';
+      return 'neutral';
     default:
-      return 'bg-[#FFFBEB] text-[#B45309] border-[#FDE68A]';
-  }
-}
-
-function getStatusDotClass(status: ForeignPackageStatus): string {
-  switch (status) {
-    case 'verified':
-      return 'bg-[#059669]';
-    case 'archived':
-      return 'bg-[#6B7280]';
-    default:
-      return 'bg-[#D97706]';
+      return 'warning';
   }
 }
 
@@ -166,6 +171,12 @@ export function ForeignPackagesView({
   const [monthFilter, setMonthFilter] = useState<string>('all');
   const [packagingFilter, setPackagingFilter] = useState<'all' | PackagePackagingType>('all');
   const [search, setSearch] = useState('');
+  const [sort, setSort] = useState<SortState<PackageSortKey>>({
+    key: 'shipmentDate',
+    direction: 'desc',
+  });
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(25);
 
   useEffect(() => {
     if (externalFilter) {
@@ -183,21 +194,52 @@ export function ForeignPackagesView({
   const [form, setForm] = useState<ForeignPackageFormData>(() =>
     createEmptyPackageForm(defaultEmployeeName)
   );
+  const [initialFormSnapshot, setInitialFormSnapshot] = useState<string>('');
+  const [discardDialogOpen, setDiscardDialogOpen] = useState(false);
   const [calcMode, setCalcMode] = useState<WeightCalcMode>('gross_and_packaging');
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
-  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<ForeignPackage | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
 
   const [lastTrigger, setLastTrigger] = useState(openCreateTrigger || 0);
   if (openCreateTrigger && openCreateTrigger !== lastTrigger) {
     setLastTrigger(openCreateTrigger);
+    const fresh = createEmptyPackageForm(defaultEmployeeName);
     setEditing(null);
-    setForm(createEmptyPackageForm(defaultEmployeeName));
+    setForm(fresh);
+    setInitialFormSnapshot(JSON.stringify(fresh));
     setCalcMode('gross_and_packaging');
     setFormError(null);
     setModalOpen(true);
   }
+
+  const isDirty = modalOpen && JSON.stringify(form) !== initialFormSnapshot;
+
+  const requestCloseModal = () => {
+    if (saving) return;
+    if (isDirty) {
+      setDiscardDialogOpen(true);
+    } else {
+      setModalOpen(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!modalOpen) return;
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !discardDialogOpen && !saving) {
+        e.preventDefault();
+        if (JSON.stringify(form) !== initialFormSnapshot) {
+          setDiscardDialogOpen(true);
+        } else {
+          setModalOpen(false);
+        }
+      }
+    };
+    window.addEventListener('keydown', handleKey);
+    return () => window.removeEventListener('keydown', handleKey);
+  }, [modalOpen, discardDialogOpen, saving, form, initialFormSnapshot]);
 
   const availableMonths = useMemo(() => {
     const months = new Set<string>();
@@ -218,7 +260,7 @@ export function ForeignPackagesView({
 
   const filteredPackages = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return packages.filter((pkg) => {
+    const list = packages.filter((pkg) => {
       if (filter === 'archived') {
         if (pkg.status !== 'archived') return false;
       } else {
@@ -237,7 +279,24 @@ export function ForeignPackagesView({
         `${pkg.trackingNumber} ${pkg.referenceCode} ${pkg.carrier} ${pkg.country} ${pkg.partnerName} ${pkg.notes} ${pkg.recordedBy}`.toLowerCase();
       return hay.includes(q);
     });
-  }, [packages, filter, monthFilter, packagingFilter, search]);
+
+    const dir = sort.direction === 'asc' ? 1 : -1;
+    return [...list].sort((a, b) => {
+      if (sort.key === 'shipmentDate') {
+        return (a.shipmentDate || '').localeCompare(b.shipmentDate || '') * dir;
+      }
+      return ((a[sort.key] || 0) - (b[sort.key] || 0)) * dir;
+    });
+  }, [packages, filter, monthFilter, packagingFilter, search, sort]);
+
+  useEffect(() => {
+    setPage(1);
+  }, [filter, monthFilter, packagingFilter, search, sort]);
+
+  const paginatedPackages = useMemo(() => {
+    const start = (page - 1) * pageSize;
+    return filteredPackages.slice(start, start + pageSize);
+  }, [filteredPackages, page, pageSize]);
 
   const stats = useMemo(() => {
     let totalCount = 0;
@@ -248,7 +307,10 @@ export function ForeignPackagesView({
     let exportCount = 0;
     let importCount = 0;
 
-    const byPackaging: Record<PackagePackagingType, { count: number; boxes: number; pkgKg: number; grossKg: number }> = {
+    const byPackaging: Record<
+      PackagePackagingType,
+      { count: number; boxes: number; pkgKg: number; grossKg: number }
+    > = {
       cardboard: { count: 0, boxes: 0, pkgKg: 0, grossKg: 0 },
       pallet_wood: { count: 0, boxes: 0, pkgKg: 0, grossKg: 0 },
       plastic_foil: { count: 0, boxes: 0, pkgKg: 0, grossKg: 0 },
@@ -299,16 +361,17 @@ export function ForeignPackagesView({
   );
 
   const openCreateModal = () => {
+    const fresh = createEmptyPackageForm(defaultEmployeeName);
     setEditing(null);
-    setForm(createEmptyPackageForm(defaultEmployeeName));
+    setForm(fresh);
+    setInitialFormSnapshot(JSON.stringify(fresh));
     setCalcMode('gross_and_packaging');
     setFormError(null);
     setModalOpen(true);
   };
 
   const openEditModal = (pkg: ForeignPackage) => {
-    setEditing(pkg);
-    setForm({
+    const nextForm: ForeignPackageFormData = {
       companyId: pkg.companyId || '',
       shipmentDate: pkg.shipmentDate,
       direction: pkg.direction,
@@ -325,15 +388,17 @@ export function ForeignPackagesView({
       status: pkg.status,
       notes: pkg.notes,
       recordedBy: pkg.recordedBy,
-    });
+    };
+    setEditing(pkg);
+    setForm(nextForm);
+    setInitialFormSnapshot(JSON.stringify(nextForm));
     setCalcMode('gross_and_packaging');
     setFormError(null);
     setModalOpen(true);
   };
 
   const openDuplicateModal = (pkg: ForeignPackage) => {
-    setEditing(null);
-    setForm({
+    const nextForm: ForeignPackageFormData = {
       companyId: pkg.companyId || '',
       shipmentDate: getTodayIso(),
       direction: pkg.direction,
@@ -350,7 +415,10 @@ export function ForeignPackagesView({
       status: 'recorded',
       notes: pkg.notes,
       recordedBy: defaultEmployeeName || pkg.recordedBy,
-    });
+    };
+    setEditing(null);
+    setForm(nextForm);
+    setInitialFormSnapshot(JSON.stringify(nextForm));
     setCalcMode('gross_and_packaging');
     setFormError(null);
     setModalOpen(true);
@@ -391,7 +459,6 @@ export function ForeignPackagesView({
           }
         }
       } else {
-        // product_and_packaging -> gross = product + packaging
         if (field === 'netProductWeightKg') {
           product = val;
         } else if (field === 'packagingWeightKg') {
@@ -474,7 +541,7 @@ export function ForeignPackagesView({
   };
 
   const inputClass =
-    'w-full h-10 px-3 text-sm bg-white border border-[#D4D6DA] rounded-md text-[#1D1E20] focus:outline-none focus:border-[#E22322]';
+    'w-full h-10 px-3 text-sm bg-white border border-[#D4D6DA] rounded-md text-[#1D1E20] focus:outline-none focus:border-[#1D1E20]';
 
   const modalPackagingPct =
     form.grossWeightKg > 0
@@ -484,75 +551,55 @@ export function ForeignPackagesView({
   if (loading) {
     return (
       <div className="space-y-6">
-        <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
-          {[1, 2, 3, 4].map((i) => (
-            <div key={i} className="h-24 bg-white border border-[#E4E5E7] rounded-lg animate-pulse" />
-          ))}
-        </div>
-        <div className="h-72 bg-white border border-[#E4E5E7] rounded-lg animate-pulse" />
+        <PageHeader
+          title="Paczki zagraniczne"
+          description="Ewidencja wag przesyłek zagranicznych: waga brutto, netto towaru oraz masa netto opakowań (tary) do rozliczeń i BDO."
+        />
+        <LoadingState variant="kpi-table" rows={5} />
       </div>
     );
   }
 
   return (
     <div className="space-y-6">
+      <PageHeader
+        title="Paczki zagraniczne"
+        description="Ewidencja wag przesyłek zagranicznych: waga brutto, netto towaru oraz masa netto opakowań (tary) do rozliczeń i BDO."
+      />
+
       {/* 4 KPI Summary Cards */}
       <section
         aria-label="Podsumowanie wag paczek zagranicznych"
         className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4"
       >
-        <article className="bg-white border border-[#E4E5E7] rounded-lg p-5">
-          <p className="text-[13px] font-semibold text-[#374151] leading-snug">
-            Przesyłki i paczki
-          </p>
-          <p className="font-display text-[28px] leading-none font-bold text-[#1D1E20] font-mono tabular-nums mt-2.5">
-            {formatNumberPl(stats.totalCount)}
-          </p>
-          <p className="text-xs font-medium text-[#4B5563] mt-2 font-mono tabular-nums">
-            {formatNumberPl(stats.totalBoxCount)} szt. · Eksport: {formatNumberPl(stats.exportCount)} · Import: {formatNumberPl(stats.importCount)}
-          </p>
-        </article>
-
-        <article className="bg-white border border-[#E4E5E7] rounded-lg p-5">
-          <p className="text-[13px] font-semibold text-[#374151] leading-snug">
-            Łączna waga brutto
-          </p>
-          <p className="font-display text-[28px] leading-none font-bold text-[#1D1E20] font-mono tabular-nums mt-2.5">
-            {formatWeightKg(stats.totalGrossKg)}
-          </p>
-          <p className="text-xs font-medium text-[#4B5563] mt-2">
-            Towar + opakowania razem (brutto)
-          </p>
-        </article>
-
-        <article className="bg-white border border-[#E4E5E7] rounded-lg p-5">
-          <p className="text-[13px] font-semibold text-[#374151] leading-snug">
-            Waga netto towaru
-          </p>
-          <p className="font-display text-[28px] leading-none font-bold text-[#047857] font-mono tabular-nums mt-2.5">
-            {formatWeightKg(stats.totalNetProductKg)}
-          </p>
-          <p className="text-xs font-medium text-[#4B5563] mt-2">
-            Czysta masa urządzeń i towaru
-          </p>
-        </article>
-
-        <article className="bg-white border border-[#E4E5E7] rounded-lg p-5">
-          <div className="flex items-center justify-between gap-2">
-            <p className="text-[13px] font-semibold text-[#374151] leading-snug">
-              Waga netto opakowań (tara)
-            </p>
-            <span className="inline-flex items-center px-2 py-0.5 rounded-md border border-[#FECACA] bg-[#FEF2F2] text-[#B91C1C] font-mono tabular-nums text-[11px] font-semibold leading-none">
-              {stats.packagingSharePct.toFixed(1).replace('.', ',')}%
-            </span>
-          </div>
-          <p className="font-display text-[28px] leading-none font-bold text-[#B91C1C] font-mono tabular-nums mt-2.5">
-            {formatWeightKg(stats.totalPackagingKg)}
-          </p>
-          <p className="text-xs font-medium text-[#4B5563] mt-2">
-            Suma mas opakowań do rozliczeń / BDO
-          </p>
-        </article>
+        <KpiCard
+          label="Przesyłki i paczki"
+          value={formatNumberPl(stats.totalCount)}
+          helper={`${formatNumberPl(stats.totalBoxCount)} szt. · Eksport: ${formatNumberPl(
+            stats.exportCount
+          )} · Import: ${formatNumberPl(stats.importCount)}`}
+        />
+        <KpiCard
+          label="Łączna waga brutto"
+          value={formatWeightKg(stats.totalGrossKg)}
+          helper="Towar + opakowania razem (brutto)"
+        />
+        <KpiCard
+          label="Waga netto towaru"
+          value={formatWeightKg(stats.totalNetProductKg)}
+          tone="success"
+          helper="Czysta masa urządzeń i towaru"
+        />
+        <KpiCard
+          label="Waga netto opakowań (tara)"
+          value={formatWeightKg(stats.totalPackagingKg)}
+          tone="danger"
+          badge={{
+            label: `${stats.packagingSharePct.toFixed(1).replace('.', ',')}%`,
+            tone: 'danger',
+          }}
+          helper="Suma mas opakowań do rozliczeń / BDO"
+        />
       </section>
 
       {/* Packaging Material Breakdown Strip */}
@@ -563,7 +610,7 @@ export function ForeignPackagesView({
         >
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-3">
             <div className="flex items-center gap-2">
-              <Scale className="w-4 h-4 text-[#E22322]" />
+              <Scale className="w-4 h-4 text-[#E22322]" aria-hidden="true" />
               <h2 className="font-display text-sm font-bold text-[#1D1E20]">
                 Zestawienie wag opakowań według rodzaju materiału
               </h2>
@@ -605,51 +652,50 @@ export function ForeignPackagesView({
 
       {/* Main List Card */}
       <section className="bg-white border border-[#E4E5E7] rounded-lg overflow-hidden">
-        <div className="p-4 sm:p-5 border-b border-[#E4E5E7] space-y-3">
-          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-            {/* Filter Tabs */}
-            <div
-              role="tablist"
-              aria-label="Filtr kierunku i statusu paczek"
-              className="flex flex-wrap items-center gap-1.5"
-            >
-              {(
-                [
-                  { id: 'all', label: 'Wszystkie aktywne', count: tabCounts.all },
-                  { id: 'export', label: 'Eksport (wysyłki)', count: tabCounts.export },
-                  { id: 'import', label: 'Import (przychodzące)', count: tabCounts.import },
-                  { id: 'archived', label: 'Archiwum', count: tabCounts.archived },
-                ] as const
-              ).map((tab) => {
-                const active = filter === tab.id;
-                return (
-                  <button
-                    key={tab.id}
-                    type="button"
-                    role="tab"
-                    aria-selected={active}
-                    onClick={() => handleSetFilter(tab.id)}
-                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border text-xs transition-colors cursor-pointer whitespace-nowrap ${
-                      active
-                        ? 'bg-[#1D1E20] text-white border-[#1D1E20] font-semibold'
-                        : 'bg-white text-[#374151] border-[#D4D6DA] font-medium hover:bg-[#F4F5F7]'
-                    }`}
-                  >
-                    <span>{tab.label}</span>
-                    <span
-                      className={`px-1.5 py-0.5 rounded font-mono tabular-nums text-[11px] leading-none ${
-                        active ? 'bg-white/20 text-white' : 'bg-[#F3F4F6] text-[#4B5563]'
-                      }`}
-                    >
-                      {formatNumberPl(tab.count)}
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
+        <PageToolbar
+          left={
+            <>
+              <SearchInput
+                value={search}
+                onChange={setSearch}
+                placeholder="Szukaj po nr listu, referencji ZD/FV, kraju, kontrahencie..."
+                ariaLabel="Szukaj paczek zagranicznych"
+                className="flex-1 min-w-[220px] max-w-md"
+              />
 
-            {/* Right Actions */}
-            <div className="flex flex-wrap items-center gap-2">
+              <select
+                aria-label="Filtruj według miesiąca"
+                value={monthFilter}
+                onChange={(e) => setMonthFilter(e.target.value)}
+                className="h-9 px-3 text-xs bg-white border border-[#D4D6DA] rounded-md text-[#1D1E20] focus:outline-none focus:border-[#1D1E20]"
+              >
+                <option value="all">Wszystkie miesiące</option>
+                {availableMonths.map((ym) => (
+                  <option key={ym} value={ym}>
+                    Okres: {ym}
+                  </option>
+                ))}
+              </select>
+
+              <select
+                aria-label="Filtruj według rodzaju opakowania"
+                value={packagingFilter}
+                onChange={(e) =>
+                  setPackagingFilter(e.target.value as 'all' | PackagePackagingType)
+                }
+                className="h-9 px-3 text-xs bg-white border border-[#D4D6DA] rounded-md text-[#1D1E20] focus:outline-none focus:border-[#1D1E20]"
+              >
+                <option value="all">Wszystkie opakowania</option>
+                {ALL_PACKAGING_TYPES.map((t) => (
+                  <option key={t} value={t}>
+                    {getPackagingTypeLabel(t)}
+                  </option>
+                ))}
+              </select>
+            </>
+          }
+          right={
+            <>
               {packages.length === 0 && (
                 <button
                   type="button"
@@ -657,7 +703,7 @@ export function ForeignPackagesView({
                   onClick={onSeedSamples}
                   className="inline-flex items-center gap-1.5 h-9 px-3 text-xs font-medium text-[#374151] bg-white border border-[#D4D6DA] hover:bg-[#F6F6F7] disabled:opacity-50 rounded-md cursor-pointer whitespace-nowrap"
                 >
-                  <Database className="w-3.5 h-3.5" />
+                  <Database className="w-3.5 h-3.5" aria-hidden="true" />
                   {seeding ? 'Dodawanie...' : 'Przykładowe paczki'}
                 </button>
               )}
@@ -665,254 +711,220 @@ export function ForeignPackagesView({
                 type="button"
                 disabled={filteredPackages.length === 0}
                 onClick={() => exportForeignPackagesCsv(filteredPackages)}
-                className="inline-flex items-center gap-1.5 h-9 px-3 text-xs font-medium text-[#1D1E20] bg-white border border-[#D4D6DA] hover:bg-[#F6F6F7] disabled:opacity-45 rounded-md cursor-pointer whitespace-nowrap"
+                className="inline-flex items-center gap-1.5 h-9 px-3 text-xs font-semibold text-[#1D1E20] bg-white border border-[#D4D6DA] hover:bg-[#F6F6F7] disabled:opacity-45 rounded-md cursor-pointer whitespace-nowrap"
               >
-                <Download className="w-3.5 h-3.5" />
+                <Download className="w-3.5 h-3.5" aria-hidden="true" />
                 Eksport CSV
               </button>
-              <button
-                type="button"
-                onClick={openCreateModal}
-                className="inline-flex items-center gap-1.5 h-9 px-3.5 text-xs font-semibold text-white bg-[#E22322] hover:bg-[#C61D1C] rounded-md cursor-pointer whitespace-nowrap"
-              >
-                <Plus className="w-3.5 h-3.5" />
-                Dodaj paczkę
-              </button>
-            </div>
-          </div>
+            </>
+          }
+          bottom={
+            <PageTabs
+              ariaLabel="Filtr kierunku i statusu paczek"
+              activeId={filter}
+              onChange={handleSetFilter}
+              tabs={[
+                { id: 'all', label: 'Wszystkie aktywne', count: tabCounts.all },
+                { id: 'export', label: 'Eksport (wysyłki)', count: tabCounts.export },
+                { id: 'import', label: 'Import (przychodzące)', count: tabCounts.import },
+                { id: 'archived', label: 'Archiwum', count: tabCounts.archived },
+              ]}
+            />
+          }
+        />
 
-          {/* Search + Month + Material Filters */}
-          <div className="flex flex-col md:flex-row gap-2.5">
-            <div className="relative flex-1">
-              <Search className="w-3.5 h-3.5 text-[#9CA3AF] absolute left-3 top-1/2 -translate-y-1/2" />
-              <input
-                type="search"
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                placeholder="Szukaj po nr listu, referencji ZD/FV, kraju, kontrahencie, przewoźniku..."
-                className="w-full h-9 pl-8 pr-3 text-xs bg-[#FAFAFB] border border-[#D4D6DA] rounded-md text-[#1D1E20] focus:outline-none focus:bg-white focus:border-[#E22322]"
-              />
-            </div>
-
-            <select
-              aria-label="Filtruj według miesiąca"
-              value={monthFilter}
-              onChange={(e) => setMonthFilter(e.target.value)}
-              className="h-9 px-3 text-xs bg-white border border-[#D4D6DA] rounded-md text-[#1D1E20] focus:outline-none focus:border-[#E22322]"
-            >
-              <option value="all">Wszystkie miesiące</option>
-              {availableMonths.map((ym) => (
-                <option key={ym} value={ym}>
-                  Okres: {ym}
-                </option>
-              ))}
-            </select>
-
-            <select
-              aria-label="Filtruj według rodzaju opakowania"
-              value={packagingFilter}
-              onChange={(e) =>
-                setPackagingFilter(e.target.value as 'all' | PackagePackagingType)
-              }
-              className="h-9 px-3 text-xs bg-white border border-[#D4D6DA] rounded-md text-[#1D1E20] focus:outline-none focus:border-[#E22322]"
-            >
-              <option value="all">Wszystkie opakowania</option>
-              {ALL_PACKAGING_TYPES.map((t) => (
-                <option key={t} value={t}>
-                  {getPackagingTypeLabel(t)}
-                </option>
-              ))}
-            </select>
-          </div>
-        </div>
-
-        {/* Empty State or Data Table */}
         {filteredPackages.length === 0 ? (
-          <div className="px-6 py-14 text-center max-w-md mx-auto">
-            <div className="w-11 h-11 mx-auto rounded-lg bg-[#F6F6F7] border border-[#E4E5E7] flex items-center justify-center mb-4">
-              <Globe className="w-5 h-5 text-[#4B5563]" />
-            </div>
-            <p className="font-display text-base font-semibold text-[#1D1E20]">
-              {packages.length === 0
+          <EmptyState
+            icon={Globe}
+            title={
+              packages.length === 0
                 ? 'Brak zarejestrowanych paczek zagranicznych'
-                : 'Brak paczek spełniających wybrane filtry'}
-            </p>
-            <p className="text-sm text-[#4B5563] mt-2 leading-relaxed">
-              Dodaj pierwszą przesyłkę zagraniczną z wagą brutto oraz wagą netto opakowania (tarą),
-              aby prowadzić ewidencję mas do sprawozdań i logistyki.
-            </p>
-            <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
-              <button
-                type="button"
-                onClick={openCreateModal}
-                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-[#E22322] hover:bg-[#C61D1C] rounded-md cursor-pointer"
-              >
-                <Plus className="w-3.5 h-3.5" />
-                Dodaj pierwszą paczkę
-              </button>
-              {packages.length === 0 && (
+                : 'Brak paczek spełniających wybrane filtry'
+            }
+            description="Dodaj pierwszą przesyłkę zagraniczną z wagą brutto oraz wagą netto opakowania (tarą), aby prowadzić ewidencję mas do sprawozdań i logistyki."
+            actions={
+              <>
+                {packages.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSearch('');
+                      setMonthFilter('all');
+                      setPackagingFilter('all');
+                      handleSetFilter('all');
+                    }}
+                    className="h-9 px-3.5 text-xs font-medium text-[#374151] bg-white border border-[#D4D6DA] hover:bg-[#F6F6F7] rounded-md cursor-pointer"
+                  >
+                    Wyczyść filtry
+                  </button>
+                )}
                 <button
                   type="button"
-                  disabled={seeding}
-                  onClick={onSeedSamples}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-[#1D1E20] bg-white border border-[#D4D6DA] hover:bg-[#F6F6F7] rounded-md cursor-pointer"
+                  onClick={openCreateModal}
+                  className="inline-flex items-center gap-1.5 h-9 px-4 text-xs font-semibold text-[#1D1E20] bg-white border border-[#D4D6DA] hover:bg-[#F6F6F7] rounded-md cursor-pointer"
                 >
-                  <Database className="w-3.5 h-3.5" />
-                  Załaduj przykłady
+                  <Plus className="w-3.5 h-3.5" />
+                  Dodaj paczkę
                 </button>
-              )}
-            </div>
-          </div>
+                {packages.length === 0 && (
+                  <button
+                    type="button"
+                    disabled={seeding}
+                    onClick={onSeedSamples}
+                    className="inline-flex items-center gap-1.5 h-9 px-4 text-xs font-medium text-[#1D1E20] bg-white border border-[#D4D6DA] hover:bg-[#F6F6F7] rounded-md cursor-pointer"
+                  >
+                    <Database className="w-3.5 h-3.5" />
+                    Załaduj przykłady
+                  </button>
+                )}
+              </>
+            }
+          />
         ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse">
-              <thead>
-                <tr className="bg-[#FAFAFB] border-b border-[#E4E5E7] text-[11px] font-semibold uppercase tracking-wide text-[#4B5563]">
-                  <th className="py-3 px-4">Data / Kierunek</th>
-                  <th className="py-3 px-4">Nr listu / Przewoźnik</th>
-                  <th className="py-3 px-4">Kraj / Kontrahent</th>
-                  <th className="py-3 px-4">Opakowanie</th>
-                  <th className="py-3 px-4 text-right">Waga brutto</th>
-                  <th className="py-3 px-4 text-right">Netto towar</th>
-                  <th className="py-3 px-4 text-right">Netto opakowania</th>
-                  <th className="py-3 px-4">Status</th>
-                  <th className="py-3 px-4 text-right">Akcje</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-[#E4E5E7] text-xs">
-                {filteredPackages.map((pkg) => {
-                  const sharePct =
-                    pkg.grossWeightKg > 0
-                      ? ((pkg.packagingWeightKg / pkg.grossWeightKg) * 100).toFixed(1).replace('.', ',')
-                      : '0,0';
-                  const isBusy = busyId === pkg.id;
-                  const isDeleting = confirmDeleteId === pkg.id;
+          <>
+            {/* Desktop Table */}
+            <div className="hidden md:block overflow-x-auto">
+              <table className="w-full min-w-[920px] text-left border-collapse">
+                <thead>
+                  <tr className="bg-[#F9FAFB] border-b border-[#E4E5E7] text-[11px] font-semibold uppercase tracking-wide text-[#4B5563]">
+                    <SortableHeader
+                      label="Data / Kierunek"
+                      sortKey="shipmentDate"
+                      sort={sort}
+                      onSort={(k) => setSort((prev) => toggleSortState(prev, k, 'desc'))}
+                      className="py-3 px-4 whitespace-nowrap"
+                    />
+                    <th className="py-3 px-4 whitespace-nowrap">Nr listu / Przewoźnik</th>
+                    <th className="py-3 px-4 whitespace-nowrap">Kraj / Kontrahent</th>
+                    <th className="py-3 px-4 whitespace-nowrap">Opakowanie</th>
+                    <SortableHeader
+                      label="Waga brutto"
+                      sortKey="grossWeightKg"
+                      sort={sort}
+                      onSort={(k) => setSort((prev) => toggleSortState(prev, k, 'desc'))}
+                      align="right"
+                      className="py-3 px-4 text-right whitespace-nowrap"
+                    />
+                    <SortableHeader
+                      label="Netto towar"
+                      sortKey="netProductWeightKg"
+                      sort={sort}
+                      onSort={(k) => setSort((prev) => toggleSortState(prev, k, 'desc'))}
+                      align="right"
+                      className="py-3 px-4 text-right whitespace-nowrap"
+                    />
+                    <SortableHeader
+                      label="Netto opakowania"
+                      sortKey="packagingWeightKg"
+                      sort={sort}
+                      onSort={(k) => setSort((prev) => toggleSortState(prev, k, 'desc'))}
+                      align="right"
+                      className="py-3 px-4 text-right whitespace-nowrap"
+                    />
+                    <th className="py-3 px-4 whitespace-nowrap">Status</th>
+                    <th className="py-3 px-4 text-right whitespace-nowrap">Akcje</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#ECEEF1] text-xs">
+                  {paginatedPackages.map((pkg) => {
+                    const sharePct =
+                      pkg.grossWeightKg > 0
+                        ? ((pkg.packagingWeightKg / pkg.grossWeightKg) * 100)
+                            .toFixed(1)
+                            .replace('.', ',')
+                        : '0,0';
+                    const isBusy = busyId === pkg.id;
 
-                  return (
-                    <tr key={pkg.id} className="hover:bg-[#FAFAFB] align-top">
-                      <td className="py-3.5 px-4 whitespace-nowrap">
-                        <p className="font-mono tabular-nums font-semibold text-[#1D1E20]">
-                          {formatPlDate(pkg.shipmentDate)}
-                        </p>
-                        <span
-                          className={`inline-flex items-center gap-1 mt-1 px-2 py-0.5 rounded border text-[11px] font-semibold ${
-                            pkg.direction === 'export'
-                              ? 'bg-[#EFF6FF] text-[#1D4ED8] border-[#BFDBFE]'
-                              : 'bg-[#F5F3FF] text-[#6D28D9] border-[#DDD6FE]'
-                          }`}
-                        >
-                          {pkg.direction === 'export' ? (
-                            <ArrowUpRight className="w-3 h-3" />
-                          ) : (
-                            <ArrowDownLeft className="w-3 h-3" />
-                          )}
-                          {pkg.direction === 'export' ? 'Eksport' : 'Import'}
-                        </span>
-                      </td>
-
-                      <td className="py-3.5 px-4">
-                        <p className="font-mono font-semibold text-[#1D1E20]">
-                          {pkg.trackingNumber}
-                        </p>
-                        <p className="text-[#4B5563] mt-0.5">
-                          {pkg.carrier}
-                          {pkg.referenceCode ? (
-                            <>
-                              {' · '}
-                              <span className="font-mono text-[#1D1E20]">{pkg.referenceCode}</span>
-                            </>
-                          ) : null}
-                        </p>
-                      </td>
-
-                      <td className="py-3.5 px-4 max-w-[240px]">
-                        <p className="font-semibold text-[#1D1E20]">{pkg.country}</p>
-                        <p className="text-[#4B5563] truncate mt-0.5" title={pkg.partnerName}>
-                          {pkg.partnerName}
-                        </p>
-                        {pkg.notes && (
-                          <p className="text-[11px] text-[#6B7280] line-clamp-2 mt-1">
-                            {pkg.notes}
+                    return (
+                      <tr key={pkg.id} className="hover:bg-[#FAFAFB] align-top transition-colors">
+                        <td className="py-3.5 px-4 whitespace-nowrap">
+                          <p className="font-mono tabular-nums font-semibold text-[#1D1E20]">
+                            {formatPlDate(pkg.shipmentDate)}
                           </p>
-                        )}
-                      </td>
-
-                      <td className="py-3.5 px-4 whitespace-nowrap">
-                        <p className="font-medium text-[#1D1E20]">
-                          {getPackagingTypeLabel(pkg.packagingType)}
-                        </p>
-                        <p className="text-[11px] text-[#6B7280] font-mono tabular-nums mt-0.5">
-                          {formatNumberPl(pkg.packageCount)} szt. · {pkg.recordedBy}
-                        </p>
-                      </td>
-
-                      <td className="py-3.5 px-4 text-right whitespace-nowrap font-mono tabular-nums font-bold text-[#1D1E20]">
-                        {formatWeightKg(pkg.grossWeightKg)}
-                      </td>
-
-                      <td className="py-3.5 px-4 text-right whitespace-nowrap font-mono tabular-nums font-semibold text-[#047857]">
-                        {formatWeightKg(pkg.netProductWeightKg)}
-                      </td>
-
-                      <td className="py-3.5 px-4 text-right whitespace-nowrap">
-                        <p className="font-mono tabular-nums font-bold text-[#B91C1C]">
-                          {formatWeightKg(pkg.packagingWeightKg)}
-                        </p>
-                        <p className="font-mono tabular-nums text-[11px] text-[#6B7280] mt-0.5">
-                          {sharePct}% tary
-                        </p>
-                      </td>
-
-                      <td className="py-3.5 px-4 whitespace-nowrap">
-                        <span
-                          className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md border text-[11px] font-semibold leading-none ${getStatusBadgeClass(
-                            pkg.status
-                          )}`}
-                        >
-                          <span
-                            className={`w-1.5 h-1.5 rounded-full shrink-0 ${getStatusDotClass(
-                              pkg.status
-                            )}`}
-                            aria-hidden="true"
-                          />
-                          {getForeignPackageStatusLabel(pkg.status)}
-                        </span>
-                      </td>
-
-                      <td className="py-3.5 px-4 text-right whitespace-nowrap">
-                        {isDeleting ? (
-                          <div className="inline-flex items-center gap-1.5">
-                            <button
-                              type="button"
-                              disabled={isBusy}
-                              onClick={async () => {
-                                setBusyId(pkg.id);
-                                try {
-                                  await onDeletePackage(pkg.id);
-                                  setConfirmDeleteId(null);
-                                } finally {
-                                  setBusyId(null);
-                                }
-                              }}
-                              className="px-2 py-1 text-[11px] font-semibold text-white bg-[#E22322] hover:bg-[#C61D1C] rounded cursor-pointer"
-                            >
-                              Potwierdź
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setConfirmDeleteId(null)}
-                              className="px-2 py-1 text-[11px] font-medium text-[#4B5563] hover:text-[#1D1E20] cursor-pointer"
-                            >
-                              Anuluj
-                            </button>
+                          <div className="mt-1">
+                            <StatusBadge
+                              label={pkg.direction === 'export' ? 'Eksport' : 'Import'}
+                              tone={pkg.direction === 'export' ? 'info' : 'neutral'}
+                              icon={
+                                pkg.direction === 'export' ? (
+                                  <ArrowUpRight className="w-3 h-3" />
+                                ) : (
+                                  <ArrowDownLeft className="w-3 h-3" />
+                                )
+                              }
+                            />
                           </div>
-                        ) : (
+                        </td>
+
+                        <td className="py-3.5 px-4">
+                          <p className="font-mono font-semibold text-[#1D1E20]">
+                            {pkg.trackingNumber}
+                          </p>
+                          <p className="text-[#4B5563] mt-0.5">
+                            {pkg.carrier}
+                            {pkg.referenceCode ? (
+                              <>
+                                {' · '}
+                                <span className="font-mono text-[#1D1E20]">{pkg.referenceCode}</span>
+                              </>
+                            ) : null}
+                          </p>
+                        </td>
+
+                        <td className="py-3.5 px-4 max-w-[240px]">
+                          <p className="font-semibold text-[#1D1E20]">{pkg.country}</p>
+                          <p className="text-[#4B5563] truncate mt-0.5" title={pkg.partnerName}>
+                            {pkg.partnerName}
+                          </p>
+                          {pkg.notes && (
+                            <p className="text-[11px] text-[#6B7280] line-clamp-2 mt-1">
+                              {pkg.notes}
+                            </p>
+                          )}
+                        </td>
+
+                        <td className="py-3.5 px-4 whitespace-nowrap">
+                          <p className="font-medium text-[#1D1E20]">
+                            {getPackagingTypeLabel(pkg.packagingType)}
+                          </p>
+                          <p className="text-[11px] text-[#6B7280] font-mono tabular-nums mt-0.5">
+                            {formatNumberPl(pkg.packageCount)} szt. · {pkg.recordedBy}
+                          </p>
+                        </td>
+
+                        <td className="py-3.5 px-4 text-right whitespace-nowrap font-mono tabular-nums font-bold text-[#1D1E20]">
+                          {formatWeightKg(pkg.grossWeightKg)}
+                        </td>
+
+                        <td className="py-3.5 px-4 text-right whitespace-nowrap font-mono tabular-nums font-semibold text-[#047857]">
+                          {formatWeightKg(pkg.netProductWeightKg)}
+                        </td>
+
+                        <td className="py-3.5 px-4 text-right whitespace-nowrap">
+                          <p className="font-mono tabular-nums font-bold text-[#B91C1C]">
+                            {formatWeightKg(pkg.packagingWeightKg)}
+                          </p>
+                          <p className="font-mono tabular-nums text-[11px] text-[#6B7280] mt-0.5">
+                            {sharePct}% tary
+                          </p>
+                        </td>
+
+                        <td className="py-3.5 px-4 whitespace-nowrap">
+                          <StatusBadge
+                            label={getForeignPackageStatusLabel(pkg.status)}
+                            tone={getStatusTone(pkg.status)}
+                            dot
+                          />
+                        </td>
+
+                        <td className="py-3.5 px-4 text-right whitespace-nowrap">
                           <div className="inline-flex items-center gap-1">
                             {pkg.status === 'recorded' && (
                               <button
                                 type="button"
                                 disabled={isBusy}
                                 title="Oznacz jako zweryfikowana"
+                                aria-label={`Zweryfikuj paczkę ${pkg.trackingNumber}`}
                                 onClick={async () => {
                                   setBusyId(pkg.id);
                                   try {
@@ -929,6 +941,7 @@ export function ForeignPackagesView({
                             <button
                               type="button"
                               title="Edytuj wpis"
+                              aria-label={`Edytuj paczkę ${pkg.trackingNumber}`}
                               onClick={() => openEditModal(pkg)}
                               className="p-1.5 text-[#4B5563] hover:text-[#1D1E20] hover:bg-[#F3F4F6] rounded-md cursor-pointer"
                             >
@@ -937,6 +950,7 @@ export function ForeignPackagesView({
                             <button
                               type="button"
                               title="Duplikuj jako nową paczkę"
+                              aria-label={`Duplikuj paczkę ${pkg.trackingNumber}`}
                               onClick={() => openDuplicateModal(pkg)}
                               className="p-1.5 text-[#4B5563] hover:text-[#1D1E20] hover:bg-[#F3F4F6] rounded-md cursor-pointer"
                             >
@@ -947,6 +961,7 @@ export function ForeignPackagesView({
                                 type="button"
                                 disabled={isBusy}
                                 title="Archiwizuj"
+                                aria-label={`Archiwizuj paczkę ${pkg.trackingNumber}`}
                                 onClick={async () => {
                                   setBusyId(pkg.id);
                                   try {
@@ -963,22 +978,165 @@ export function ForeignPackagesView({
                             <button
                               type="button"
                               title="Usuń wpis"
-                              onClick={() => setConfirmDeleteId(pkg.id)}
+                              aria-label={`Usuń paczkę ${pkg.trackingNumber}`}
+                              onClick={() => setDeleteTarget(pkg)}
                               className="p-1.5 text-[#6B7280] hover:text-[#E22322] hover:bg-[#FEF2F2] rounded-md cursor-pointer"
                             >
                               <Trash2 className="w-3.5 h-3.5" />
                             </button>
                           </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+
+            {/* Mobile Card Layout (< md) */}
+            <div className="md:hidden divide-y divide-[#ECEEF1]">
+              {paginatedPackages.map((pkg) => {
+                const isBusy = busyId === pkg.id;
+                return (
+                  <div key={pkg.id} className="p-4 space-y-2.5">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="font-mono font-bold text-sm text-[#1D1E20]">
+                            {pkg.trackingNumber}
+                          </span>
+                          <StatusBadge
+                            label={pkg.direction === 'export' ? 'Eksport' : 'Import'}
+                            tone={pkg.direction === 'export' ? 'info' : 'neutral'}
+                          />
+                          <StatusBadge
+                            label={getForeignPackageStatusLabel(pkg.status)}
+                            tone={getStatusTone(pkg.status)}
+                            dot
+                          />
+                        </div>
+                        <p className="text-xs text-[#4B5563] mt-1">
+                          {formatPlDate(pkg.shipmentDate)} · {pkg.country} · {pkg.partnerName}
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-3 gap-2 pt-2 border-t border-[#F0F1F3] text-xs font-mono tabular-nums">
+                      <div>
+                        <span className="text-[11px] font-sans text-[#6B7280] block">Brutto</span>
+                        <span className="font-bold text-[#1D1E20]">
+                          {formatWeightKg(pkg.grossWeightKg)}
+                        </span>
+                      </div>
+                      <div>
+                        <span className="text-[11px] font-sans text-[#6B7280] block">Netto towar</span>
+                        <span className="font-semibold text-[#047857]">
+                          {formatWeightKg(pkg.netProductWeightKg)}
+                        </span>
+                      </div>
+                      <div>
+                        <span className="text-[11px] font-sans text-[#6B7280] block">Opak.</span>
+                        <span className="font-bold text-[#B91C1C]">
+                          {formatWeightKg(pkg.packagingWeightKg)}
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center justify-between pt-2 border-t border-[#F5F6F8] text-xs">
+                      <span className="text-[#4B5563]">
+                        {getPackagingTypeLabel(pkg.packagingType)} ({pkg.packageCount} szt.)
+                      </span>
+                      <div className="inline-flex items-center gap-1">
+                        {pkg.status === 'recorded' && (
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={async () => {
+                              setBusyId(pkg.id);
+                              try {
+                                await onUpdateStatus(pkg.id, 'verified');
+                              } finally {
+                                setBusyId(null);
+                              }
+                            }}
+                            className="p-1.5 text-[#047857] hover:bg-[#ECFDF5] rounded-md cursor-pointer"
+                            aria-label="Zweryfikuj"
+                          >
+                            <CheckCircle2 className="w-4 h-4" />
+                          </button>
                         )}
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
+                        <button
+                          type="button"
+                          onClick={() => openEditModal(pkg)}
+                          className="p-1.5 text-[#4B5563] hover:text-[#1D1E20] rounded-md cursor-pointer"
+                          aria-label="Edytuj"
+                        >
+                          <Edit3 className="w-4 h-4" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setDeleteTarget(pkg)}
+                          className="p-1.5 text-[#6B7280] hover:text-[#E22322] rounded-md cursor-pointer"
+                          aria-label="Usuń"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            <Pagination
+              totalItems={filteredPackages.length}
+              page={page}
+              pageSize={pageSize}
+              onPageChange={setPage}
+              onPageSizeChange={setPageSize}
+              itemLabel="przesyłek"
+            />
+          </>
         )}
       </section>
+
+      {/* Confirm Delete Package */}
+      <ConfirmDialog
+        open={Boolean(deleteTarget)}
+        title="Usunąć wpis paczki zagranicznej?"
+        description={
+          deleteTarget
+            ? `Czy na pewno chcesz trwale usunąć przesyłkę ${deleteTarget.trackingNumber} (${deleteTarget.partnerName}) z ewidencji wag? Tej operacji nie można cofnąć.`
+            : ''
+        }
+        confirmLabel="Usuń wpis"
+        busy={Boolean(deleteTarget && busyId === deleteTarget.id)}
+        onCancel={() => setDeleteTarget(null)}
+        onConfirm={async () => {
+          if (!deleteTarget) return;
+          setBusyId(deleteTarget.id);
+          try {
+            await onDeletePackage(deleteTarget.id);
+            setDeleteTarget(null);
+          } finally {
+            setBusyId(null);
+          }
+        }}
+      />
+
+      {/* Confirm Discard Unsaved Edits */}
+      <ConfirmDialog
+        open={discardDialogOpen}
+        title="Porzucić niezapisane zmiany?"
+        description="W formularzu paczki zagranicznej wprowadzono zmiany, które nie zostały zapisane. Czy na pewno chcesz zamknąć okno?"
+        confirmLabel="Odrzuć zmiany"
+        cancelLabel="Wróć do edycji"
+        onCancel={() => setDiscardDialogOpen(false)}
+        onConfirm={() => {
+          setDiscardDialogOpen(false);
+          setModalOpen(false);
+        }}
+      />
 
       {/* Add / Edit Modal */}
       {modalOpen && (
@@ -987,8 +1145,12 @@ export function ForeignPackagesView({
           role="dialog"
           aria-modal="true"
           aria-label={editing ? 'Edytuj wpis wagi paczki zagranicznej' : 'Dodaj paczkę zagraniczną'}
+          onClick={requestCloseModal}
         >
-          <div className="bg-white border border-[#E4E5E7] rounded-lg w-full max-w-2xl my-8 overflow-hidden shadow-xl">
+          <div
+            className="bg-white border border-[#E4E5E7] rounded-lg w-full max-w-2xl my-8 overflow-hidden shadow-xl"
+            onClick={(e) => e.stopPropagation()}
+          >
             <div className="px-6 py-4 border-b border-[#E4E5E7] flex items-center justify-between gap-4">
               <div className="flex items-center gap-2.5">
                 <div className="w-8 h-8 rounded-md bg-[#FEF2F2] border border-[#FECACA] flex items-center justify-center">
@@ -1005,7 +1167,7 @@ export function ForeignPackagesView({
               </div>
               <button
                 type="button"
-                onClick={() => setModalOpen(false)}
+                onClick={requestCloseModal}
                 className="p-1.5 text-[#6B7280] hover:text-[#1D1E20] rounded-md cursor-pointer"
                 aria-label="Zamknij okno"
               >
@@ -1015,7 +1177,10 @@ export function ForeignPackagesView({
 
             <form onSubmit={handleSubmit} className="p-6 space-y-5 max-h-[82vh] overflow-y-auto">
               {formError && (
-                <div className="p-3 rounded-md bg-red-50 border border-red-200 text-xs text-red-800">
+                <div
+                  role="alert"
+                  className="p-3 rounded-md bg-[#FEF2F2] border border-[#FECACA] text-xs font-medium text-[#B91C1C]"
+                >
                   {formError}
                 </div>
               )}
@@ -1135,7 +1300,7 @@ export function ForeignPackagesView({
                 </div>
               </div>
 
-              {/* Country + Partner + Optional B2B Company */}
+              {/* Country + Partner */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
                   <label className="block text-xs font-medium text-[#4B5563] mb-1.5">
@@ -1207,7 +1372,7 @@ export function ForeignPackagesView({
                     aria-label="Tryb wyliczania wagi"
                     value={calcMode}
                     onChange={(e) => setCalcMode(e.target.value as WeightCalcMode)}
-                    className="h-8 px-2.5 text-xs bg-white border border-[#D4D6DA] rounded-md text-[#1D1E20] focus:outline-none focus:border-[#E22322]"
+                    className="h-8 px-2.5 text-xs bg-white border border-[#D4D6DA] rounded-md text-[#1D1E20] focus:outline-none focus:border-[#1D1E20]"
                   >
                     <option value="gross_and_packaging">Wpisuję: Brutto + Netto opakowania</option>
                     <option value="gross_and_product">Wpisuję: Brutto + Netto towaru</option>
@@ -1384,14 +1549,14 @@ export function ForeignPackagesView({
                   value={form.notes}
                   onChange={(e) => setForm((f) => ({ ...f, notes: e.target.value }))}
                   placeholder="np. 2x karton 5-warstwowy, folia bąbelkowa, taśma PP..."
-                  className="w-full p-3 text-sm bg-white border border-[#D4D6DA] rounded-md text-[#1D1E20] focus:outline-none focus:border-[#E22322]"
+                  className="w-full p-3 text-sm bg-white border border-[#D4D6DA] rounded-md text-[#1D1E20] focus:outline-none focus:border-[#1D1E20]"
                 />
               </div>
 
               <div className="pt-2 border-t border-[#E4E5E7] flex items-center justify-end gap-2.5">
                 <button
                   type="button"
-                  onClick={() => setModalOpen(false)}
+                  onClick={requestCloseModal}
                   className="px-4 py-2 text-xs font-medium text-[#374151] bg-white border border-[#D4D6DA] hover:bg-[#F6F6F7] rounded-md cursor-pointer"
                 >
                   Anuluj

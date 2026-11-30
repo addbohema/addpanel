@@ -5,20 +5,43 @@
   --font-sans: "DM Sans", -apple-system, BlinkMacSystemFont, sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
 
+  /* ADD Corporate Visual Identity Tokens */
+  --color-add-graphite: #333333;
+  --color-add-graphite-hover: #262626;
+  --color-add-red: #E22322;
+  --color-add-red-hover: #C61D1C;
+  --color-add-white: #FFFFFF;
+  --color-add-canvas: #F6F6F7;
+  --color-add-surface-subtle: #FAFAFB;
+  --color-add-border: #E4E5E7;
+  --color-add-border-input: #D4D6DA;
+  --color-add-text: #333333;
+  --color-add-text-secondary: #6B7280;
+  --color-add-text-muted: #4B5563;
+  --color-add-danger: #B91C1C;
+  --color-add-danger-hover: #991B1B;
+  --color-add-warning: #B45309;
+  --color-add-success: #047857;
+
+  /* Backward-compatible semantic aliases */
   --color-brand-red: #E22322;
   --color-brand-red-hover: #C61D1C;
   --color-brand-charcoal: #333333;
-  --color-brand-ink: #1D1E20;
+  --color-brand-ink: #333333;
   --color-surface-canvas: #F6F6F7;
   --color-surface-card: #FFFFFF;
   --color-border-hairline: #E4E5E7;
+  --color-border-input: #D4D6DA;
+  --color-danger: #B91C1C;
+  --color-warning: #B45309;
+  --color-success: #047857;
 }
 
 @layer base {
   html {
     font-family: var(--font-sans);
-    color: #1D1E20;
-    background-color: #F6F6F7;
+    color: var(--color-add-graphite);
+    background-color: var(--color-add-canvas);
   }
 
   h1, h2, h3, h4, .font-display {
@@ -29,11 +52,57 @@
     font-variant-numeric: tabular-nums;
   }
 
+  button:focus-visible,
+  a:focus-visible,
+  select:focus-visible,
+  input:focus-visible,
+  textarea:focus-visible {
+    outline: 2px solid rgba(51, 51, 51, 0.45);
+    outline-offset: 1px;
+  }
+
   .overflow-x-auto {
     -webkit-overflow-scrolling: touch;
     scroll-behavior: smooth;
     scrollbar-width: thin;
-    scrollbar-color: #D4D6DA transparent;
+    scrollbar-color: var(--color-add-border-input) transparent;
+  }
+}
+
+@layer components {
+  .add-btn-primary {
+    background-color: var(--color-add-red);
+    color: var(--color-add-white);
+  }
+  .add-btn-primary:hover:not(:disabled) {
+    background-color: var(--color-add-red-hover);
+  }
+
+  .add-btn-secondary {
+    background-color: var(--color-add-white);
+    color: var(--color-add-graphite);
+    border: 1px solid var(--color-add-border-input);
+  }
+  .add-btn-secondary:hover:not(:disabled) {
+    background-color: var(--color-add-canvas);
+    border-color: #B9BDC4;
+  }
+
+  .add-btn-tertiary {
+    background-color: transparent;
+    color: var(--color-add-text-secondary);
+  }
+  .add-btn-tertiary:hover:not(:disabled) {
+    color: var(--color-add-graphite);
+    background-color: rgba(51, 51, 51, 0.05);
+  }
+
+  .add-btn-destructive {
+    background-color: var(--color-add-danger);
+    color: var(--color-add-white);
+  }
+  .add-btn-destructive:hover:not(:disabled) {
+    background-color: var(--color-add-danger-hover);
   }
 }
 
