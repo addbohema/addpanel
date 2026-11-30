@@ -1,0 +1,1634 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Fleet manager account profile and global email/push reminder preferences.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the user."
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 160,
+          "description": "Primary account email address."
+        },
+        "displayName": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "Display name of the fleet manager."
+        },
+        "defaultReminderEmail": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 160,
+          "description": "Default destination email for fleet deadline notifications."
+        },
+        "defaultDaysBefore": {
+          "type": "number",
+          "description": "Default lead time in days before deadlines (1-90)."
+        },
+        "emailEnabled": {
+          "type": "boolean",
+          "description": "Whether email reminders are enabled globally."
+        },
+        "pushEnabled": {
+          "type": "boolean",
+          "description": "Whether push notifications are enabled globally."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of profile creation."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last update."
+        }
+      },
+      "required": [
+        "ownerId",
+        "email",
+        "displayName",
+        "defaultReminderEmail",
+        "defaultDaysBefore",
+        "emailEnabled",
+        "pushEnabled",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Vehicle": {
+      "title": "Vehicle",
+      "description": "Company fleet vehicle with oil change, technical inspection, insurance deadlines, and per-vehicle reminder rules.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the owning fleet manager."
+        },
+        "plateNumber": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 20,
+          "pattern": "^[A-Z0-9 \\-]+$",
+          "description": "Vehicle license plate number."
+        },
+        "make": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60,
+          "description": "Vehicle manufacturer."
+        },
+        "model": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Vehicle model and trim."
+        },
+        "year": {
+          "type": "number",
+          "description": "Production year (1980-2035)."
+        },
+        "vin": {
+          "type": "string",
+          "maxLength": 25,
+          "description": "Vehicle Identification Number."
+        },
+        "fuelType": {
+          "type": "string",
+          "enum": ["diesel", "benzyna", "hybryda", "elektryczny", "lpg"],
+          "description": "Fuel or powertrain type."
+        },
+        "color": {
+          "type": "string",
+          "maxLength": 7,
+          "pattern": "^#[0-9A-Fa-f]{6}$",
+          "description": "Vehicle paint color in hex format."
+        },
+        "bodyType": {
+          "type": "string",
+          "enum": ["auto", "sedan", "kombi", "suv", "hatchback", "van"],
+          "description": "Vehicle body silhouette category."
+        },
+        "driverName": {
+          "type": "string",
+          "maxLength": 100,
+          "description": "Assigned driver full name."
+        },
+        "driverEmail": {
+          "type": "string",
+          "maxLength": 160,
+          "description": "Assigned driver email for vehicle-specific reminders."
+        },
+        "department": {
+          "type": "string",
+          "maxLength": 80,
+          "description": "Company department assigned to the vehicle."
+        },
+        "currentMileage": {
+          "type": "number",
+          "description": "Current odometer reading in km."
+        },
+        "oilLastDate": {
+          "type": "string",
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+          "description": "Date of last oil change (YYYY-MM-DD)."
+        },
+        "oilNextDate": {
+          "type": "string",
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+          "description": "Due date of next oil change (YYYY-MM-DD)."
+        },
+        "oilLastMileage": {
+          "type": "number",
+          "description": "Odometer reading at last oil change."
+        },
+        "oilIntervalKm": {
+          "type": "number",
+          "description": "Oil service interval in kilometers."
+        },
+        "oilNextMileage": {
+          "type": "number",
+          "description": "Odometer reading due for next oil change."
+        },
+        "inspectionLastDate": {
+          "type": "string",
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+          "description": "Date of last technical inspection."
+        },
+        "inspectionNextDate": {
+          "type": "string",
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+          "description": "Due date of next technical inspection."
+        },
+        "inspectionStation": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "Inspection station name or location."
+        },
+        "insuranceProvider": {
+          "type": "string",
+          "maxLength": 100,
+          "description": "Insurance company name."
+        },
+        "insurancePolicyNumber": {
+          "type": "string",
+          "maxLength": 80,
+          "description": "Insurance policy identifier."
+        },
+        "insuranceScope": {
+          "type": "string",
+          "maxLength": 60,
+          "description": "Coverage scope (e.g., OC + AC + NNW + Assistance)."
+        },
+        "insuranceStartDate": {
+          "type": "string",
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+          "description": "Policy start date."
+        },
+        "insuranceNextDate": {
+          "type": "string",
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+          "description": "Policy expiration / renewal date."
+        },
+        "insuranceCostPln": {
+          "type": "number",
+          "description": "Annual policy premium in PLN."
+        },
+        "emailReminderEnabled": {
+          "type": "boolean",
+          "description": "Enable email alerts for this vehicle."
+        },
+        "pushReminderEnabled": {
+          "type": "boolean",
+          "description": "Enable push alerts for this vehicle."
+        },
+        "reminderDaysBefore": {
+          "type": "number",
+          "description": "Days before due date to alert (1-90)."
+        },
+        "oilReminderKmBefore": {
+          "type": "number",
+          "description": "Kilometers before oil change due to alert (100-10000)."
+        },
+        "additionalNotifyEmail": {
+          "type": "string",
+          "maxLength": 160,
+          "description": "Optional additional email recipient for alerts."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["active", "service", "archived"],
+          "description": "Operational status of the vehicle."
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 1000,
+          "description": "Operational notes about the vehicle."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last-update timestamp."
+        }
+      },
+      "required": [
+        "ownerId",
+        "plateNumber",
+        "make",
+        "model",
+        "year",
+        "vin",
+        "fuelType",
+        "driverName",
+        "driverEmail",
+        "department",
+        "currentMileage",
+        "oilLastDate",
+        "oilNextDate",
+        "oilLastMileage",
+        "oilIntervalKm",
+        "oilNextMileage",
+        "inspectionLastDate",
+        "inspectionNextDate",
+        "inspectionStation",
+        "insuranceProvider",
+        "insurancePolicyNumber",
+        "insuranceScope",
+        "insuranceStartDate",
+        "insuranceNextDate",
+        "insuranceCostPln",
+        "emailReminderEnabled",
+        "pushReminderEnabled",
+        "reminderDaysBefore",
+        "oilReminderKmBefore",
+        "additionalNotifyEmail",
+        "status",
+        "notes",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ServiceLog": {
+      "title": "ServiceLog",
+      "description": "Completed maintenance, inspection, or insurance renewal entry belonging to a vehicle.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "vehicleId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "category": {
+          "type": "string",
+          "enum": ["oil", "inspection", "insurance", "repair"]
+        },
+        "date": {
+          "type": "string",
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "mileage": {
+          "type": "number"
+        },
+        "costPln": {
+          "type": "number"
+        },
+        "provider": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "vehicleId",
+        "category",
+        "date",
+        "mileage",
+        "costPln",
+        "provider",
+        "description",
+        "createdAt"
+      ]
+    },
+    "ReminderDispatch": {
+      "title": "ReminderDispatch",
+      "description": "Audit log of email and push reminders sent for fleet vehicles.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "vehicleId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "vehiclePlate": {
+          "type": "string",
+          "maxLength": 20
+        },
+        "vehicleLabel": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "reminderType": {
+          "type": "string",
+          "enum": ["oil", "inspection", "insurance"]
+        },
+        "channel": {
+          "type": "string",
+          "enum": ["email", "push"]
+        },
+        "recipient": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "subject": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "message": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "dueDate": {
+          "type": "string",
+          "maxLength": 20
+        },
+        "deliveryStatus": {
+          "type": "string",
+          "enum": ["sent", "delivered", "preview_logged", "failed"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "vehicleId",
+        "vehiclePlate",
+        "vehicleLabel",
+        "reminderType",
+        "channel",
+        "recipient",
+        "subject",
+        "message",
+        "dueDate",
+        "deliveryStatus",
+        "createdAt"
+      ]
+    },
+    "HikvisionOrder": {
+      "title": "HikvisionOrder",
+      "description": "HikOrder Subiekt GT (ZD) to Hikvision Portal to SAP workflow order.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "zdNumber": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Subiekt GT ZD order number (e.g. ZD 152/11/2026)."
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 200,
+          "description": "Optional client or topic note."
+        },
+        "offerCode": {
+          "type": "string",
+          "maxLength": 80,
+          "description": "Hikvision offer code from email (e.g. HIK-Q-2611-9120)."
+        },
+        "offerSavedOnServer": {
+          "type": "boolean",
+          "description": "Whether the offer PDF/file has been saved on the company server."
+        },
+        "pricesUpdatedInZd": {
+          "type": "boolean",
+          "description": "Whether offer prices have been entered into ZD in Subiekt GT."
+        },
+        "acceptedOnHik": {
+          "type": "boolean",
+          "description": "Whether the order has been accepted on the Hikvision Partner Portal."
+        },
+        "acceptedOnHikAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Optional timestamp when accepted on Hikvision Portal (nullable)."
+        },
+        "sapNumber": {
+          "type": "string",
+          "maxLength": 80,
+          "description": "SAP order number received after Hikvision acceptance."
+        },
+        "sapAddedToZd": {
+          "type": "boolean",
+          "description": "Whether the SAP number has been entered into ZD in Subiekt GT (completes the order)."
+        },
+        "publicTrackingToken": {
+          "type": "string",
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]*$",
+          "description": "Optional unguessable token pointing to /publicOrderTrackers/{token} for external progress tracking."
+        },
+        "companyId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]*$",
+          "description": "Optional B2B CompanyRecord document ID linking this order to the Companies directory."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "zdNumber",
+        "note",
+        "offerCode",
+        "offerSavedOnServer",
+        "pricesUpdatedInZd",
+        "acceptedOnHik",
+        "acceptedOnHikAt",
+        "sapNumber",
+        "sapAddedToZd",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "HikvisionSettings": {
+      "title": "HikvisionSettings",
+      "description": "Shared HikOrder workflow settings (boss notification email, Hikvision portal URL, reminder interval).",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "bossEmail": {
+          "type": "string",
+          "maxLength": 160,
+          "description": "Default recipient email for SAP number request notifications."
+        },
+        "hikPortalUrl": {
+          "type": "string",
+          "maxLength": 300,
+          "description": "URL of the Hikvision partner portal."
+        },
+        "reminderIntervalHours": {
+          "type": "number",
+          "description": "Interval in hours (1-168) for periodic browser portal-check notifications."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "bossEmail",
+        "hikPortalUrl",
+        "reminderIntervalHours",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "PublicOrderTracker": {
+      "title": "PublicOrderTracker",
+      "description": "Sanitized read-only external status projection for sharing Hikvision order progress via unguessable link without login.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "orderId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "zdNumber": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "publicLabel": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "currentStage": {
+          "type": "number",
+          "description": "Progress stage from 1 (order registered) to 5 (completed)."
+        },
+        "statusTitle": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "hasOfferCode": {
+          "type": "boolean"
+        },
+        "acceptedOnHik": {
+          "type": "boolean"
+        },
+        "hasSapNumber": {
+          "type": "boolean"
+        },
+        "completed": {
+          "type": "boolean"
+        },
+        "active": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "orderId",
+        "zdNumber",
+        "publicLabel",
+        "currentStage",
+        "statusTitle",
+        "hasOfferCode",
+        "acceptedOnHik",
+        "hasSapNumber",
+        "completed",
+        "active",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "RecurringInvoice": {
+      "title": "RecurringInvoice",
+      "description": "Recurring periodic or service contract invoice schedule (e.g., monthly, semiannual, annual).",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "clientName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "contractNumber": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "invoiceCategory": {
+          "type": "string",
+          "enum": ["periodic", "service"]
+        },
+        "billingCycle": {
+          "type": "string",
+          "enum": ["monthly", "quarterly", "semiannual", "annual"]
+        },
+        "companyId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]*$",
+          "description": "Optional B2B CompanyRecord document ID linking this recurring invoice to the Companies directory."
+        },
+        "netAmountPln": {
+          "type": "number"
+        },
+        "monthlySupportHoursLimit": {
+          "type": "number",
+          "description": "Optional monthly support hours limit included in this service contract (0-1000)."
+        },
+        "lastIssuedDate": {
+          "type": "string",
+          "maxLength": 10
+        },
+        "nextDueDate": {
+          "type": "string",
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "reminderDaysBefore": {
+          "type": "number"
+        },
+        "lastInvoiceNumber": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "status": {
+          "type": "string",
+          "enum": ["active", "paused", "archived"]
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "clientName",
+        "title",
+        "contractNumber",
+        "invoiceCategory",
+        "billingCycle",
+        "netAmountPln",
+        "lastIssuedDate",
+        "nextDueDate",
+        "reminderDaysBefore",
+        "lastInvoiceNumber",
+        "status",
+        "notes",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ServiceInspection": {
+      "title": "ServiceInspection",
+      "description": "Paid or contract-included preventive service inspection schedule for client sites.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "companyId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]*$"
+        },
+        "clientName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "siteAddress": {
+          "type": "string",
+          "maxLength": 180
+        },
+        "systemScope": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "billingType": {
+          "type": "string",
+          "enum": ["paid", "contract_free"]
+        },
+        "contractNumber": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "priceNetPln": {
+          "type": "number"
+        },
+        "intervalMonths": {
+          "type": "number"
+        },
+        "lastCompletedDate": {
+          "type": "string",
+          "maxLength": 10
+        },
+        "nextDueDate": {
+          "type": "string",
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "assignedTechnician": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "reminderDaysBefore": {
+          "type": "number"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["active", "completed_once", "archived"]
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "clientName",
+        "siteAddress",
+        "systemScope",
+        "billingType",
+        "contractNumber",
+        "priceNetPln",
+        "intervalMonths",
+        "lastCompletedDate",
+        "nextDueDate",
+        "assignedTechnician",
+        "reminderDaysBefore",
+        "status",
+        "notes",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SupportLog": {
+      "title": "SupportLog",
+      "description": "Time entry logging technical support hours provided to a client.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "companyId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]*$"
+        },
+        "clientName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "date": {
+          "type": "string",
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "hours": {
+          "type": "number"
+        },
+        "category": {
+          "type": "string",
+          "enum": ["remote", "phone", "onsite", "incident", "config"]
+        },
+        "billingMode": {
+          "type": "string",
+          "enum": ["contract", "billable", "warranty"]
+        },
+        "employeeName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "description": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000
+        },
+        "ticketRef": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "startTime": {
+          "type": "string",
+          "maxLength": 5,
+          "pattern": "^[0-2][0-9]:(00|15|30|45)$"
+        },
+        "endTime": {
+          "type": "string",
+          "maxLength": 5,
+          "pattern": "^[0-2][0-9]:(00|15|30|45)$"
+        },
+        "requestDate": {
+          "type": "string",
+          "maxLength": 10
+        },
+        "status": {
+          "type": "string",
+          "enum": ["planned", "completed"]
+        },
+        "meetingUrl": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "sourceEmailSnippet": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "clientName",
+        "date",
+        "hours",
+        "category",
+        "billingMode",
+        "employeeName",
+        "description",
+        "ticketRef",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SupportClient": {
+      "title": "SupportClient",
+      "description": "Configured client available in the Support module dropdown with default billing mode.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Display name of the support client (e.g., Rockwell, Colgate)."
+        },
+        "defaultBillingMode": {
+          "type": "string",
+          "enum": ["contract", "billable", "warranty"],
+          "description": "Default billing mode pre-selected when logging support for this client."
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 500,
+          "description": "Optional SLA or contact notes for the client."
+        },
+        "active": {
+          "type": "boolean",
+          "description": "Whether this client appears in the Support dropdown."
+        },
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "name",
+        "defaultBillingMode",
+        "notes",
+        "active",
+        "ownerId",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AuthorizedMember": {
+      "title": "AuthorizedMember",
+      "description": "Corporate email allowlist entry granting shared ADD Administration workspace access and role.",
+      "type": "object",
+      "properties": {
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 120,
+          "description": "Normalized lowercase corporate email address."
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100,
+          "description": "Full name or label of the team member."
+        },
+        "role": {
+          "type": "string",
+          "enum": ["admin", "member", "sales", "support", "service", "ops"],
+          "description": "Departmental access role within the shared ADD Administration workspace."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["active", "revoked"],
+          "description": "Whether the team member currently has workspace access."
+        },
+        "addedBy": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the administrator who added this email."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of allowlist creation."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last allowlist update."
+        }
+      },
+      "required": [
+        "email",
+        "displayName",
+        "role",
+        "status",
+        "addedBy",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SalesOffer": {
+      "title": "SalesOffer",
+      "description": "Commercial client quotation prepared by ADD sales team with A-G cost summary, revisions, and grouped equipment schedule.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "companyId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]*$"
+        },
+        "refNumber": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60,
+          "description": "Offer reference number including revision suffix (e.g. 26110501_v3)."
+        },
+        "revisionNumber": {
+          "type": "number",
+          "description": "Integer revision version (1-99)."
+        },
+        "revisionDescription": {
+          "type": "string",
+          "maxLength": 300,
+          "description": "Revision description shown on offer cover page."
+        },
+        "documentDate": {
+          "type": "string",
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "validDays": {
+          "type": "number",
+          "description": "Offer validity in days (1-365)."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["draft", "sent", "accepted", "rejected"]
+        },
+        "clientName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "clientDetails": {
+          "type": "string",
+          "maxLength": 400
+        },
+        "clientEmail": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "siteName": {
+          "type": "string",
+          "maxLength": 240
+        },
+        "installationType": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "systemName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "manufacturerCountry": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "preparedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "installationMaterialsNet": {
+          "type": "number"
+        },
+        "cablingWorkNet": {
+          "type": "number"
+        },
+        "mountingWorkNet": {
+          "type": "number"
+        },
+        "commissioningWorkNet": {
+          "type": "number"
+        },
+        "trainingNet": {
+          "type": "number"
+        },
+        "designDocsNet": {
+          "type": "number"
+        },
+        "asBuiltDocsNet": {
+          "type": "number"
+        },
+        "equipmentTotalNet": {
+          "type": "number"
+        },
+        "totalNet": {
+          "type": "number"
+        },
+        "equipmentItems": {
+          "type": "array",
+          "description": "Bounded list (max 150) of equipment line items grouped by category."
+        },
+        "commercialTerms": {
+          "type": "string",
+          "maxLength": 1500
+        },
+        "internalNotes": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "refNumber",
+        "revisionNumber",
+        "revisionDescription",
+        "documentDate",
+        "validDays",
+        "status",
+        "clientName",
+        "clientDetails",
+        "clientEmail",
+        "siteName",
+        "installationType",
+        "systemName",
+        "manufacturerCountry",
+        "preparedBy",
+        "installationMaterialsNet",
+        "cablingWorkNet",
+        "mountingWorkNet",
+        "commissioningWorkNet",
+        "trainingNet",
+        "designDocsNet",
+        "asBuiltDocsNet",
+        "equipmentTotalNet",
+        "totalNet",
+        "equipmentItems",
+        "commercialTerms",
+        "internalNotes",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "OfferCatalogItem": {
+      "title": "OfferCatalogItem",
+      "description": "Reusable equipment product template with technical description, symbol, and net unit price for ADD sales offers.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "category": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "symbol": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "description": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000
+        },
+        "unitPriceNet": {
+          "type": "number"
+        },
+        "manufacturer": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "category",
+        "symbol",
+        "description",
+        "unitPriceNet",
+        "manufacturer",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CompanyRecord": {
+      "title": "CompanyRecord",
+      "description": "RODO-safe B2B directory entry storing exclusively legal entity/institution info and technical installation sites without personal data.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "companyName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "nip": {
+          "type": "string",
+          "maxLength": 24,
+          "pattern": "^[0-9A-Za-z \\-]*$"
+        },
+        "companyAddress": {
+          "type": "string",
+          "maxLength": 240
+        },
+        "functionalEmail": {
+          "type": "string",
+          "maxLength": 160,
+          "description": "General role-based company email (e.g., biuro@, serwis@) only; no personal addresses."
+        },
+        "contractType": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "slaNotes": {
+          "type": "string",
+          "maxLength": 600
+        },
+        "sites": {
+          "type": "array",
+          "description": "Bounded list (max 50) of technical sites/locations belonging to the B2B entity."
+        },
+        "active": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "companyName",
+        "nip",
+        "companyAddress",
+        "functionalEmail",
+        "contractType",
+        "slaNotes",
+        "sites",
+        "active",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AuditLogEntry": {
+      "title": "AuditLogEntry",
+      "description": "Immutable append-only audit log recording key price changes, offer status changes, deletions, and team permission updates.",
+      "type": "object",
+      "properties": {
+        "actorUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "actorEmail": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 160
+        },
+        "actorName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "module": {
+          "type": "string",
+          "enum": ["catalog", "offers", "team", "fleet", "hikvision", "invoices", "inspections", "support", "companies", "packages", "settings"]
+        },
+        "action": {
+          "type": "string",
+          "enum": ["create", "update", "delete", "status_change", "price_change", "archive"]
+        },
+        "entityId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "entityLabel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "summary": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 400
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "actorUid",
+        "actorEmail",
+        "actorName",
+        "module",
+        "action",
+        "entityId",
+        "entityLabel",
+        "summary",
+        "createdAt"
+      ]
+    },
+    "BackgroundReminderSettings": {
+      "title": "BackgroundReminderSettings",
+      "description": "Shared server-side background email digest schedule configuration stored under moduleSettings/backgroundReminders.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "recipientEmail": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "ccEmail": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "intervalHours": {
+          "type": "number"
+        },
+        "sendHourLocal": {
+          "type": "number"
+        },
+        "includeFleet": {
+          "type": "boolean"
+        },
+        "includeInvoices": {
+          "type": "boolean"
+        },
+        "includeInspections": {
+          "type": "boolean"
+        },
+        "includeHikvision": {
+          "type": "boolean"
+        },
+        "includeSupportCalls": {
+          "type": "boolean"
+        },
+        "lastDispatchedAt": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "enabled",
+        "recipientEmail",
+        "ccEmail",
+        "intervalHours",
+        "sendHourLocal",
+        "includeFleet",
+        "includeInvoices",
+        "includeInspections",
+        "includeHikvision",
+        "includeSupportCalls",
+        "lastDispatchedAt",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ForeignPackage": {
+      "title": "ForeignPackage",
+      "description": "Foreign shipment package weight record tracking gross weight, net product weight, and net packaging weight (tare) in kilograms.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "companyId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]*$"
+        },
+        "shipmentDate": {
+          "type": "string",
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "direction": {
+          "type": "string",
+          "enum": ["export", "import"]
+        },
+        "trackingNumber": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "referenceCode": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "carrier": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "country": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "partnerName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "packageCount": {
+          "type": "number"
+        },
+        "packagingType": {
+          "type": "string",
+          "enum": ["cardboard", "pallet_wood", "plastic_foil", "mixed", "other"]
+        },
+        "grossWeightKg": {
+          "type": "number"
+        },
+        "netProductWeightKg": {
+          "type": "number"
+        },
+        "packagingWeightKg": {
+          "type": "number"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["recorded", "verified", "archived"]
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 600
+        },
+        "recordedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "companyId",
+        "shipmentDate",
+        "direction",
+        "trackingNumber",
+        "referenceCode",
+        "carrier",
+        "country",
+        "partnerName",
+        "packageCount",
+        "packagingType",
+        "grossWeightKg",
+        "netProductWeightKg",
+        "packagingWeightKg",
+        "status",
+        "notes",
+        "recordedBy",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/authorizedMembers/{memberId}": {
+      "schema": {
+        "$ref": "#/entities/AuthorizedMember"
+      },
+      "description": "Admin-managed allowlist of corporate emails authorized to access the shared ADD Administration workspace."
+    },
+    "/supportClients/{clientId}": {
+      "schema": {
+        "$ref": "#/entities/SupportClient"
+      },
+      "description": "Shared list of clients configured for the Support module dropdown (default: Rockwell, Colgate)."
+    },
+    "/users/{userId}": {
+      "schema": {
+        "$ref": "#/entities/UserProfile"
+      },
+      "description": "Private user profile and notification preferences isolated per owner."
+    },
+    "/vehicles/{vehicleId}": {
+      "schema": {
+        "$ref": "#/entities/Vehicle"
+      },
+      "description": "Shared company fleet vehicles accessible to authorized ADD team members."
+    },
+    "/vehicles/{vehicleId}/serviceLogs/{logId}": {
+      "schema": {
+        "$ref": "#/entities/ServiceLog"
+      },
+      "description": "Shared maintenance, inspection, and insurance renewal history subcollection under each vehicle."
+    },
+    "/reminders/{reminderId}": {
+      "schema": {
+        "$ref": "#/entities/ReminderDispatch"
+      },
+      "description": "Shared append-only audit log of dispatched email and push notifications."
+    },
+    "/hikvisionOrders/{orderId}": {
+      "schema": {
+        "$ref": "#/entities/HikvisionOrder"
+      },
+      "description": "Shared HikOrder workflow records (Subiekt GT ZD -> Hikvision Portal -> SAP) accessible to authorized ADD team members."
+    },
+    "/publicOrderTrackers/{token}": {
+      "schema": {
+        "$ref": "#/entities/PublicOrderTracker"
+      },
+      "description": "Unguessable token-gated read-only external progress trackers for Hikvision orders (no login required, list disabled)."
+    },
+    "/moduleSettings/{settingId}": {
+      "schema": {
+        "$ref": "#/entities/HikvisionSettings"
+      },
+      "description": "Shared module settings (moduleSettings/hikvision and moduleSettings/backgroundReminders)."
+    },
+    "/recurringInvoices/{invoiceId}": {
+      "schema": {
+        "$ref": "#/entities/RecurringInvoice"
+      },
+      "description": "Shared recurring periodic and semiannual service invoice schedules."
+    },
+    "/serviceInspections/{inspectionId}": {
+      "schema": {
+        "$ref": "#/entities/ServiceInspection"
+      },
+      "description": "Shared paid and contract-included client service inspection schedules."
+    },
+    "/supportLogs/{logId}": {
+      "schema": {
+        "$ref": "#/entities/SupportLog"
+      },
+      "description": "Shared client technical support hours, planned meetings, call links, and request logs."
+    },
+    "/salesOffers/{offerId}": {
+      "schema": {
+        "$ref": "#/entities/SalesOffer"
+      },
+      "description": "Shared commercial quotations for clients created by ADD sales team."
+    },
+    "/offerCatalog/{itemId}": {
+      "schema": {
+        "$ref": "#/entities/OfferCatalogItem"
+      },
+      "description": "Shared reusable product catalog (NVRs, cameras, switches, HDDs, accessories) for building ADD offers."
+    },
+    "/companies/{companyId}": {
+      "schema": {
+        "$ref": "#/entities/CompanyRecord"
+      },
+      "description": "RODO-safe B2B Companies and Technical Sites directory (no personal data)."
+    },
+    "/auditLogs/{logId}": {
+      "schema": {
+        "$ref": "#/entities/AuditLogEntry"
+      },
+      "description": "Immutable append-only audit log for admin review of critical price, offer, team, and deletion actions."
+    },
+    "/foreignPackages/{packageId}": {
+      "schema": {
+        "$ref": "#/entities/ForeignPackage"
+      },
+      "description": "Shared registry of foreign shipment gross and net packaging weights for export/import and BDO reporting."
+    }
+  }
+}

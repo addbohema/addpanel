@@ -1,0 +1,8 @@
+{
+  "name": "Remix ADD Flota",
+  "description": "Firmowy system zarządzania flotą samochodową ADD do śledzenia terminów wymiany oleju, przeglądów technicznych i ubezpieczeń z przypomnieniami e-mail oraz powiadomieniami push.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

@@ -1,0 +1,1129 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Safety Net: Deny all unmatched paths by default
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // =========================================================================
+    // Primitive Helpers
+    // =========================================================================
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() &&
+        request.auth.token.email is string &&
+        request.auth.token.email.size() > 0 &&
+        request.auth.token.email_verified == true;
+    }
+
+    function emailToId(email) {
+      return email.lower().replace('[^a-z0-9_-]', '_');
+    }
+
+    function callerEmailId() {
+      return emailToId(request.auth.token.email);
+    }
+
+    function isBootstrappedAdmin() {
+      return isVerified() && request.auth.token.email.lower() in ['add.bohema@gmail.com', 'inna.didenko46@gmail.com'];
+    }
+
+    function getMemberRole() {
+      return isBootstrappedAdmin()
+        ? 'admin'
+        : (
+            isVerified() &&
+            exists(/databases/$(database)/documents/authorizedMembers/$(callerEmailId())) &&
+            get(/databases/$(database)/documents/authorizedMembers/$(callerEmailId())).data.status == 'active'
+              ? get(/databases/$(database)/documents/authorizedMembers/$(callerEmailId())).data.role
+              : ''
+          );
+    }
+
+    function isAdmin() {
+      return getMemberRole() == 'admin';
+    }
+
+    function isTeamMember() {
+      return getMemberRole() in ['admin', 'member', 'sales', 'support', 'service', 'ops'];
+    }
+
+    function canAccessFleet() {
+      return getMemberRole() in ['admin', 'member'];
+    }
+
+    function canAccessHikvision() {
+      return getMemberRole() in ['admin', 'member'];
+    }
+
+    function canAccessSales() {
+      return getMemberRole() in ['admin', 'member', 'sales'];
+    }
+
+    function canAccessInvoices() {
+      return getMemberRole() in ['admin', 'member'];
+    }
+
+    function canAccessInspections() {
+      return getMemberRole() in ['admin', 'member', 'service', 'ops'];
+    }
+
+    function canAccessSupport() {
+      return getMemberRole() in ['admin', 'member', 'support'];
+    }
+
+    function canAccessCompanies() {
+      return getMemberRole() in ['admin', 'member', 'sales', 'service', 'ops'];
+    }
+
+    function canAccessPackages() {
+      return getMemberRole() in ['admin', 'member'];
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isOptionalId(id) {
+      return id is string && id.size() <= 128 && (id.size() == 0 || id.matches('^[a-zA-Z0-9_\\-]+$'));
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isDateStr(val) {
+      return val is string && val.size() == 10 && val.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$');
+    }
+
+    function isDateOrEmpty(val) {
+      return val is string && val.size() <= 10 && (
+        val.size() == 0 || (val.size() == 10 && val.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$'))
+      );
+    }
+
+    function isHourStrOrEmpty(val) {
+      return val is string && val.size() <= 5 && (
+        val.size() == 0 || (val.size() == 5 && val.matches('^[0-2][0-9]:(00|15|30|45)$'))
+      );
+    }
+
+    function isHttpUrlOrEmpty(val) {
+      return val is string && val.size() <= 500 && (
+        val.size() == 0 || val.matches('^https?://[^\\s]+$')
+      );
+    }
+
+    function isEmailOrEmpty(val) {
+      return val is string && val.size() <= 160 && (
+        val.size() == 0 || val.matches('^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$')
+      );
+    }
+
+    function isNonEmptyEmail(val) {
+      return val is string && val.size() >= 3 && val.size() <= 160 && val.matches('^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$');
+    }
+
+    // =========================================================================
+    // Validation Blueprints (Anti-Update-Gap)
+    // =========================================================================
+
+    function isValidAuthorizedMember(data, memberId) {
+      return data.keys().hasAll([
+          'email', 'displayName', 'role', 'status', 'addedBy', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'email', 'displayName', 'role', 'status', 'addedBy', 'createdAt', 'updatedAt'
+        ]) &&
+        isNonEmptyEmail(data.email) &&
+        data.email.size() <= 120 &&
+        data.email == data.email.lower() &&
+        memberId == emailToId(data.email) &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100 &&
+        data.role in ['admin', 'member', 'sales', 'support', 'service', 'ops'] &&
+        data.status in ['active', 'revoked'] &&
+        isValidId(data.addedBy) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidSupportClient(data) {
+      return data.keys().hasAll([
+          'name', 'defaultBillingMode', 'notes', 'active', 'ownerId', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'name', 'defaultBillingMode', 'notes', 'active', 'ownerId', 'createdAt', 'updatedAt'
+        ]) &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+        data.defaultBillingMode in ['contract', 'billable', 'warranty'] &&
+        data.notes is string && data.notes.size() <= 500 &&
+        data.active is bool &&
+        isValidId(data.ownerId) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidUserProfile(data) {
+      return data.keys().hasAll([
+          'ownerId', 'email', 'displayName', 'defaultReminderEmail',
+          'defaultDaysBefore', 'emailEnabled', 'pushEnabled', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerId', 'email', 'displayName', 'defaultReminderEmail',
+          'defaultDaysBefore', 'emailEnabled', 'pushEnabled', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.ownerId) &&
+        (data.ownerId == request.auth.uid || isAdmin()) &&
+        isNonEmptyEmail(data.email) &&
+        data.displayName is string && data.displayName.size() <= 120 &&
+        isNonEmptyEmail(data.defaultReminderEmail) &&
+        data.defaultDaysBefore is number && data.defaultDaysBefore >= 1 && data.defaultDaysBefore <= 90 &&
+        data.emailEnabled is bool &&
+        data.pushEnabled is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidVehicle(data) {
+      return data.keys().hasAll([
+          'ownerId', 'plateNumber', 'make', 'model', 'year', 'vin', 'fuelType',
+          'driverName', 'driverEmail', 'department', 'currentMileage',
+          'oilLastDate', 'oilNextDate', 'oilLastMileage', 'oilIntervalKm', 'oilNextMileage',
+          'inspectionLastDate', 'inspectionNextDate', 'inspectionStation',
+          'insuranceProvider', 'insurancePolicyNumber', 'insuranceScope',
+          'insuranceStartDate', 'insuranceNextDate', 'insuranceCostPln',
+          'emailReminderEnabled', 'pushReminderEnabled', 'reminderDaysBefore',
+          'oilReminderKmBefore', 'additionalNotifyEmail', 'status', 'notes',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerId', 'plateNumber', 'make', 'model', 'year', 'vin', 'fuelType',
+          'color', 'bodyType',
+          'driverName', 'driverEmail', 'department', 'currentMileage',
+          'oilLastDate', 'oilNextDate', 'oilLastMileage', 'oilIntervalKm', 'oilNextMileage',
+          'inspectionLastDate', 'inspectionNextDate', 'inspectionStation',
+          'insuranceProvider', 'insurancePolicyNumber', 'insuranceScope',
+          'insuranceStartDate', 'insuranceNextDate', 'insuranceCostPln',
+          'emailReminderEnabled', 'pushReminderEnabled', 'reminderDaysBefore',
+          'oilReminderKmBefore', 'additionalNotifyEmail', 'status', 'notes',
+          'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.ownerId) &&
+        data.plateNumber is string && data.plateNumber.size() >= 2 && data.plateNumber.size() <= 20 &&
+        data.plateNumber.matches('^[A-Z0-9 \\-]+$') &&
+        data.make is string && data.make.size() >= 1 && data.make.size() <= 60 &&
+        data.model is string && data.model.size() >= 1 && data.model.size() <= 80 &&
+        data.year is number && data.year >= 1980 && data.year <= 2035 &&
+        data.vin is string && data.vin.size() <= 25 &&
+        data.fuelType in ['diesel', 'benzyna', 'hybryda', 'elektryczny', 'lpg'] &&
+        (!('color' in data) || (data.color is string && data.color.size() == 7 && data.color.matches('^#[0-9A-Fa-f]{6}$'))) &&
+        (!('bodyType' in data) || (data.bodyType is string && data.bodyType.size() <= 16 && data.bodyType in ['auto', 'sedan', 'kombi', 'suv', 'hatchback', 'van'])) &&
+        data.driverName is string && data.driverName.size() <= 100 &&
+        isEmailOrEmpty(data.driverEmail) &&
+        data.department is string && data.department.size() <= 80 &&
+        data.currentMileage is number && data.currentMileage >= 0 && data.currentMileage <= 2000000 &&
+        isDateStr(data.oilLastDate) &&
+        isDateStr(data.oilNextDate) &&
+        data.oilLastMileage is number && data.oilLastMileage >= 0 && data.oilLastMileage <= 2000000 &&
+        data.oilIntervalKm is number && data.oilIntervalKm >= 1000 && data.oilIntervalKm <= 100000 &&
+        data.oilNextMileage is number && data.oilNextMileage >= 0 && data.oilNextMileage <= 2500000 &&
+        isDateStr(data.inspectionLastDate) &&
+        isDateStr(data.inspectionNextDate) &&
+        data.inspectionStation is string && data.inspectionStation.size() <= 120 &&
+        data.insuranceProvider is string && data.insuranceProvider.size() <= 100 &&
+        data.insurancePolicyNumber is string && data.insurancePolicyNumber.size() <= 80 &&
+        data.insuranceScope is string && data.insuranceScope.size() <= 60 &&
+        isDateStr(data.insuranceStartDate) &&
+        isDateStr(data.insuranceNextDate) &&
+        data.insuranceCostPln is number && data.insuranceCostPln >= 0 && data.insuranceCostPln <= 500000 &&
+        data.emailReminderEnabled is bool &&
+        data.pushReminderEnabled is bool &&
+        data.reminderDaysBefore is number && data.reminderDaysBefore >= 1 && data.reminderDaysBefore <= 90 &&
+        data.oilReminderKmBefore is number && data.oilReminderKmBefore >= 100 && data.oilReminderKmBefore <= 10000 &&
+        isEmailOrEmpty(data.additionalNotifyEmail) &&
+        data.status in ['active', 'service', 'archived'] &&
+        data.notes is string && data.notes.size() <= 1000 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidServiceLog(data, vehicleId) {
+      return data.keys().hasAll([
+          'ownerId', 'vehicleId', 'category', 'date', 'mileage',
+          'costPln', 'provider', 'description', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerId', 'vehicleId', 'category', 'date', 'mileage',
+          'costPln', 'provider', 'description', 'createdAt'
+        ]) &&
+        isValidId(data.ownerId) &&
+        isValidId(data.vehicleId) &&
+        data.vehicleId == vehicleId &&
+        data.category in ['oil', 'inspection', 'insurance', 'repair'] &&
+        isDateStr(data.date) &&
+        data.mileage is number && data.mileage >= 0 && data.mileage <= 2000000 &&
+        data.costPln is number && data.costPln >= 0 && data.costPln <= 500000 &&
+        data.provider is string && data.provider.size() <= 120 &&
+        data.description is string && data.description.size() <= 500 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidReminder(data) {
+      return data.keys().hasAll([
+          'ownerId', 'vehicleId', 'vehiclePlate', 'vehicleLabel',
+          'reminderType', 'channel', 'recipient', 'subject',
+          'message', 'dueDate', 'deliveryStatus', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerId', 'vehicleId', 'vehiclePlate', 'vehicleLabel',
+          'reminderType', 'channel', 'recipient', 'subject',
+          'message', 'dueDate', 'deliveryStatus', 'createdAt'
+        ]) &&
+        isValidId(data.ownerId) &&
+        isValidId(data.vehicleId) &&
+        data.vehiclePlate is string && data.vehiclePlate.size() >= 2 && data.vehiclePlate.size() <= 20 &&
+        data.vehicleLabel is string && data.vehicleLabel.size() >= 1 && data.vehicleLabel.size() <= 120 &&
+        data.reminderType in ['oil', 'inspection', 'insurance'] &&
+        data.channel in ['email', 'push'] &&
+        data.recipient is string && data.recipient.size() >= 1 && data.recipient.size() <= 160 &&
+        data.subject is string && data.subject.size() >= 1 && data.subject.size() <= 200 &&
+        data.message is string && data.message.size() >= 1 && data.message.size() <= 1000 &&
+        data.dueDate is string && data.dueDate.size() >= 4 && data.dueDate.size() <= 20 &&
+        data.deliveryStatus in ['sent', 'delivered', 'preview_logged', 'failed'] &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidTrackerToken(token) {
+      return token is string && token.size() >= 24 && token.size() <= 64 && token.matches('^trk_[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidHikvisionOrder(data) {
+      return data.keys().hasAll([
+          'ownerId', 'zdNumber', 'note', 'offerCode',
+          'offerSavedOnServer', 'pricesUpdatedInZd', 'acceptedOnHik',
+          'acceptedOnHikAt', 'sapNumber', 'sapAddedToZd',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerId', 'companyId', 'zdNumber', 'note', 'offerCode',
+          'offerSavedOnServer', 'pricesUpdatedInZd', 'acceptedOnHik',
+          'acceptedOnHikAt', 'sapNumber', 'sapAddedToZd',
+          'publicTrackingToken',
+          'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.ownerId) &&
+        (!('companyId' in data) || isOptionalId(data.companyId)) &&
+        data.zdNumber is string && data.zdNumber.size() >= 1 && data.zdNumber.size() <= 80 &&
+        data.note is string && data.note.size() <= 200 &&
+        data.offerCode is string && data.offerCode.size() <= 80 &&
+        data.offerSavedOnServer is bool &&
+        data.pricesUpdatedInZd is bool &&
+        data.acceptedOnHik is bool &&
+        (data.acceptedOnHikAt == null || data.acceptedOnHikAt is timestamp) &&
+        data.sapNumber is string && data.sapNumber.size() <= 80 &&
+        data.sapAddedToZd is bool &&
+        (!('publicTrackingToken' in data) || (
+          data.publicTrackingToken is string &&
+          data.publicTrackingToken.size() <= 64 &&
+          (data.publicTrackingToken.size() == 0 || isValidTrackerToken(data.publicTrackingToken))
+        )) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidPublicOrderTracker(data) {
+      return data.keys().hasAll([
+          'ownerId', 'orderId', 'zdNumber', 'publicLabel',
+          'currentStage', 'statusTitle', 'hasOfferCode',
+          'acceptedOnHik', 'hasSapNumber', 'completed', 'active',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerId', 'orderId', 'zdNumber', 'publicLabel',
+          'currentStage', 'statusTitle', 'hasOfferCode',
+          'acceptedOnHik', 'hasSapNumber', 'completed', 'active',
+          'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.ownerId) &&
+        isValidId(data.orderId) &&
+        data.zdNumber is string && data.zdNumber.size() >= 1 && data.zdNumber.size() <= 80 &&
+        data.publicLabel is string && data.publicLabel.size() <= 200 &&
+        data.currentStage is number && data.currentStage in [1, 2, 3, 4, 5] &&
+        data.statusTitle is string && data.statusTitle.size() >= 1 && data.statusTitle.size() <= 160 &&
+        data.hasOfferCode is bool &&
+        data.acceptedOnHik is bool &&
+        data.hasSapNumber is bool &&
+        data.completed is bool &&
+        data.active is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidHikvisionSettings(data) {
+      return data.keys().hasAll([
+          'ownerId', 'bossEmail', 'hikPortalUrl', 'reminderIntervalHours',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerId', 'bossEmail', 'hikPortalUrl', 'reminderIntervalHours',
+          'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.ownerId) &&
+        isEmailOrEmpty(data.bossEmail) &&
+        data.hikPortalUrl is string && data.hikPortalUrl.size() >= 8 && data.hikPortalUrl.size() <= 300 &&
+        data.hikPortalUrl.matches('^https?://[^\\s]+$') &&
+        data.reminderIntervalHours is number && data.reminderIntervalHours >= 1 && data.reminderIntervalHours <= 168 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidRecurringInvoice(data) {
+      return data.keys().hasAll([
+          'ownerId', 'clientName', 'title', 'contractNumber', 'invoiceCategory',
+          'billingCycle', 'netAmountPln', 'lastIssuedDate', 'nextDueDate',
+          'reminderDaysBefore', 'lastInvoiceNumber', 'status', 'notes',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerId', 'companyId', 'clientName', 'title', 'contractNumber', 'invoiceCategory',
+          'billingCycle', 'netAmountPln', 'monthlySupportHoursLimit', 'lastIssuedDate', 'nextDueDate',
+          'reminderDaysBefore', 'lastInvoiceNumber', 'status', 'notes',
+          'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.ownerId) &&
+        (!('companyId' in data) || isOptionalId(data.companyId)) &&
+        data.clientName is string && data.clientName.size() >= 1 && data.clientName.size() <= 120 &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 160 &&
+        data.contractNumber is string && data.contractNumber.size() <= 80 &&
+        data.invoiceCategory in ['periodic', 'service'] &&
+        data.billingCycle in ['monthly', 'quarterly', 'semiannual', 'annual'] &&
+        data.netAmountPln is number && data.netAmountPln >= 0 && data.netAmountPln <= 5000000 &&
+        (!('monthlySupportHoursLimit' in data) || (data.monthlySupportHoursLimit is number && data.monthlySupportHoursLimit >= 0 && data.monthlySupportHoursLimit <= 1000)) &&
+        isDateOrEmpty(data.lastIssuedDate) &&
+        isDateStr(data.nextDueDate) &&
+        data.reminderDaysBefore is number && data.reminderDaysBefore >= 1 && data.reminderDaysBefore <= 90 &&
+        data.lastInvoiceNumber is string && data.lastInvoiceNumber.size() <= 60 &&
+        data.status in ['active', 'paused', 'archived'] &&
+        data.notes is string && data.notes.size() <= 1000 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidServiceInspection(data) {
+      return data.keys().hasAll([
+          'ownerId', 'clientName', 'siteAddress', 'systemScope', 'billingType',
+          'contractNumber', 'priceNetPln', 'intervalMonths', 'lastCompletedDate',
+          'nextDueDate', 'assignedTechnician', 'reminderDaysBefore', 'status',
+          'notes', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerId', 'companyId', 'clientName', 'siteAddress', 'systemScope', 'billingType',
+          'contractNumber', 'priceNetPln', 'intervalMonths', 'lastCompletedDate',
+          'nextDueDate', 'assignedTechnician', 'reminderDaysBefore', 'status',
+          'notes', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.ownerId) &&
+        (!('companyId' in data) || isOptionalId(data.companyId)) &&
+        data.clientName is string && data.clientName.size() >= 1 && data.clientName.size() <= 120 &&
+        data.siteAddress is string && data.siteAddress.size() <= 180 &&
+        data.systemScope is string && data.systemScope.size() >= 1 && data.systemScope.size() <= 160 &&
+        data.billingType in ['paid', 'contract_free'] &&
+        data.contractNumber is string && data.contractNumber.size() <= 80 &&
+        data.priceNetPln is number && data.priceNetPln >= 0 && data.priceNetPln <= 1000000 &&
+        data.intervalMonths is number && data.intervalMonths in [0, 1, 3, 6, 12] &&
+        isDateOrEmpty(data.lastCompletedDate) &&
+        isDateStr(data.nextDueDate) &&
+        data.assignedTechnician is string && data.assignedTechnician.size() <= 100 &&
+        data.reminderDaysBefore is number && data.reminderDaysBefore >= 1 && data.reminderDaysBefore <= 90 &&
+        data.status in ['active', 'completed_once', 'archived'] &&
+        data.notes is string && data.notes.size() <= 1000 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidSupportLog(data) {
+      return data.keys().hasAll([
+          'ownerId', 'clientName', 'date', 'hours', 'category',
+          'billingMode', 'employeeName', 'description', 'ticketRef',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerId', 'companyId', 'clientName', 'date', 'hours', 'category',
+          'billingMode', 'employeeName', 'description', 'ticketRef',
+          'startTime', 'endTime', 'requestDate', 'status', 'meetingUrl', 'sourceEmailSnippet',
+          'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.ownerId) &&
+        (!('companyId' in data) || isOptionalId(data.companyId)) &&
+        data.clientName is string && data.clientName.size() >= 1 && data.clientName.size() <= 120 &&
+        isDateStr(data.date) &&
+        data.hours is number && data.hours > 0 && data.hours <= 24 &&
+        data.category in ['remote', 'phone', 'onsite', 'incident', 'config'] &&
+        data.billingMode in ['contract', 'billable', 'warranty'] &&
+        data.employeeName is string && data.employeeName.size() >= 1 && data.employeeName.size() <= 100 &&
+        data.description is string && data.description.size() >= 1 && data.description.size() <= 1000 &&
+        data.ticketRef is string && data.ticketRef.size() <= 60 &&
+        (!('startTime' in data) || isHourStrOrEmpty(data.startTime)) &&
+        (!('endTime' in data) || isHourStrOrEmpty(data.endTime)) &&
+        (!('requestDate' in data) || isDateOrEmpty(data.requestDate)) &&
+        (!('status' in data) || (data.status is string && data.status in ['planned', 'completed'])) &&
+        (!('meetingUrl' in data) || isHttpUrlOrEmpty(data.meetingUrl)) &&
+        (!('sourceEmailSnippet' in data) || (data.sourceEmailSnippet is string && data.sourceEmailSnippet.size() <= 1000)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidSalesOffer(data) {
+      return data.keys().hasAll([
+          'ownerId', 'refNumber', 'revisionNumber', 'revisionDescription',
+          'documentDate', 'validDays', 'status', 'clientName', 'clientDetails',
+          'clientEmail', 'siteName', 'installationType', 'systemName',
+          'manufacturerCountry', 'preparedBy', 'installationMaterialsNet',
+          'cablingWorkNet', 'mountingWorkNet', 'commissioningWorkNet',
+          'trainingNet', 'designDocsNet', 'asBuiltDocsNet',
+          'equipmentTotalNet', 'totalNet', 'equipmentItems',
+          'commercialTerms', 'internalNotes', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerId', 'companyId', 'refNumber', 'revisionNumber', 'revisionDescription',
+          'documentDate', 'validDays', 'status', 'clientName', 'clientDetails',
+          'clientEmail', 'siteName', 'installationType', 'systemName',
+          'manufacturerCountry', 'preparedBy', 'installationMaterialsNet',
+          'cablingWorkNet', 'mountingWorkNet', 'commissioningWorkNet',
+          'trainingNet', 'designDocsNet', 'asBuiltDocsNet',
+          'equipmentTotalNet', 'totalNet', 'equipmentItems',
+          'commercialTerms', 'internalNotes', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.ownerId) &&
+        (!('companyId' in data) || isOptionalId(data.companyId)) &&
+        data.refNumber is string && data.refNumber.size() >= 1 && data.refNumber.size() <= 60 &&
+        data.revisionNumber is number && data.revisionNumber >= 1 && data.revisionNumber <= 99 &&
+        data.revisionDescription is string && data.revisionDescription.size() <= 300 &&
+        isDateStr(data.documentDate) &&
+        data.validDays is number && data.validDays >= 1 && data.validDays <= 365 &&
+        data.status in ['draft', 'sent', 'accepted', 'rejected'] &&
+        data.clientName is string && data.clientName.size() >= 1 && data.clientName.size() <= 160 &&
+        data.clientDetails is string && data.clientDetails.size() <= 400 &&
+        isEmailOrEmpty(data.clientEmail) &&
+        data.siteName is string && data.siteName.size() <= 240 &&
+        data.installationType is string && data.installationType.size() <= 160 &&
+        data.systemName is string && data.systemName.size() <= 120 &&
+        data.manufacturerCountry is string && data.manufacturerCountry.size() <= 120 &&
+        data.preparedBy is string && data.preparedBy.size() >= 1 && data.preparedBy.size() <= 120 &&
+        data.installationMaterialsNet is number && data.installationMaterialsNet >= 0 && data.installationMaterialsNet <= 10000000 &&
+        data.cablingWorkNet is number && data.cablingWorkNet >= 0 && data.cablingWorkNet <= 10000000 &&
+        data.mountingWorkNet is number && data.mountingWorkNet >= 0 && data.mountingWorkNet <= 10000000 &&
+        data.commissioningWorkNet is number && data.commissioningWorkNet >= 0 && data.commissioningWorkNet <= 10000000 &&
+        data.trainingNet is number && data.trainingNet >= 0 && data.trainingNet <= 10000000 &&
+        data.designDocsNet is number && data.designDocsNet >= 0 && data.designDocsNet <= 10000000 &&
+        data.asBuiltDocsNet is number && data.asBuiltDocsNet >= 0 && data.asBuiltDocsNet <= 10000000 &&
+        data.equipmentTotalNet is number && data.equipmentTotalNet >= 0 && data.equipmentTotalNet <= 50000000 &&
+        data.totalNet is number && data.totalNet >= 0 && data.totalNet <= 100000000 &&
+        data.equipmentItems is list && data.equipmentItems.size() <= 150 &&
+        (data.equipmentItems.size() == 0 || data.equipmentItems[0] is map) &&
+        data.commercialTerms is string && data.commercialTerms.size() <= 1500 &&
+        data.internalNotes is string && data.internalNotes.size() <= 1000 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidOfferCatalogItem(data) {
+      return data.keys().hasAll([
+          'ownerId', 'category', 'symbol', 'description',
+          'unitPriceNet', 'manufacturer', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerId', 'category', 'symbol', 'description',
+          'unitPriceNet', 'manufacturer', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.ownerId) &&
+        data.category is string && data.category.size() >= 1 && data.category.size() <= 120 &&
+        data.symbol is string && data.symbol.size() >= 1 && data.symbol.size() <= 80 &&
+        data.description is string && data.description.size() >= 1 && data.description.size() <= 1000 &&
+        data.unitPriceNet is number && data.unitPriceNet >= 0 && data.unitPriceNet <= 1000000 &&
+        data.manufacturer is string && data.manufacturer.size() <= 100 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidCompanyRecord(data) {
+      return data.keys().hasAll([
+          'ownerId', 'companyName', 'nip', 'companyAddress', 'functionalEmail',
+          'contractType', 'slaNotes', 'sites', 'active', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerId', 'companyName', 'nip', 'companyAddress', 'functionalEmail',
+          'contractType', 'slaNotes', 'sites', 'active', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.ownerId) &&
+        data.companyName is string && data.companyName.size() >= 1 && data.companyName.size() <= 160 &&
+        data.nip is string && data.nip.size() <= 24 && data.nip.matches('^[0-9A-Za-z \\-]*$') &&
+        data.companyAddress is string && data.companyAddress.size() <= 240 &&
+        isEmailOrEmpty(data.functionalEmail) &&
+        data.contractType is string && data.contractType.size() <= 120 &&
+        data.slaNotes is string && data.slaNotes.size() <= 600 &&
+        data.sites is list && data.sites.size() <= 50 &&
+        (data.sites.size() == 0 || data.sites[0] is map) &&
+        data.active is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAuditLog(data) {
+      return data.keys().hasAll([
+          'actorUid', 'actorEmail', 'actorName', 'module', 'action',
+          'entityId', 'entityLabel', 'summary', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'actorUid', 'actorEmail', 'actorName', 'module', 'action',
+          'entityId', 'entityLabel', 'summary', 'createdAt'
+        ]) &&
+        isValidId(data.actorUid) &&
+        isNonEmptyEmail(data.actorEmail) &&
+        data.actorEmail == data.actorEmail.lower() &&
+        data.actorName is string && data.actorName.size() >= 1 && data.actorName.size() <= 120 &&
+        data.module in ['catalog', 'offers', 'team', 'fleet', 'hikvision', 'invoices', 'inspections', 'support', 'companies', 'packages', 'settings'] &&
+        data.action in ['create', 'update', 'delete', 'status_change', 'price_change', 'archive'] &&
+        data.entityId is string && data.entityId.size() <= 128 &&
+        data.entityLabel is string && data.entityLabel.size() >= 1 && data.entityLabel.size() <= 160 &&
+        data.summary is string && data.summary.size() >= 1 && data.summary.size() <= 400 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidForeignPackage(data) {
+      return data.keys().hasAll([
+          'ownerId', 'companyId', 'shipmentDate', 'direction', 'trackingNumber',
+          'referenceCode', 'carrier', 'country', 'partnerName', 'packageCount',
+          'packagingType', 'grossWeightKg', 'netProductWeightKg', 'packagingWeightKg',
+          'status', 'notes', 'recordedBy', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerId', 'companyId', 'shipmentDate', 'direction', 'trackingNumber',
+          'referenceCode', 'carrier', 'country', 'partnerName', 'packageCount',
+          'packagingType', 'grossWeightKg', 'netProductWeightKg', 'packagingWeightKg',
+          'status', 'notes', 'recordedBy', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.ownerId) &&
+        isOptionalId(data.companyId) &&
+        isDateStr(data.shipmentDate) &&
+        data.direction in ['export', 'import'] &&
+        data.trackingNumber is string && data.trackingNumber.size() >= 1 && data.trackingNumber.size() <= 100 &&
+        data.referenceCode is string && data.referenceCode.size() <= 80 &&
+        data.carrier is string && data.carrier.size() >= 1 && data.carrier.size() <= 80 &&
+        data.country is string && data.country.size() >= 1 && data.country.size() <= 80 &&
+        data.partnerName is string && data.partnerName.size() >= 1 && data.partnerName.size() <= 160 &&
+        data.packageCount is number && data.packageCount >= 1 && data.packageCount <= 999 &&
+        data.packagingType in ['cardboard', 'pallet_wood', 'plastic_foil', 'mixed', 'other'] &&
+        data.grossWeightKg is number && data.grossWeightKg >= 0 && data.grossWeightKg <= 100000 &&
+        data.netProductWeightKg is number && data.netProductWeightKg >= 0 && data.netProductWeightKg <= 100000 &&
+        data.packagingWeightKg is number && data.packagingWeightKg >= 0 && data.packagingWeightKg <= 100000 &&
+        data.grossWeightKg + 0.01 >= data.netProductWeightKg &&
+        data.grossWeightKg + 0.01 >= data.packagingWeightKg &&
+        data.status in ['recorded', 'verified', 'archived'] &&
+        data.notes is string && data.notes.size() <= 600 &&
+        data.recordedBy is string && data.recordedBy.size() >= 1 && data.recordedBy.size() <= 120 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidBackgroundReminderSettings(data) {
+      return data.keys().hasAll([
+          'ownerId', 'enabled', 'recipientEmail', 'ccEmail', 'intervalHours',
+          'sendHourLocal', 'includeFleet', 'includeInvoices', 'includeInspections',
+          'includeHikvision', 'includeSupportCalls', 'lastDispatchedAt',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerId', 'enabled', 'recipientEmail', 'ccEmail', 'intervalHours',
+          'sendHourLocal', 'includeFleet', 'includeInvoices', 'includeInspections',
+          'includeHikvision', 'includeSupportCalls', 'lastDispatchedAt',
+          'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.ownerId) &&
+        data.enabled is bool &&
+        isEmailOrEmpty(data.recipientEmail) &&
+        isEmailOrEmpty(data.ccEmail) &&
+        data.intervalHours is number && data.intervalHours >= 1 && data.intervalHours <= 168 &&
+        data.sendHourLocal is number && data.sendHourLocal >= 0 && data.sendHourLocal <= 23 &&
+        data.includeFleet is bool &&
+        data.includeInvoices is bool &&
+        data.includeInspections is bool &&
+        data.includeHikvision is bool &&
+        data.includeSupportCalls is bool &&
+        data.lastDispatchedAt is string && data.lastDispatchedAt.size() <= 40 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function vehicleExists(vehicleId) {
+      return exists(/databases/$(database)/documents/vehicles/$(vehicleId));
+    }
+
+    // =========================================================================
+    // Collection Rules
+    // =========================================================================
+
+    match /authorizedMembers/{memberId} {
+      allow get: if isVerified() && isValidId(memberId) && (memberId == callerEmailId() || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isAdmin() &&
+        isValidId(memberId) &&
+        isValidAuthorizedMember(incoming(), memberId) &&
+        incoming().addedBy == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isAdmin() &&
+        isValidId(memberId) &&
+        isValidAuthorizedMember(incoming(), memberId) &&
+        incoming().email == existing().email &&
+        incoming().addedBy == existing().addedBy &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'displayName', 'role', 'status', 'updatedAt'
+        ]);
+      allow delete: if isAdmin() && isValidId(memberId);
+    }
+
+    match /supportClients/{clientId} {
+      allow get: if canAccessSupport() && isValidId(clientId);
+      allow list: if canAccessSupport();
+      allow create: if canAccessSupport() &&
+        isValidId(clientId) &&
+        isValidSupportClient(incoming()) &&
+        incoming().ownerId == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if canAccessSupport() &&
+        isValidId(clientId) &&
+        isValidSupportClient(incoming()) &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          isAdmin() ||
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'name', 'defaultBillingMode', 'notes', 'active', 'updatedAt'
+          ])
+        );
+      allow delete: if canAccessSupport() && isValidId(clientId) && (existing().ownerId == request.auth.uid || isAdmin());
+    }
+
+    match /users/{userId} {
+      allow get: if isTeamMember() && isValidId(userId) && (request.auth.uid == userId || isAdmin());
+      allow list: if false;
+      allow create: if isTeamMember() &&
+        isValidId(userId) &&
+        request.auth.uid == userId &&
+        isValidUserProfile(incoming()) &&
+        incoming().ownerId == userId &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isTeamMember() &&
+        isValidId(userId) &&
+        isValidUserProfile(incoming()) &&
+        (request.auth.uid == userId || isAdmin()) &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'displayName', 'defaultReminderEmail', 'defaultDaysBefore',
+          'emailEnabled', 'pushEnabled', 'updatedAt'
+        ]);
+      allow delete: if false;
+    }
+
+    match /vehicles/{vehicleId} {
+      allow get: if canAccessFleet() && isValidId(vehicleId);
+      allow list: if canAccessFleet();
+      allow create: if canAccessFleet() &&
+        isValidId(vehicleId) &&
+        isValidVehicle(incoming()) &&
+        incoming().ownerId == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if canAccessFleet() &&
+        isValidId(vehicleId) &&
+        isValidVehicle(incoming()) &&
+        (existing().status != 'archived' || isAdmin()) &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          isAdmin() ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['currentMileage', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'currentMileage', 'oilLastDate', 'oilNextDate', 'oilLastMileage',
+            'oilIntervalKm', 'oilNextMileage', 'updatedAt'
+          ]) ||
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'inspectionLastDate', 'inspectionNextDate', 'inspectionStation', 'updatedAt'
+          ]) ||
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'insuranceProvider', 'insurancePolicyNumber', 'insuranceScope',
+            'insuranceStartDate', 'insuranceNextDate', 'insuranceCostPln', 'updatedAt'
+          ]) ||
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'driverEmail', 'emailReminderEnabled', 'pushReminderEnabled',
+            'reminderDaysBefore', 'oilReminderKmBefore', 'additionalNotifyEmail', 'updatedAt'
+          ]) ||
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'plateNumber', 'make', 'model', 'year', 'vin', 'fuelType', 'color', 'bodyType',
+            'driverName', 'driverEmail', 'department', 'currentMileage',
+            'oilLastDate', 'oilNextDate', 'oilLastMileage', 'oilIntervalKm', 'oilNextMileage',
+            'inspectionLastDate', 'inspectionNextDate', 'inspectionStation',
+            'insuranceProvider', 'insurancePolicyNumber', 'insuranceScope',
+            'insuranceStartDate', 'insuranceNextDate', 'insuranceCostPln',
+            'emailReminderEnabled', 'pushReminderEnabled', 'reminderDaysBefore',
+            'oilReminderKmBefore', 'additionalNotifyEmail', 'status', 'notes', 'updatedAt'
+          ])
+        );
+      allow delete: if canAccessFleet() && isValidId(vehicleId) && (existing().ownerId == request.auth.uid || isAdmin());
+
+      match /serviceLogs/{logId} {
+        allow get: if canAccessFleet() && isValidId(vehicleId) && isValidId(logId) && vehicleExists(vehicleId);
+        allow list: if canAccessFleet() && isValidId(vehicleId);
+        allow create: if canAccessFleet() &&
+          isValidId(vehicleId) &&
+          isValidId(logId) &&
+          isValidServiceLog(incoming(), vehicleId) &&
+          incoming().ownerId == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          vehicleExists(vehicleId);
+        allow update: if false;
+        allow delete: if canAccessFleet() && isValidId(vehicleId) && isValidId(logId) &&
+          vehicleExists(vehicleId) &&
+          (existing().ownerId == request.auth.uid || isAdmin());
+      }
+    }
+
+    match /reminders/{reminderId} {
+      allow get: if canAccessFleet() && isValidId(reminderId);
+      allow list: if canAccessFleet();
+      allow create: if canAccessFleet() &&
+        isValidId(reminderId) &&
+        isValidReminder(incoming()) &&
+        incoming().ownerId == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        vehicleExists(incoming().vehicleId);
+      allow update: if false;
+      allow delete: if canAccessFleet() && isValidId(reminderId) && (existing().ownerId == request.auth.uid || isAdmin());
+    }
+
+    match /hikvisionOrders/{orderId} {
+      allow get: if canAccessHikvision() && isValidId(orderId);
+      allow list: if canAccessHikvision();
+      allow create: if canAccessHikvision() &&
+        isValidId(orderId) &&
+        isValidHikvisionOrder(incoming()) &&
+        incoming().ownerId == request.auth.uid &&
+        incoming().acceptedOnHikAt == null &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if canAccessHikvision() &&
+        isValidId(orderId) &&
+        isValidHikvisionOrder(incoming()) &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          isAdmin() ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['companyId', 'zdNumber', 'note', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['companyId', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['offerCode', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['offerSavedOnServer', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['pricesUpdatedInZd', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['acceptedOnHik', 'acceptedOnHikAt', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['sapNumber', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['sapAddedToZd', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['publicTrackingToken', 'updatedAt'])
+        );
+      allow delete: if canAccessHikvision() && isValidId(orderId) && (existing().ownerId == request.auth.uid || isAdmin());
+    }
+
+    match /publicOrderTrackers/{token} {
+      allow get: if isValidTrackerToken(token) && (resource.data.active == true || canAccessHikvision());
+      allow list: if false;
+      allow create: if canAccessHikvision() &&
+        isValidTrackerToken(token) &&
+        isValidPublicOrderTracker(incoming()) &&
+        incoming().ownerId == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        exists(/databases/$(database)/documents/hikvisionOrders/$(incoming().orderId));
+      allow update: if canAccessHikvision() &&
+        isValidTrackerToken(token) &&
+        isValidPublicOrderTracker(incoming()) &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().orderId == existing().orderId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          isAdmin() ||
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'zdNumber', 'publicLabel', 'currentStage', 'statusTitle',
+            'hasOfferCode', 'acceptedOnHik', 'hasSapNumber', 'completed', 'active', 'updatedAt'
+          ])
+        );
+      allow delete: if canAccessHikvision() && isValidTrackerToken(token);
+    }
+
+    match /moduleSettings/{settingId} {
+      allow get: if (canAccessHikvision() && settingId == 'hikvision') ||
+        (isAdmin() && settingId == 'backgroundReminders');
+      allow list: if false;
+      allow create: if (
+        canAccessHikvision() &&
+        settingId == 'hikvision' &&
+        isValidHikvisionSettings(incoming()) &&
+        incoming().ownerId == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time
+      ) || (
+        isAdmin() &&
+        settingId == 'backgroundReminders' &&
+        isValidBackgroundReminderSettings(incoming()) &&
+        incoming().ownerId == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time
+      );
+      allow update: if (
+        canAccessHikvision() &&
+        settingId == 'hikvision' &&
+        isValidHikvisionSettings(incoming()) &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          isAdmin() ||
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'bossEmail', 'hikPortalUrl', 'reminderIntervalHours', 'updatedAt'
+          ])
+        )
+      ) || (
+        isAdmin() &&
+        settingId == 'backgroundReminders' &&
+        isValidBackgroundReminderSettings(incoming()) &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'enabled', 'recipientEmail', 'ccEmail', 'intervalHours', 'sendHourLocal',
+          'includeFleet', 'includeInvoices', 'includeInspections', 'includeHikvision',
+          'includeSupportCalls', 'lastDispatchedAt', 'updatedAt'
+        ])
+      );
+      allow delete: if false;
+    }
+
+    match /recurringInvoices/{invoiceId} {
+      allow get: if canAccessInvoices() && isValidId(invoiceId);
+      allow list: if canAccessInvoices();
+      allow create: if canAccessInvoices() &&
+        isValidId(invoiceId) &&
+        isValidRecurringInvoice(incoming()) &&
+        incoming().ownerId == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if canAccessInvoices() &&
+        isValidId(invoiceId) &&
+        isValidRecurringInvoice(incoming()) &&
+        (existing().status != 'archived' || isAdmin()) &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          isAdmin() ||
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'lastIssuedDate', 'nextDueDate', 'lastInvoiceNumber', 'updatedAt'
+          ]) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'companyId', 'clientName', 'title', 'contractNumber', 'invoiceCategory', 'billingCycle',
+            'netAmountPln', 'monthlySupportHoursLimit', 'lastIssuedDate', 'nextDueDate', 'reminderDaysBefore',
+            'lastInvoiceNumber', 'status', 'notes', 'updatedAt'
+          ])
+        );
+      allow delete: if canAccessInvoices() && isValidId(invoiceId) && (existing().ownerId == request.auth.uid || isAdmin());
+    }
+
+    match /serviceInspections/{inspectionId} {
+      allow get: if canAccessInspections() && isValidId(inspectionId);
+      allow list: if canAccessInspections();
+      allow create: if canAccessInspections() &&
+        isValidId(inspectionId) &&
+        isValidServiceInspection(incoming()) &&
+        incoming().ownerId == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if canAccessInspections() &&
+        isValidId(inspectionId) &&
+        isValidServiceInspection(incoming()) &&
+        ((existing().status != 'archived' && existing().status != 'completed_once') || isAdmin()) &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          isAdmin() ||
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'lastCompletedDate', 'nextDueDate', 'status', 'notes', 'updatedAt'
+          ]) ||
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'companyId', 'clientName', 'siteAddress', 'systemScope', 'billingType', 'contractNumber',
+            'priceNetPln', 'intervalMonths', 'lastCompletedDate', 'nextDueDate',
+            'assignedTechnician', 'reminderDaysBefore', 'status', 'notes', 'updatedAt'
+          ])
+        );
+      allow delete: if canAccessInspections() && isValidId(inspectionId) && (existing().ownerId == request.auth.uid || isAdmin());
+    }
+
+    match /supportLogs/{logId} {
+      allow get: if canAccessSupport() && isValidId(logId);
+      allow list: if canAccessSupport();
+      allow create: if canAccessSupport() &&
+        isValidId(logId) &&
+        isValidSupportLog(incoming()) &&
+        incoming().ownerId == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if canAccessSupport() &&
+        isValidId(logId) &&
+        isValidSupportLog(incoming()) &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          isAdmin() ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'companyId', 'clientName', 'date', 'hours', 'category', 'billingMode',
+            'employeeName', 'description', 'ticketRef',
+            'startTime', 'endTime', 'requestDate', 'status', 'meetingUrl', 'sourceEmailSnippet',
+            'updatedAt'
+          ])
+        );
+      allow delete: if canAccessSupport() && isValidId(logId) && (existing().ownerId == request.auth.uid || isAdmin());
+    }
+
+    match /salesOffers/{offerId} {
+      allow get: if canAccessSales() && isValidId(offerId);
+      allow list: if canAccessSales();
+      allow create: if canAccessSales() &&
+        isValidId(offerId) &&
+        isValidSalesOffer(incoming()) &&
+        incoming().ownerId == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if canAccessSales() &&
+        isValidId(offerId) &&
+        isValidSalesOffer(incoming()) &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          isAdmin() ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'companyId', 'refNumber', 'revisionNumber', 'revisionDescription', 'documentDate', 'validDays',
+            'status', 'clientName', 'clientDetails', 'clientEmail', 'siteName',
+            'installationType', 'systemName', 'manufacturerCountry', 'preparedBy',
+            'installationMaterialsNet', 'cablingWorkNet', 'mountingWorkNet',
+            'commissioningWorkNet', 'trainingNet', 'designDocsNet', 'asBuiltDocsNet',
+            'equipmentTotalNet', 'totalNet', 'equipmentItems',
+            'commercialTerms', 'internalNotes', 'updatedAt'
+          ])
+        );
+      allow delete: if canAccessSales() && isValidId(offerId) && (existing().ownerId == request.auth.uid || isAdmin());
+    }
+
+    match /offerCatalog/{itemId} {
+      allow get: if canAccessSales() && isValidId(itemId);
+      allow list: if canAccessSales();
+      allow create: if canAccessSales() &&
+        isValidId(itemId) &&
+        isValidOfferCatalogItem(incoming()) &&
+        incoming().ownerId == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if canAccessSales() &&
+        isValidId(itemId) &&
+        isValidOfferCatalogItem(incoming()) &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          isAdmin() ||
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'category', 'symbol', 'description', 'unitPriceNet', 'manufacturer', 'updatedAt'
+          ])
+        );
+      allow delete: if canAccessSales() && isValidId(itemId) && (existing().ownerId == request.auth.uid || isAdmin());
+    }
+
+    match /companies/{companyId} {
+      allow get: if isTeamMember() && isValidId(companyId);
+      allow list: if isTeamMember();
+      allow create: if canAccessCompanies() &&
+        isValidId(companyId) &&
+        isValidCompanyRecord(incoming()) &&
+        incoming().ownerId == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if canAccessCompanies() &&
+        isValidId(companyId) &&
+        isValidCompanyRecord(incoming()) &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          isAdmin() ||
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'companyName', 'nip', 'companyAddress', 'functionalEmail',
+            'contractType', 'slaNotes', 'sites', 'active', 'updatedAt'
+          ])
+        );
+      allow delete: if canAccessCompanies() && isValidId(companyId) && (existing().ownerId == request.auth.uid || isAdmin());
+    }
+
+    match /auditLogs/{logId} {
+      allow get: if isAdmin() && isValidId(logId);
+      allow list: if isAdmin();
+      allow create: if isTeamMember() &&
+        isValidId(logId) &&
+        isValidAuditLog(incoming()) &&
+        incoming().actorUid == request.auth.uid &&
+        incoming().actorEmail == request.auth.token.email.lower() &&
+        incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if false;
+    }
+
+    match /foreignPackages/{packageId} {
+      allow get: if canAccessPackages() && isValidId(packageId);
+      allow list: if canAccessPackages();
+      allow create: if canAccessPackages() &&
+        isValidId(packageId) &&
+        isValidForeignPackage(incoming()) &&
+        incoming().ownerId == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if canAccessPackages() &&
+        isValidId(packageId) &&
+        isValidForeignPackage(incoming()) &&
+        (existing().status != 'archived' || isAdmin()) &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          isAdmin() ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'companyId', 'shipmentDate', 'direction', 'trackingNumber', 'referenceCode',
+            'carrier', 'country', 'partnerName', 'packageCount', 'packagingType',
+            'grossWeightKg', 'netProductWeightKg', 'packagingWeightKg',
+            'status', 'notes', 'recordedBy', 'updatedAt'
+          ])
+        );
+      allow delete: if canAccessPackages() && isValidId(packageId) && (existing().ownerId == request.auth.uid || isAdmin());
+    }
+  }
+}

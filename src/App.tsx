@@ -1,0 +1,3062 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  BellRing,
+  Briefcase,
+  Building2,
+  CalendarClock,
+  Car,
+  Check,
+  ChevronDown,
+  ClipboardCheck,
+  Clock,
+  FileText,
+  LayoutDashboard,
+  LayoutGrid,
+  LogOut,
+  Menu,
+  Package,
+  PanelLeftClose,
+  PanelLeftOpen,
+  Plus,
+  Scale,
+  Search,
+  Settings,
+  Video,
+  X,
+} from 'lucide-react';
+import { AccessGateScreen } from './components/AccessGateScreen';
+import { AdminHomeView, type AdminNavigationTarget } from './components/AdminHomeView';
+import { CompaniesDirectoryView } from './components/CompaniesDirectoryView';
+import { DashboardView } from './components/DashboardView';
+import { EmailConfirmModal, type EmailDraftItem } from './components/EmailConfirmModal';
+import { EmailPreviewModal } from './components/EmailPreviewModal';
+import { FleetTableView } from './components/FleetTableView';
+import {
+  ForeignPackagesView,
+  type PackageTabFilter,
+} from './components/ForeignPackagesView';
+import { GlobalSearchModal } from './components/GlobalSearchModal';
+import {
+  HikvisionOrdersView,
+  type HikvisionTabFilter,
+} from './components/HikvisionOrdersView';
+import { LoginScreen } from './components/LoginScreen';
+import {
+  NotificationsView,
+  type BulkFleetReminderPatch,
+} from './components/NotificationsView';
+import { PublicOrderTrackerView } from './components/PublicOrderTrackerView';
+import {
+  RecurringInvoicesView,
+  type InvoiceCategoryFilter,
+} from './components/RecurringInvoicesView';
+import { SalesOffersView, type SalesSubView } from './components/SalesOffersView';
+import {
+  ServiceInspectionsView,
+  type InspectionBillingFilter,
+} from './components/ServiceInspectionsView';
+import { SettingsView } from './components/SettingsView';
+import { SupportHoursView, type SupportSubView } from './components/SupportHoursView';
+import { TimelineView } from './components/TimelineView';
+import { VehicleDetailDrawer } from './components/VehicleDetailDrawer';
+import { VehicleModal } from './components/VehicleModal';
+import { useAdminModulesData } from './hooks/useAdminModulesData';
+import { useAuditLogs } from './hooks/useAuditLogs';
+import { useAuthSession } from './hooks/useAuthSession';
+import { useFleetData } from './hooks/useFleetData';
+import {
+  getRoleModulePermissions,
+  getRoleShortTag,
+  useTeamAccess,
+} from './hooks/useTeamAccess';
+import {
+  buildBackgroundDigestItems,
+  fetchBackgroundReminderStatus,
+  syncBackgroundReminderSchedule,
+  triggerBackgroundReminderNow,
+} from './services/backgroundReminderService';
+import { buildAdminReminderEmailHtml, sendEmailViaGmail } from './services/gmailService';
+import {
+  buildReminderPayload,
+  dispatchVehiclePushReminder,
+  fetchNotificationConfig,
+  registerWebPush,
+} from './services/notificationService';
+import type {
+  AuthorizedMemberRole,
+  BackgroundReminderServerStatus,
+  BackgroundReminderSettings,
+  CompanyRecord,
+  CompanySite,
+  HikvisionOrder,
+  RecurringInvoice,
+  SalesOffer,
+  ServiceInspection,
+  SupportLog,
+} from './types/admin';
+import type {
+  DeliveryStatus,
+  NotificationServerConfig,
+  ReminderType,
+  Vehicle,
+  VehicleFormData,
+} from './types/fleet';
+import {
+  evaluateDateUrgency,
+  formatHours,
+  getBillingCycleLabel,
+  getCurrentMonthKey,
+  getInspectionBillingLabel,
+  getInvoiceCategoryLabel,
+  getMeetingPlatformLabel,
+  getMinutesUntilSupportLogStart,
+  isHikvisionOrderActive,
+  isHikvisionOrderWatchOnHik,
+  isSafeHttpUrl,
+  normalizeLegacyTestEmail,
+  playCallAlertChime,
+  resolveProfileDisplayName,
+} from './utils/adminUtils';
+import {
+  collectFleetDeadlines,
+  formatKm,
+  formatNumberPl,
+  formatPlDate,
+  formatPln,
+} from './utils/fleetUtils';
+import { computeSalesOfferTotals, formatOfferPln } from './utils/offerUtils';
+
+type NavTab = 'home' | AdminNavigationTarget;
+
+type ModuleGroupKey =
+  | 'fleet'
+  | 'hikvision'
+  | 'sales'
+  | 'invoices'
+  | 'inspections'
+  | 'support'
+  | 'packages';
+
+const VALID_NAV_TABS: readonly NavTab[] = [
+  'home',
+  'fleet-dashboard',
+  'fleet-vehicles',
+  'fleet-timeline',
+  'fleet-notifications',
+  'hikvision-active',
+  'hikvision-watch',
+  'hikvision-completed',
+  'sales-all',
+  'sales-drafts',
+  'sales-sent',
+  'sales-accepted',
+  'sales-catalog',
+  'companies',
+  'invoices-all',
+  'invoices-urgent',
+  'invoices-service',
+  'invoices-periodic',
+  'inspections-all',
+  'inspections-urgent',
+  'inspections-completed',
+  'inspections-paid',
+  'inspections-contract',
+  'support-list',
+  'support-calendar',
+  'support-planned',
+  'support-clients',
+  'packages-all',
+  'packages-export',
+  'packages-import',
+  'packages-archived',
+  'settings',
+];
+
+function readNavTabFromHash(): NavTab {
+  if (typeof window === 'undefined') return 'home';
+  const raw = window.location.hash.replace(/^#\/?/, '').trim();
+  if ((VALID_NAV_TABS as readonly string[]).includes(raw)) {
+    return raw as NavTab;
+  }
+  return 'home';
+}
+
+function getGroupForNavTab(tab: NavTab): ModuleGroupKey | null {
+  if (tab.startsWith('fleet-')) return 'fleet';
+  if (tab.startsWith('hikvision-')) return 'hikvision';
+  if (tab.startsWith('sales-')) return 'sales';
+  if (tab.startsWith('invoices-')) return 'invoices';
+  if (tab.startsWith('inspections-')) return 'inspections';
+  if (tab.startsWith('support-')) return 'support';
+  if (tab.startsWith('packages-')) return 'packages';
+  return null;
+}
+
+interface SidebarNavItem {
+  id: NavTab;
+  label: string;
+  icon: typeof LayoutGrid;
+  isActive: boolean;
+  badgeText?: string | number;
+  badgeUrgent?: boolean;
+}
+
+interface SidebarSection {
+  key: string;
+  title: string;
+  items: SidebarNavItem[];
+}
+
+interface PendingFleetBatchItem {
+  vehicle: Vehicle;
+  reminderType: ReminderType;
+  draft: EmailDraftItem;
+  dueDate: string;
+}
+
+interface ActiveCallAlert {
+  log: SupportLog;
+  minutesRemaining: number;
+  isTest?: boolean;
+}
+
+export default function App() {
+  const publicTrackToken = useMemo(() => {
+    if (typeof window === 'undefined') return null;
+    const param = new URLSearchParams(window.location.search).get('track');
+    return param && param.trim() ? param.trim() : null;
+  }, []);
+
+  if (publicTrackToken) {
+    return <PublicOrderTrackerView token={publicTrackToken} />;
+  }
+
+  return <AuthenticatedApp />;
+}
+
+function AuthenticatedApp() {
+  const {
+    user,
+    authReady,
+    authTick,
+    authError,
+    gmailConnected,
+    gmailSenderEmail,
+    clearAuthError,
+    signInWithGoogle,
+    connectGmailAccount,
+    disconnectGmailAccount,
+    signInWithEmail,
+    registerWithEmail,
+    sendPasswordReset,
+    resendVerificationEmail,
+    refreshAuthUser,
+    logout,
+  } = useAuthSession();
+
+  const {
+    accessStatus,
+    memberRole,
+    isAdmin,
+    rolePermissions,
+    members,
+    loadingMembers,
+    addAuthorizedMember,
+    updateAuthorizedMember,
+    removeAuthorizedMember,
+  } = useTeamAccess(user, authReady, authTick);
+
+  // Admin-only team view preview switcher (lets Management inspect every team's exact workspace)
+  const [previewRole, setPreviewRole] = useState<AuthorizedMemberRole | null>(null);
+  const effectiveRole: AuthorizedMemberRole = isAdmin && previewRole ? previewRole : memberRole;
+  const effectivePermissions = useMemo(
+    () => getRoleModulePermissions(effectiveRole),
+    [effectiveRole]
+  );
+
+  const canAccessWorkspace = accessStatus === 'authorized';
+
+  const {
+    profile,
+    vehicles,
+    reminders,
+    loadingVehicles,
+    loadingReminders,
+    hasMoreReminders,
+    loadMoreReminders,
+    createVehicle,
+    updateVehicle,
+    updateOdometer,
+    updateVehicleReminderSettings,
+    bulkUpdateVehicleReminders,
+    completeServiceEvent,
+    deleteVehicle,
+    logReminderDispatch,
+    deleteReminderLog,
+    updateUserPreferences,
+    seedSampleFleet,
+  } = useFleetData(user, authReady, canAccessWorkspace, rolePermissions.canAccessFleet);
+
+  const defaultEmployeeName = useMemo(
+    () =>
+      resolveProfileDisplayName({
+        profileDisplayName: profile?.displayName,
+        authDisplayName: user?.displayName,
+        email: user?.email,
+        isAdmin,
+      }),
+    [profile?.displayName, user?.displayName, user?.email, isAdmin]
+  );
+
+  const {
+    hikvisionOrders,
+    hikvisionSettings,
+    backgroundReminderSettings,
+    recurringInvoices,
+    serviceInspections,
+    supportLogs,
+    hasMoreSupportLogs,
+    loadMoreSupportLogs,
+    supportClients,
+    salesOffers,
+    offerCatalog,
+    companies,
+    foreignPackages,
+    loadingHikvision,
+    loadingInvoices,
+    loadingInspections,
+    loadingSupport,
+    loadingSupportClients,
+    loadingSalesOffers,
+    loadingOfferCatalog,
+    loadingCompanies,
+    loadingPackages,
+    createHikvisionOrder,
+    patchHikvisionOrder,
+    enablePublicOrderTracking,
+    revokePublicOrderTracking,
+    deleteHikvisionOrder,
+    saveHikvisionSettings,
+    saveBackgroundReminderSettings,
+    seedSampleHikvisionOrders,
+    createRecurringInvoice,
+    updateRecurringInvoice,
+    markInvoiceIssued,
+    deleteRecurringInvoice,
+    seedSampleInvoices,
+    createServiceInspection,
+    updateServiceInspection,
+    markInspectionCompleted,
+    deleteServiceInspection,
+    seedSampleInspections,
+    createSupportLog,
+    updateSupportLog,
+    updateSupportLogStatus,
+    deleteSupportLog,
+    seedSampleSupportLogs,
+    createSupportClient,
+    updateSupportClient,
+    deleteSupportClient,
+    createSalesOffer,
+    updateSalesOffer,
+    updateSalesOfferStatus,
+    duplicateOfferAsRevision,
+    deleteSalesOffer,
+    seedSampleSalesOffer,
+    createOfferCatalogItem,
+    updateOfferCatalogItem,
+    deleteOfferCatalogItem,
+    createCompanyRecord,
+    updateCompanyRecord,
+    deleteCompanyRecord,
+    seedSampleCompanies,
+    createForeignPackage,
+    updateForeignPackage,
+    updateForeignPackageStatus,
+    deleteForeignPackage,
+    seedSampleForeignPackages,
+  } = useAdminModulesData(
+    user,
+    authReady,
+    canAccessWorkspace,
+    defaultEmployeeName,
+    rolePermissions,
+    isAdmin
+  );
+
+  const [activeTab, setActiveTab] = useState<NavTab>(() => readNavTabFromHash());
+  const {
+    auditLogs,
+    loadingAuditLogs,
+    hasMoreAuditLogs,
+    loadMoreAuditLogs,
+  } = useAuditLogs(canAccessWorkspace && isAdmin && !previewRole && activeTab === 'settings');
+
+  const [backgroundStatus, setBackgroundStatus] =
+    useState<BackgroundReminderServerStatus | null>(null);
+
+  const backgroundDigestItems = useMemo(
+    () =>
+      buildBackgroundDigestItems({
+        settings: backgroundReminderSettings,
+        vehicles,
+        hikvisionOrders,
+        recurringInvoices,
+        serviceInspections,
+        supportLogs,
+      }),
+    [
+      backgroundReminderSettings,
+      vehicles,
+      hikvisionOrders,
+      recurringInvoices,
+      serviceInspections,
+      supportLogs,
+    ]
+  );
+
+  useEffect(() => {
+    if (!canAccessWorkspace || !isAdmin || activeTab !== 'settings') return;
+    fetchBackgroundReminderStatus()
+      .then((status) => {
+        if (status) setBackgroundStatus(status);
+      })
+      .catch(() => {
+        // Optional background status fetch
+      });
+  }, [canAccessWorkspace, isAdmin, activeTab]);
+
+  useEffect(() => {
+    if (
+      !canAccessWorkspace ||
+      !isAdmin ||
+      !backgroundReminderSettings.enabled ||
+      !backgroundReminderSettings.recipientEmail.trim()
+    ) {
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      syncBackgroundReminderSchedule(backgroundReminderSettings, backgroundDigestItems)
+        .then((status) => {
+          if (status) setBackgroundStatus(status);
+        })
+        .catch(() => {
+          // Silent background sync retry on next change
+        });
+    }, 900);
+    return () => window.clearTimeout(timer);
+  }, [canAccessWorkspace, isAdmin, backgroundReminderSettings, backgroundDigestItems]);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    return window.localStorage.getItem('add_panel_sidebar_collapsed') === '1';
+  });
+  const toggleSidebarCollapsed = () => {
+    setSidebarCollapsed((prev) => {
+      const next = !prev;
+      if (typeof window !== 'undefined') {
+        window.localStorage.setItem('add_panel_sidebar_collapsed', next ? '1' : '0');
+      }
+      return next;
+    });
+  };
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [quickCreateOpen, setQuickCreateOpen] = useState(false);
+  const [globalSearchOpen, setGlobalSearchOpen] = useState(false);
+  const quickCreateRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const handleGlobalShortcut = (event: KeyboardEvent) => {
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
+        event.preventDefault();
+        setQuickCreateOpen(false);
+        setGlobalSearchOpen((prev) => !prev);
+      }
+    };
+    window.addEventListener('keydown', handleGlobalShortcut);
+    return () => window.removeEventListener('keydown', handleGlobalShortcut);
+  }, []);
+
+  useEffect(() => {
+    if (!quickCreateOpen) return;
+    const handlePointerDown = (event: MouseEvent) => {
+      if (quickCreateRef.current && !quickCreateRef.current.contains(event.target as Node)) {
+        setQuickCreateOpen(false);
+      }
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setQuickCreateOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handlePointerDown);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [quickCreateOpen]);
+
+  const [vehicleModalOpen, setVehicleModalOpen] = useState(false);
+  const [editingVehicle, setEditingVehicle] = useState<Vehicle | null>(null);
+  const [selectedVehicleId, setSelectedVehicleId] = useState<string | null>(null);
+  const [selectedCompany360Id, setSelectedCompany360Id] = useState<string | null>(null);
+
+  // Contextual create modal triggers for operational modules
+  const [hikvisionCreateTrigger, setHikvisionCreateTrigger] = useState(0);
+  const [salesOfferCreateTrigger, setSalesOfferCreateTrigger] = useState(0);
+  const [salesCatalogCreateTrigger, setSalesCatalogCreateTrigger] = useState(0);
+  const [companiesCreateTrigger, setCompaniesCreateTrigger] = useState(0);
+  const [invoiceCreateTrigger, setInvoiceCreateTrigger] = useState(0);
+  const [inspectionCreateTrigger, setInspectionCreateTrigger] = useState(0);
+  const [supportFocusAddTrigger, setSupportFocusAddTrigger] = useState(0);
+  const [packagesCreateTrigger, setPackagesCreateTrigger] = useState(0);
+
+  // Cross-module handoff: Companies & Sites -> New Sales Offer
+  const [prefillOfferFromCompany, setPrefillOfferFromCompany] = useState<{
+    company: CompanyRecord;
+    site?: CompanySite;
+    trigger: number;
+  } | null>(null);
+
+  const [serverConfig, setServerConfig] = useState<NotificationServerConfig | null>(null);
+  const [pushPermission, setPushPermission] = useState<NotificationPermission | 'unsupported'>(() =>
+    typeof window !== 'undefined' && 'Notification' in window
+      ? Notification.permission
+      : 'unsupported'
+  );
+  const [pushNote, setPushNote] = useState<string | null>(null);
+
+  const [busyAction, setBusyAction] = useState<string | null>(null);
+  const [seeding, setSeeding] = useState(false);
+  const [seedingModule, setSeedingModule] = useState<string | null>(null);
+  const [sendingBatch, setSendingBatch] = useState(false);
+
+  // Global 10-minute pre-call alert state (Support Punkt 2)
+  const [callAlertsEnabled, setCallAlertsEnabled] = useState<boolean>(true);
+  const [activeCallAlerts, setActiveCallAlerts] = useState<ActiveCallAlert[]>([]);
+  const dismissedAlertIdsRef = useRef<Set<string>>(new Set());
+  const soundPlayedAlertIdsRef = useRef<Set<string>>(new Set());
+
+  // Global Gmail Confirmation Modal state (mandatory explicit confirmation before sending)
+  const [emailModalOpen, setEmailModalOpen] = useState(false);
+  const [emailModalMode, setEmailModalMode] = useState<'single' | 'batch'>('single');
+  const [singleEmailDraft, setSingleEmailDraft] = useState<EmailDraftItem | null>(null);
+  const [singleEmailContext, setSingleEmailContext] = useState<{
+    fleetVehicle?: Vehicle;
+    fleetReminderType?: ReminderType;
+    dueDate?: string;
+  } | null>(null);
+  const [pendingBatchItems, setPendingBatchItems] = useState<PendingFleetBatchItem[]>([]);
+  const [sendingEmailModal, setSendingEmailModal] = useState(false);
+
+  const [toast, setToast] = useState<{ text: string; tone: 'info' | 'error' } | null>(null);
+  const [emailPreview, setEmailPreview] = useState<{
+    open: boolean;
+    recipient: string;
+    subject: string;
+    deliveryStatus: DeliveryStatus;
+    htmlPreview?: string;
+    messageText?: string;
+    note?: string;
+  }>({
+    open: false,
+    recipient: '',
+    subject: '',
+    deliveryStatus: 'preview_logged',
+  });
+
+  const showToast = useCallback((text: string, tone: 'info' | 'error' = 'info') => {
+    setToast({ text, tone });
+    setTimeout(() => {
+      setToast((curr) => (curr?.text === text ? null : curr));
+    }, 5000);
+  }, []);
+
+  useEffect(() => {
+    if (!user) return;
+    fetchNotificationConfig()
+      .then(setServerConfig)
+      .catch(() => {
+        // Server config is optional when using Gmail API
+      });
+  }, [user]);
+
+  // Global 10-minute pre-call alert watcher
+  useEffect(() => {
+    if (!canAccessWorkspace || !callAlertsEnabled) {
+      setActiveCallAlerts((prev) => prev.filter((a) => a.isTest));
+      return;
+    }
+
+    const checkUpcomingCalls = () => {
+      const now = new Date();
+      const matched: ActiveCallAlert[] = [];
+
+      for (const log of supportLogs) {
+        if (log.status !== 'planned') continue;
+        if (dismissedAlertIdsRef.current.has(log.id)) continue;
+        const mins = getMinutesUntilSupportLogStart(log, now);
+        if (mins !== null && mins <= 10 && mins >= -15) {
+          matched.push({ log, minutesRemaining: mins });
+          if (!soundPlayedAlertIdsRef.current.has(log.id)) {
+            soundPlayedAlertIdsRef.current.add(log.id);
+            playCallAlertChime();
+            if (
+              typeof window !== 'undefined' &&
+              'Notification' in window &&
+              Notification.permission === 'granted'
+            ) {
+              try {
+                const whenText =
+                  mins <= 0 ? 'Rozpoczyna się teraz' : `Za ${mins} min (${log.startTime})`;
+                new Notification(`Call support: ${log.clientName} — ${whenText}`, {
+                  body: log.description,
+                  icon: '/assets/aistudio/logo_add_79e45cd0.svg',
+                  tag: `add-support-call-${log.id}`,
+                });
+              } catch {
+                // Browser notification may be blocked in embedded iframe
+              }
+            }
+          }
+        }
+      }
+
+      setActiveCallAlerts((prev) => {
+        const preservedTest = prev.filter((a) => a.isTest);
+        return [...preservedTest, ...matched];
+      });
+    };
+
+    checkUpcomingCalls();
+    const timer = window.setInterval(checkUpcomingCalls, 30000);
+    return () => window.clearInterval(timer);
+  }, [canAccessWorkspace, callAlertsEnabled, supportLogs]);
+
+  const handleTestCallAlert = useCallback(() => {
+    playCallAlertChime();
+    const nextPlanned = supportLogs.find((l) => l.status === 'planned');
+    const demoLog: SupportLog = nextPlanned || {
+      id: '__test_call_alert__',
+      clientName: supportClients[0]?.name || 'Rockwell',
+      date: new Date().toISOString().slice(0, 10),
+      hours: 1,
+      startTime: '10:00',
+      endTime: '11:00',
+      status: 'planned',
+      meetingUrl: '',
+      category: 'remote',
+      billingMode: 'contract',
+      employeeName: defaultEmployeeName,
+      description: 'Testowy alert — tak wygląda przypomnienie 10 minut przed zaplanowanym callem.',
+      ticketRef: '',
+      ownerId: '',
+    };
+    setActiveCallAlerts((prev) => [
+      { log: demoLog, minutesRemaining: 10, isTest: true },
+      ...prev.filter((a) => !a.isTest && a.log.id !== demoLog.id),
+    ]);
+    showToast('Odtworzono testowy alert przed callem.');
+  }, [supportLogs, supportClients, defaultEmployeeName, showToast]);
+
+  const handleDismissCallAlert = (logId: string, isTest?: boolean) => {
+    if (!isTest) {
+      dismissedAlertIdsRef.current.add(logId);
+    }
+    setActiveCallAlerts((prev) =>
+      prev.filter((a) => !(a.log.id === logId && Boolean(a.isTest) === Boolean(isTest)))
+    );
+  };
+
+  const selectedVehicle = useMemo(
+    () => vehicles.find((v) => v.id === selectedVehicleId) || null,
+    [vehicles, selectedVehicleId]
+  );
+
+  // Live sidebar numeric indicators across modules
+  const urgentDeadlinesCount = useMemo(
+    () => collectFleetDeadlines(vehicles).filter((d) => d.urgency !== 'ok').length,
+    [vehicles]
+  );
+
+  const activeHikOrdersCount = useMemo(
+    () => hikvisionOrders.filter(isHikvisionOrderActive).length,
+    [hikvisionOrders]
+  );
+  const watchHikOrdersCount = useMemo(
+    () => hikvisionOrders.filter(isHikvisionOrderWatchOnHik).length,
+    [hikvisionOrders]
+  );
+
+  const urgentInvoicesCount = useMemo(
+    () =>
+      recurringInvoices.filter(
+        (inv) =>
+          inv.status === 'active' &&
+          evaluateDateUrgency(inv.nextDueDate, inv.reminderDaysBefore).urgency !== 'ok'
+      ).length,
+    [recurringInvoices]
+  );
+
+  const urgentInspectionsCount = useMemo(
+    () =>
+      serviceInspections.filter(
+        (insp) =>
+          insp.status === 'active' &&
+          evaluateDateUrgency(insp.nextDueDate, insp.reminderDaysBefore).urgency !== 'ok'
+      ).length,
+    [serviceInspections]
+  );
+
+  const currentMonthSupportHours = useMemo(() => {
+    const month = getCurrentMonthKey();
+    return supportLogs
+      .filter((l) => l.date.startsWith(month))
+      .reduce((sum, l) => sum + (l.hours || 0), 0);
+  }, [supportLogs]);
+  const plannedSupportCount = useMemo(
+    () => supportLogs.filter((l) => l.status === 'planned').length,
+    [supportLogs]
+  );
+  const activeForeignPackagesCount = useMemo(
+    () => foreignPackages.filter((p) => p.status !== 'archived').length,
+    [foreignPackages]
+  );
+
+  const defaultEmail = normalizeLegacyTestEmail(
+    profile?.defaultReminderEmail || user?.email || ''
+  );
+
+  const activeGroupKey = getGroupForNavTab(activeTab);
+
+  // Flat 4-section / 9-item sidebar (zero nested accordions, fits without scrolling)
+  const sidebarSections: SidebarSection[] = useMemo(() => {
+    const sections: SidebarSection[] = [
+      {
+        key: 'main',
+        title: 'Główne',
+        items: [
+          {
+            id: 'home',
+            label: 'Pulpit',
+            icon: LayoutGrid,
+            isActive: activeTab === 'home',
+          },
+        ],
+      },
+      {
+        key: 'clients-sales',
+        title: 'Klienci i Sprzedaż',
+        items: [
+          ...(effectivePermissions.canAccessCompanies
+            ? [
+                {
+                  id: 'companies' as NavTab,
+                  label: 'Firmy i Obiekty (B2B)',
+                  icon: Building2,
+                  isActive: activeTab === 'companies',
+                  badgeText: companies.length > 0 ? companies.length : undefined,
+                },
+              ]
+            : []),
+          ...(effectivePermissions.canAccessSales
+            ? [
+                {
+                  id: 'sales-all' as NavTab,
+                  label: 'Oferty handlowe',
+                  icon: Briefcase,
+                  isActive: activeGroupKey === 'sales',
+                  badgeText: salesOffers.length > 0 ? salesOffers.length : undefined,
+                },
+              ]
+            : []),
+          ...(effectivePermissions.canAccessHikvision
+            ? [
+                {
+                  id: 'hikvision-active' as NavTab,
+                  label: 'Zamówienia Hikvision',
+                  icon: Package,
+                  isActive: activeGroupKey === 'hikvision',
+                  badgeText:
+                    watchHikOrdersCount > 0
+                      ? watchHikOrdersCount
+                      : activeHikOrdersCount > 0
+                        ? activeHikOrdersCount
+                        : undefined,
+                  badgeUrgent: watchHikOrdersCount > 0,
+                },
+              ]
+            : []),
+        ],
+      },
+      {
+        key: 'operations',
+        title: 'Operacje',
+        items: [
+          ...(effectivePermissions.canAccessInspections
+            ? [
+                {
+                  id: 'inspections-all' as NavTab,
+                  label: 'Przeglądy serwisowe',
+                  icon: ClipboardCheck,
+                  isActive: activeGroupKey === 'inspections',
+                  badgeText: urgentInspectionsCount > 0 ? urgentInspectionsCount : undefined,
+                  badgeUrgent: urgentInspectionsCount > 0,
+                },
+              ]
+            : []),
+          ...(effectivePermissions.canAccessSupport
+            ? [
+                {
+                  id: 'support-list' as NavTab,
+                  label: 'Wsparcie techniczne',
+                  icon: Clock,
+                  isActive: activeGroupKey === 'support',
+                  badgeText:
+                    plannedSupportCount > 0
+                      ? plannedSupportCount
+                      : currentMonthSupportHours > 0
+                        ? formatHours(currentMonthSupportHours)
+                        : undefined,
+                  badgeUrgent: plannedSupportCount > 0,
+                },
+              ]
+            : []),
+          ...(effectivePermissions.canAccessInvoices
+            ? [
+                {
+                  id: 'invoices-all' as NavTab,
+                  label: 'Dokumenty okresowe',
+                  icon: FileText,
+                  isActive: activeGroupKey === 'invoices',
+                  badgeText: urgentInvoicesCount > 0 ? urgentInvoicesCount : undefined,
+                  badgeUrgent: urgentInvoicesCount > 0,
+                },
+              ]
+            : []),
+          ...(effectivePermissions.canAccessFleet
+            ? [
+                {
+                  id: 'fleet-dashboard' as NavTab,
+                  label: 'Flota',
+                  icon: Car,
+                  isActive: activeGroupKey === 'fleet',
+                  badgeText: urgentDeadlinesCount > 0 ? urgentDeadlinesCount : undefined,
+                  badgeUrgent: urgentDeadlinesCount > 0,
+                },
+              ]
+            : []),
+          ...(effectivePermissions.canAccessPackages
+            ? [
+                {
+                  id: 'packages-all' as NavTab,
+                  label: 'Paczki zagraniczne',
+                  icon: Scale,
+                  isActive: activeGroupKey === 'packages',
+                  badgeText:
+                    activeForeignPackagesCount > 0 ? activeForeignPackagesCount : undefined,
+                },
+              ]
+            : []),
+        ],
+      },
+      {
+        key: 'system',
+        title: 'System',
+        items: [
+          {
+            id: 'settings',
+            label: 'Ustawienia',
+            icon: Settings,
+            isActive: activeTab === 'settings',
+          },
+        ],
+      },
+    ];
+
+    return sections.filter((section) => section.items.length > 0);
+  }, [
+    activeTab,
+    activeGroupKey,
+    effectivePermissions,
+    companies.length,
+    salesOffers.length,
+    watchHikOrdersCount,
+    activeHikOrdersCount,
+    urgentInspectionsCount,
+    plannedSupportCount,
+    currentMonthSupportHours,
+    urgentInvoicesCount,
+    urgentDeadlinesCount,
+    activeForeignPackagesCount,
+  ]);
+
+  const handleOpenAddModal = () => {
+    setEditingVehicle(null);
+    setVehicleModalOpen(true);
+  };
+
+  const handleOpenEditModal = (vehicle: Vehicle) => {
+    setEditingVehicle(vehicle);
+    setVehicleModalOpen(true);
+  };
+
+  const handleSaveVehicle = async (formData: VehicleFormData) => {
+    if (editingVehicle) {
+      await updateVehicle(editingVehicle.id, formData);
+      showToast(`Zaktualizowano pojazd ${formData.plateNumber}.`);
+    } else {
+      const id = await createVehicle(formData);
+      setSelectedVehicleId(id);
+      showToast(`Dodano pojazd ${formData.plateNumber} do floty ADD.`);
+    }
+  };
+
+  const handleSeedFleet = async () => {
+    setSeeding(true);
+    try {
+      const added = await seedSampleFleet();
+      showToast(
+        added > 0
+          ? `Dodano ${added} przykładowych pojazdów floty ADD.`
+          : 'Wszystkie przykładowe pojazdy ADD znajdują się już w rejestrze.'
+      );
+    } catch {
+      showToast('Nie udało się załadować danych przykładowych.', 'error');
+    } finally {
+      setSeeding(false);
+    }
+  };
+
+  const handleSeedHikvision = async () => {
+    setSeedingModule('hikvision');
+    try {
+      const added = await seedSampleHikvisionOrders();
+      showToast(
+        added > 0
+          ? `Dodano ${added} przykładowych zamówień Hikvision.`
+          : 'Przykładowe zamówienia Hikvision znajdują się już w rejestrze.'
+      );
+    } catch {
+      showToast('Nie udało się załadować przykładowych zamówień.', 'error');
+    } finally {
+      setSeedingModule(null);
+    }
+  };
+
+  const handleSeedInvoices = async () => {
+    setSeedingModule('invoices');
+    try {
+      const added = await seedSampleInvoices();
+      showToast(
+        added > 0
+          ? `Dodano ${added} przykładowych harmonogramów dokumentów.`
+          : 'Przykładowe harmonogramy znajdują się już w rejestrze.'
+      );
+    } catch {
+      showToast('Nie udało się załadować przykładowych dokumentów.', 'error');
+    } finally {
+      setSeedingModule(null);
+    }
+  };
+
+  const handleSeedInspections = async () => {
+    setSeedingModule('inspections');
+    try {
+      const added = await seedSampleInspections();
+      showToast(
+        added > 0
+          ? `Dodano ${added} przykładowych przeglądów serwisowych.`
+          : 'Przykładowe przeglądy serwisowe znajdują się już w rejestrze.'
+      );
+    } catch {
+      showToast('Nie udało się załadować przykładowych przeglądów.', 'error');
+    } finally {
+      setSeedingModule(null);
+    }
+  };
+
+  const handleSeedSupport = async () => {
+    setSeedingModule('support');
+    try {
+      const added = await seedSampleSupportLogs();
+      showToast(
+        added > 0
+          ? `Dodano ${added} przykładowych wpisów supportu.`
+          : 'Przykładowe wpisy supportu znajdują się już w ewidencji.'
+      );
+    } catch {
+      showToast('Nie udało się załadować przykładowych wpisów.', 'error');
+    } finally {
+      setSeedingModule(null);
+    }
+  };
+
+  const handleSeedForeignPackages = async () => {
+    setSeedingModule('packages');
+    try {
+      const added = await seedSampleForeignPackages();
+      showToast(
+        added > 0
+          ? `Dodano ${added} przykładowych paczek zagranicznych.`
+          : 'Przykładowe paczki zagraniczne znajdują się już w ewidencji.'
+      );
+    } catch {
+      showToast('Nie udało się załadować przykładowych paczek zagranicznych.', 'error');
+    } finally {
+      setSeedingModule(null);
+    }
+  };
+
+  const handleEnablePush = async () => {
+    let config = serverConfig;
+    if (!config) {
+      try {
+        config = await fetchNotificationConfig();
+        setServerConfig(config);
+      } catch {
+        // Fallback without VAPID key
+      }
+    }
+    const result = await registerWebPush(config?.vapidPublicKey || '', user?.uid);
+    setPushPermission(result.permission);
+    setPushNote(result.note);
+    showToast(result.note, result.permission === 'granted' ? 'info' : 'error');
+  };
+
+  const handleConnectGmailWithToast = useCallback(async () => {
+    const res = await connectGmailAccount();
+    showToast(`Połączono konto Gmail do wysyłki przypomnień: ${res.email}`);
+  }, [connectGmailAccount, showToast]);
+
+  // ============================================================================
+  // Gmail Draft Builders (All open EmailConfirmModal for explicit confirmation)
+  // ============================================================================
+
+  const buildFleetEmailDraft = useCallback(
+    (vehicle: Vehicle, type: ReminderType): { draft: EmailDraftItem; dueDate: string } => {
+      const payload = buildReminderPayload(vehicle, type);
+      const recipient = vehicle.driverEmail || vehicle.additionalNotifyEmail || defaultEmail;
+      const cc =
+        vehicle.additionalNotifyEmail && vehicle.additionalNotifyEmail !== recipient
+          ? vehicle.additionalNotifyEmail
+          : undefined;
+      const details: EmailDraftItem['details'] = [
+        { label: 'Pojazd', value: `${payload.vehicleLabel} (${vehicle.plateNumber})` },
+        { label: 'Kierowca', value: vehicle.driverName || 'Nieprzypisany' },
+        { label: 'Zdarzenie', value: payload.typeLabel },
+        { label: 'Termin', value: payload.dueDateFormatted, accent: true },
+      ];
+      if (type === 'oil') {
+        details.push({
+          label: 'Przebieg / Limit oleju',
+          value: `${formatKm(vehicle.currentMileage)} / ${formatKm(vehicle.oilNextMileage)}`,
+        });
+      }
+      return {
+        dueDate: payload.dueDateFormatted,
+        draft: {
+          to: recipient,
+          cc,
+          subject: payload.subject,
+          message: payload.message,
+          moduleLabel: 'Flota',
+          urgencyLabel: payload.urgencyLabel,
+          headline: `${payload.typeLabel} — ${vehicle.plateNumber}`,
+          details,
+        },
+      };
+    },
+    [defaultEmail]
+  );
+
+  const handleSendEmail = async (vehicle: Vehicle, type: ReminderType) => {
+    const { draft, dueDate } = buildFleetEmailDraft(vehicle, type);
+    setEmailModalMode('single');
+    setSingleEmailDraft(draft);
+    setSingleEmailContext({ fleetVehicle: vehicle, fleetReminderType: type, dueDate });
+    setEmailModalOpen(true);
+  };
+
+  const handleNotifyHikvisionBoss = (order: HikvisionOrder) => {
+    setEmailModalMode('single');
+    setSingleEmailContext(null);
+    setSingleEmailDraft({
+      to: hikvisionSettings.bossEmail || defaultEmail,
+      subject: `[${order.zdNumber}] Zaakceptowano na Hiku (${order.offerCode}) — czekamy na nr SAP`,
+      message: `Cześć,\n\nZamówienie dla ${order.zdNumber} (kod ${order.offerCode}) zostało zaakceptowane na stronie Hikvision.\nProsimy o przesłanie numeru SAP do dopisania w Subiekcie.`,
+      moduleLabel: 'Zamówienia Hikvision',
+      urgencyLabel: 'ZAAKCEPTOWANO NA HIKU — CZEKAMY NA NR SAP',
+      headline: `${order.zdNumber} (${order.offerCode})`,
+      details: [
+        { label: 'Numer ZD', value: order.zdNumber },
+        { label: 'Kod oferty Hika', value: order.offerCode || '—' },
+        ...(order.note ? [{ label: 'Notatka', value: order.note }] : []),
+        { label: 'Status', value: 'Zaakceptowano na Hiku — czekamy na numer SAP', accent: true },
+      ],
+    });
+    setEmailModalOpen(true);
+  };
+
+  const handleSendPublicTrackingLinkEmail = (
+    order: HikvisionOrder,
+    trackingUrl: string,
+    publicLabel: string
+  ) => {
+    setEmailModalMode('single');
+    setSingleEmailContext(null);
+    setSingleEmailDraft({
+      to: '',
+      subject: `Status realizacji zamówienia ${order.zdNumber}${publicLabel ? ` — ${publicLabel}` : ''}`,
+      message: `Dzień dobry,\n\nponiżej przesyłamy link do bieżącego podglądu postępu realizacji zamówienia ${order.zdNumber}${publicLabel ? ` (${publicLabel})` : ''}:\n\n${trackingUrl}\n\nStrona aktualizuje się automatycznie wraz z kolejnymi etapami realizacji (nie wymaga logowania).`,
+      moduleLabel: 'Zamówienia Hikvision',
+      urgencyLabel: 'LINK DO ŚLEDZENIA ZAMÓWIENIA',
+      headline: `Postęp realizacji — ${order.zdNumber}`,
+      details: [
+        { label: 'Numer zamówienia', value: order.zdNumber },
+        ...(publicLabel ? [{ label: 'Opis', value: publicLabel }] : []),
+        { label: 'Dostęp', value: 'Link tylko do odczytu (bez logowania)', accent: true },
+      ],
+      actionLink: {
+        label: 'Sprawdź aktualny status zamówienia',
+        url: trackingUrl,
+      },
+    });
+    setEmailModalOpen(true);
+  };
+
+  const handleOpenInvoiceEmail = (inv: RecurringInvoice) => {
+    const ev = evaluateDateUrgency(inv.nextDueDate, inv.reminderDaysBefore);
+    const dueFormatted = formatPlDate(inv.nextDueDate);
+    setEmailModalMode('single');
+    setSingleEmailContext(null);
+    setSingleEmailDraft({
+      to: defaultEmail,
+      subject: `[ADD Panel · Dokumenty okresowe] ${inv.clientName} — termin ${dueFormatted}`,
+      message: `Przypomnienie o wystawieniu dokumentu (${getInvoiceCategoryLabel(inv.invoiceCategory)}) dla klienta ${inv.clientName}.\n\nTytuł: ${inv.title}\nCykl: ${getBillingCycleLabel(inv.billingCycle)}\nKwota netto: ${formatPln(inv.netAmountPln)}\nPlanowany termin wystawienia: ${dueFormatted} (${ev.summaryText}).`,
+      moduleLabel: 'Dokumenty okresowe',
+      urgencyLabel:
+        ev.urgency === 'overdue'
+          ? 'PILNE — PO TERMINIE WYSTAWIENIA'
+          : ev.urgency === 'warning'
+            ? 'ZBLIŻAJĄCY SIĘ TERMIN WYSTAWIENIA'
+            : 'HARMONOGRAM DOKUMENTÓW',
+      headline: `${inv.clientName} — ${inv.title}`,
+      details: [
+        { label: 'Typ dokumentu', value: getInvoiceCategoryLabel(inv.invoiceCategory) },
+        { label: 'Cykl rozliczeniowy', value: getBillingCycleLabel(inv.billingCycle) },
+        { label: 'Kwota netto', value: formatPln(inv.netAmountPln) },
+        { label: 'Termin wystawienia', value: dueFormatted, accent: ev.urgency !== 'ok' },
+      ],
+    });
+    setEmailModalOpen(true);
+  };
+
+  const handleOpenInspectionEmail = (insp: ServiceInspection) => {
+    const ev = evaluateDateUrgency(insp.nextDueDate, insp.reminderDaysBefore);
+    const dueFormatted = formatPlDate(insp.nextDueDate);
+    setEmailModalMode('single');
+    setSingleEmailContext(null);
+    setSingleEmailDraft({
+      to: defaultEmail,
+      subject: `[ADD Panel · Przegląd serwisowy] ${insp.clientName} — termin ${dueFormatted}`,
+      message: `Przypomnienie o przeglądzie serwisowym dla klienta ${insp.clientName}${insp.siteAddress ? ` (${insp.siteAddress})` : ''}.\n\nZakres: ${insp.systemScope}\nRozliczenie: ${getInspectionBillingLabel(insp.billingType)}${insp.assignedTechnician ? `\nPrzypisany technik: ${insp.assignedTechnician}` : ''}\nTermin wykonania: ${dueFormatted} (${ev.summaryText}).`,
+      moduleLabel: 'Przeglądy serwisowe',
+      urgencyLabel:
+        ev.urgency === 'overdue'
+          ? 'PILNE — ZALEGŁY PRZEGLĄD'
+          : ev.urgency === 'warning'
+            ? 'ZBLIŻAJĄCY SIĘ PRZEGLĄD'
+            : 'HARMONOGRAM PRZEGLĄDU',
+      headline: `Przegląd serwisowy — ${insp.clientName}`,
+      details: [
+        { label: 'Zakres', value: insp.systemScope },
+        { label: 'Rozliczenie', value: getInspectionBillingLabel(insp.billingType) },
+        { label: 'Technik', value: insp.assignedTechnician || 'Do przydzielenia' },
+        { label: 'Termin przeglądu', value: dueFormatted, accent: ev.urgency !== 'ok' },
+      ],
+    });
+    setEmailModalOpen(true);
+  };
+
+  const handleOpenSupportEmail = (log: SupportLog) => {
+    const dateFormatted = formatPlDate(log.date);
+    const timeRange =
+      log.startTime && log.endTime ? `${log.startTime}–${log.endTime}` : formatHours(log.hours);
+    const hasLink = isSafeHttpUrl(log.meetingUrl);
+    setEmailModalMode('single');
+    setSingleEmailContext(null);
+    setSingleEmailDraft({
+      to: defaultEmail,
+      subject: `[ADD Panel · Support] ${log.clientName} — ${dateFormatted} (${timeRange})`,
+      message: `Przypomnienie o spotkaniu / wsparciu technicznym dla klienta ${log.clientName}.\n\nData: ${dateFormatted}\nGodziny: ${timeRange} (${formatHours(log.hours)})\nTemat: ${log.description}${hasLink ? `\nLink do calla: ${log.meetingUrl}` : ''}`,
+      moduleLabel: 'Wsparcie techniczne',
+      urgencyLabel: log.status === 'planned' ? 'ZAPLANOWANY CALL SUPPORT' : 'PODSUMOWANIE SUPPORTU',
+      headline: `Support: ${log.clientName} (${dateFormatted}, ${timeRange})`,
+      details: [
+        { label: 'Klient', value: log.clientName },
+        { label: 'Data i godziny', value: `${dateFormatted} · ${timeRange}`, accent: true },
+        { label: 'Czas rozliczeniowy', value: formatHours(log.hours) },
+        { label: 'Pracownik', value: log.employeeName },
+      ],
+      actionLink: hasLink
+        ? { label: `Dołącz do calla (${getMeetingPlatformLabel(log.meetingUrl)})`, url: log.meetingUrl! }
+        : undefined,
+    });
+    setEmailModalOpen(true);
+  };
+
+  const handleOpenSalesOfferEmail = (offer: SalesOffer) => {
+    const totals = computeSalesOfferTotals(offer);
+    setEmailModalMode('single');
+    setSingleEmailContext(null);
+    setSingleEmailDraft({
+      to: offer.clientEmail || '',
+      subject: `Oferta handlowa ADD ${offer.refNumber}${offer.siteName ? ` — ${offer.siteName}` : ''}`,
+      message: `Dzień dobry,\n\nprzesyłamy podsumowanie oferty handlowej nr ${offer.refNumber} dla ${offer.clientName}${offer.siteName ? ` (obiekt: ${offer.siteName})` : ''}.\n\nCałkowita wartość oferty netto: ${formatOfferPln(totals.totalNet)}\nWartość brutto (23% VAT): ${formatOfferPln(totals.totalGross)}\n\nW tym:\n• B. Urządzenia: ${formatOfferPln(totals.equipmentTotalNet)}\n• C. Materiały instalacyjne: ${formatOfferPln(totals.installationMaterialsNet)}\n• D. Razem roboty: ${formatOfferPln(totals.totalWorkNet)}\n\nSzczegółową ofertę PDF (2 strony A4) można dołączyć jako załącznik lub wydrukować bezpośrednio z generatora ofert ADD.\n\nPozdrawiamy,\n${offer.preparedBy}\nADD · ul. Ząbkowska 18 paw. U11, Warszawa · tel. +48 222 668 648`,
+      moduleLabel: 'Oferty handlowe',
+      urgencyLabel: `OFERTA ${offer.refNumber}`,
+      headline: `${offer.clientName}${offer.siteName ? ` — ${offer.siteName}` : ''}`,
+      details: [
+        { label: 'Numer referencyjny', value: offer.refNumber },
+        { label: 'Instalacja / System', value: `${offer.installationType || '—'} / ${offer.systemName || '—'}` },
+        { label: 'Wartość netto (Sekcja A)', value: formatOfferPln(totals.totalNet), accent: true },
+        { label: 'Ważność oferty', value: `${offer.validDays || 14} dni od ${offer.documentDate}` },
+      ],
+    });
+    setEmailModalOpen(true);
+  };
+
+  const handleConvertOfferToHikvisionOrder = async (offer: SalesOffer) => {
+    const zdLabel = `ZD z oferty ${offer.refNumber}`.slice(0, 80);
+    const noteLabel = `${offer.clientName}${offer.siteName ? ` · ${offer.siteName}` : ''}`.slice(0, 200);
+    await createHikvisionOrder({
+      zdNumber: zdLabel,
+      offerCode: '',
+      note: noteLabel,
+      companyId: offer.companyId,
+    });
+    showToast(
+      `Przekazano ofertę ${offer.refNumber} jako nowe zamówienie w module Zamówienia Hikvision.`
+    );
+    navigateTo('hikvision-active');
+  };
+
+  const handleConfirmSingleEmail = async (finalDraft: EmailDraftItem) => {
+    setSendingEmailModal(true);
+    try {
+      const html = buildAdminReminderEmailHtml({
+        moduleLabel: finalDraft.moduleLabel,
+        urgencyLabel: finalDraft.urgencyLabel,
+        headline: finalDraft.headline,
+        message: finalDraft.message,
+        details: finalDraft.details,
+        actionLink: finalDraft.actionLink,
+      });
+
+      const res = await sendEmailViaGmail({
+        to: finalDraft.to,
+        cc: finalDraft.cc,
+        subject: finalDraft.subject,
+        html,
+      });
+
+      if (singleEmailContext?.fleetVehicle && singleEmailContext.fleetReminderType) {
+        await logReminderDispatch({
+          vehicle: singleEmailContext.fleetVehicle,
+          reminderType: singleEmailContext.fleetReminderType,
+          channel: 'email',
+          recipient: finalDraft.to,
+          subject: finalDraft.subject,
+          message: finalDraft.message,
+          dueDate: singleEmailContext.dueDate || '',
+          deliveryStatus: 'sent',
+        });
+      }
+
+      setEmailModalOpen(false);
+      showToast(`Wysłano przypomnienie z konta ${res.senderEmail} do ${finalDraft.to}.`);
+    } finally {
+      setSendingEmailModal(false);
+    }
+  };
+
+  const handleSendPush = async (vehicle: Vehicle, type: ReminderType) => {
+    const key = `push-${vehicle.id}-${type}`;
+    setBusyAction(key);
+    try {
+      const result = await dispatchVehiclePushReminder(vehicle, type);
+      if (typeof window !== 'undefined' && 'Notification' in window) {
+        setPushPermission(Notification.permission);
+      }
+      await logReminderDispatch({
+        vehicle,
+        reminderType: type,
+        channel: 'push',
+        recipient: `${vehicle.driverName || 'Przeglądarka'} (Push)`,
+        subject: result.subject,
+        message: result.message,
+        dueDate: result.dueDate,
+        deliveryStatus: result.deliveryStatus,
+      });
+      showToast(result.note);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Błąd powiadomienia Push.', 'error');
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleSendBatchUrgent = async () => {
+    const urgentItems = collectFleetDeadlines(vehicles).filter((d) => d.urgency !== 'ok');
+    if (urgentItems.length === 0) return;
+
+    const emailItems: PendingFleetBatchItem[] = urgentItems
+      .filter((item) => item.vehicle.emailReminderEnabled)
+      .map((item) => {
+        const built = buildFleetEmailDraft(item.vehicle, item.type);
+        return {
+          vehicle: item.vehicle,
+          reminderType: item.type,
+          draft: built.draft,
+          dueDate: built.dueDate,
+        };
+      })
+      .filter((item) => item.draft.to && item.draft.to.includes('@'));
+
+    if (emailItems.length > 0) {
+      setPendingBatchItems(emailItems);
+      setEmailModalMode('batch');
+      setSingleEmailDraft(null);
+      setSingleEmailContext(null);
+      setEmailModalOpen(true);
+      return;
+    }
+
+    // Only Push notifications enabled for urgent items
+    setSendingBatch(true);
+    let pushCount = 0;
+    try {
+      for (const item of urgentItems) {
+        if (item.vehicle.pushReminderEnabled) {
+          const pushRes = await dispatchVehiclePushReminder(item.vehicle, item.type);
+          await logReminderDispatch({
+            vehicle: item.vehicle,
+            reminderType: item.type,
+            channel: 'push',
+            recipient: `${item.vehicle.driverName || 'Przeglądarka'} (Push)`,
+            subject: pushRes.subject,
+            message: pushRes.message,
+            dueDate: pushRes.dueDate,
+            deliveryStatus: pushRes.deliveryStatus,
+          });
+          pushCount += 1;
+        }
+      }
+      showToast(`Wysłano ${pushCount} powiadomień Push.`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Błąd zbiorczej wysyłki.', 'error');
+    } finally {
+      setSendingBatch(false);
+    }
+  };
+
+  const handleConfirmBatchEmails = async () => {
+    setSendingEmailModal(true);
+    setSendingBatch(true);
+    let emailCount = 0;
+    let pushCount = 0;
+    try {
+      for (const item of pendingBatchItems) {
+        const html = buildAdminReminderEmailHtml({
+          moduleLabel: item.draft.moduleLabel,
+          urgencyLabel: item.draft.urgencyLabel,
+          headline: item.draft.headline,
+          message: item.draft.message,
+          details: item.draft.details,
+        });
+        await sendEmailViaGmail({
+          to: item.draft.to,
+          cc: item.draft.cc,
+          subject: item.draft.subject,
+          html,
+        });
+        await logReminderDispatch({
+          vehicle: item.vehicle,
+          reminderType: item.reminderType,
+          channel: 'email',
+          recipient: item.draft.to,
+          subject: item.draft.subject,
+          message: item.draft.message,
+          dueDate: item.dueDate,
+          deliveryStatus: 'sent',
+        });
+        emailCount += 1;
+
+        if (item.vehicle.pushReminderEnabled) {
+          const pushRes = await dispatchVehiclePushReminder(item.vehicle, item.reminderType);
+          await logReminderDispatch({
+            vehicle: item.vehicle,
+            reminderType: item.reminderType,
+            channel: 'push',
+            recipient: `${item.vehicle.driverName || 'Przeglądarka'} (Push)`,
+            subject: pushRes.subject,
+            message: pushRes.message,
+            dueDate: pushRes.dueDate,
+            deliveryStatus: pushRes.deliveryStatus,
+          });
+          pushCount += 1;
+        }
+      }
+
+      setEmailModalOpen(false);
+      setPendingBatchItems([]);
+      showToast(
+        `Wysłano zbiorczo przez Gmail: ${emailCount} e-maili${pushCount > 0 ? ` oraz ${pushCount} powiadomień Push` : ''}.`
+      );
+    } finally {
+      setSendingEmailModal(false);
+      setSendingBatch(false);
+    }
+  };
+
+  const handleToggleVehicleChannel = async (
+    vehicle: Vehicle,
+    channel: 'email' | 'push',
+    enabled: boolean
+  ) => {
+    await updateVehicleReminderSettings(vehicle.id, {
+      driverEmail: vehicle.driverEmail,
+      emailReminderEnabled: channel === 'email' ? enabled : vehicle.emailReminderEnabled,
+      pushReminderEnabled: channel === 'push' ? enabled : vehicle.pushReminderEnabled,
+      reminderDaysBefore: vehicle.reminderDaysBefore,
+      oilReminderKmBefore: vehicle.oilReminderKmBefore,
+      additionalNotifyEmail: vehicle.additionalNotifyEmail,
+    });
+    showToast(
+      `Zaktualizowano alerty ${channel === 'email' ? 'e-mail' : 'Push'} dla ${vehicle.plateNumber}.`
+    );
+  };
+
+  const handleBulkUpdateFleetReminders = async (patch: BulkFleetReminderPatch) => {
+    const updatedCount = await bulkUpdateVehicleReminders(patch);
+    if (updatedCount === 0) {
+      showToast('Brak aktywnych pojazdów do zaktualizowania.');
+      return;
+    }
+    showToast(`Zaktualizowano reguły powiadomień dla ${updatedCount} aktywnych pojazdów.`);
+  };
+
+  const isTabPermitted = useCallback(
+    (tab: NavTab): boolean => {
+      const group = getGroupForNavTab(tab);
+      if (group === 'fleet') return effectivePermissions.canAccessFleet;
+      if (group === 'hikvision') return effectivePermissions.canAccessHikvision;
+      if (group === 'sales') return effectivePermissions.canAccessSales;
+      if (group === 'invoices') return effectivePermissions.canAccessInvoices;
+      if (group === 'inspections') return effectivePermissions.canAccessInspections;
+      if (group === 'support') return effectivePermissions.canAccessSupport;
+      if (group === 'packages') return effectivePermissions.canAccessPackages;
+      if (tab === 'companies') return effectivePermissions.canAccessCompanies;
+      return true;
+    },
+    [effectivePermissions]
+  );
+
+  const navigateTo = useCallback(
+    (tab: NavTab) => {
+      const targetTab: NavTab = isTabPermitted(tab) ? tab : 'home';
+      setActiveTab(targetTab);
+      if (typeof window !== 'undefined') {
+        const nextHash = `#/${targetTab}`;
+        if (window.location.hash !== nextHash) {
+          window.history.replaceState(null, '', nextHash);
+        }
+      }
+      setMobileMenuOpen(false);
+    },
+    [isTabPermitted]
+  );
+
+  const handleOpenCompany360 = useCallback(
+    (companyId: string) => {
+      setSelectedCompany360Id(companyId);
+      navigateTo('companies');
+    },
+    [navigateTo]
+  );
+
+  // Sync URL hash navigation (browser back/forward & shareable links)
+  useEffect(() => {
+    const onHashChange = () => {
+      const parsed = readNavTabFromHash();
+      const targetTab = isTabPermitted(parsed) ? parsed : 'home';
+      setActiveTab(targetTab);
+    };
+    window.addEventListener('hashchange', onHashChange);
+    return () => window.removeEventListener('hashchange', onHashChange);
+  }, [isTabPermitted]);
+
+  // Enforce role guard if activeTab becomes disallowed after role update
+  useEffect(() => {
+    if (canAccessWorkspace && !isTabPermitted(activeTab)) {
+      navigateTo('home');
+    }
+  }, [canAccessWorkspace, activeTab, isTabPermitted, navigateTo]);
+
+  // Keep URL hash aligned when activeTab changes via inner sub-filters
+  useEffect(() => {
+    if (!canAccessWorkspace || typeof window === 'undefined') return;
+    const expectedHash = `#/${activeTab}`;
+    if (window.location.hash !== expectedHash) {
+      window.history.replaceState(null, '', expectedHash);
+    }
+  }, [canAccessWorkspace, activeTab]);
+
+  // Close mobile drawer on Escape
+  useEffect(() => {
+    if (!mobileMenuOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMobileMenuOpen(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [mobileMenuOpen]);
+
+  if (!authReady || accessStatus === 'loading') {
+    return (
+      <div className="min-h-screen bg-[#F6F6F7] flex items-center justify-center">
+        <div className="flex items-center gap-3 text-sm text-[#4B5563]">
+          <img
+            src="/assets/aistudio/logo_add_79e45cd0.svg"
+            alt="ADD"
+            className="h-6 w-auto"
+          />
+          <span>Ładowanie ADD Panel...</span>
+        </div>
+      </div>
+    );
+  }
+
+  if (!user || accessStatus === 'signed_out') {
+    return (
+      <LoginScreen
+        onSignInGoogle={signInWithGoogle}
+        onSignInEmail={signInWithEmail}
+        onRegisterEmail={registerWithEmail}
+        onResetPassword={sendPasswordReset}
+        onClearError={clearAuthError}
+        error={authError}
+      />
+    );
+  }
+
+  if (accessStatus === 'unverified_email' || accessStatus === 'unauthorized') {
+    return (
+      <AccessGateScreen
+        mode={accessStatus}
+        userEmail={user.email || ''}
+        onRefresh={refreshAuthUser}
+        onResendVerification={resendVerificationEmail}
+        onLogout={logout}
+      />
+    );
+  }
+
+  const breadcrumbInfo: { parentLabel?: string; parentTab?: NavTab; title: string } = (() => {
+    switch (activeTab) {
+      case 'home':
+        return { title: 'Pulpit' };
+      case 'companies':
+        return { title: 'Firmy i Obiekty (B2B)' };
+      case 'settings':
+        return { title: 'Ustawienia' };
+      case 'fleet-dashboard':
+        return { parentLabel: 'Flota', parentTab: 'fleet-dashboard', title: 'Przegląd' };
+      case 'fleet-vehicles':
+        return { parentLabel: 'Flota', parentTab: 'fleet-dashboard', title: 'Pojazdy' };
+      case 'fleet-timeline':
+        return { parentLabel: 'Flota', parentTab: 'fleet-dashboard', title: 'Terminarz' };
+      case 'fleet-notifications':
+        return { parentLabel: 'Flota', parentTab: 'fleet-dashboard', title: 'Powiadomienia' };
+      case 'sales-catalog':
+        return { parentLabel: 'Oferty handlowe', parentTab: 'sales-all', title: 'Katalog urządzeń' };
+      case 'sales-all':
+      case 'sales-drafts':
+      case 'sales-sent':
+      case 'sales-accepted':
+        return { parentLabel: 'Oferty handlowe', parentTab: 'sales-all', title: 'Lista ofert' };
+      case 'hikvision-active':
+      case 'hikvision-watch':
+      case 'hikvision-completed':
+        return { title: 'Zamówienia Hikvision' };
+      case 'invoices-all':
+      case 'invoices-urgent':
+      case 'invoices-service':
+      case 'invoices-periodic':
+        return { title: 'Dokumenty okresowe' };
+      case 'inspections-all':
+      case 'inspections-urgent':
+      case 'inspections-completed':
+      case 'inspections-paid':
+      case 'inspections-contract':
+        return { title: 'Przeglądy serwisowe' };
+      case 'support-calendar':
+        return {
+          parentLabel: 'Wsparcie techniczne',
+          parentTab: 'support-list',
+          title: 'Kalendarz spotkań',
+        };
+      case 'support-clients':
+        return {
+          parentLabel: 'Wsparcie techniczne',
+          parentTab: 'support-list',
+          title: 'Zestawienie klientów',
+        };
+      case 'support-list':
+      case 'support-planned':
+        return {
+          parentLabel: 'Wsparcie techniczne',
+          parentTab: 'support-list',
+          title: 'Rejestr godzin',
+        };
+      case 'packages-all':
+      case 'packages-export':
+      case 'packages-import':
+      case 'packages-archived':
+        return { title: 'Paczki zagraniczne' };
+      default:
+        return { title: 'Pulpit' };
+    }
+  })();
+
+  const homeQuickCreateOptions = [
+    ...(effectivePermissions.canAccessCompanies
+      ? [
+          {
+            id: 'company',
+            label: 'Firma B2B',
+            icon: Building2,
+            onClick: () => {
+              navigateTo('companies');
+              setCompaniesCreateTrigger((c) => c + 1);
+            },
+          },
+        ]
+      : []),
+    ...(effectivePermissions.canAccessSales
+      ? [
+          {
+            id: 'offer',
+            label: 'Oferta handlowa',
+            icon: Briefcase,
+            onClick: () => {
+              navigateTo('sales-all');
+              setSalesOfferCreateTrigger((c) => c + 1);
+            },
+          },
+        ]
+      : []),
+    ...(effectivePermissions.canAccessHikvision
+      ? [
+          {
+            id: 'hikvision',
+            label: 'Zamówienie Hikvision',
+            icon: Package,
+            onClick: () => {
+              navigateTo('hikvision-active');
+              setHikvisionCreateTrigger((c) => c + 1);
+            },
+          },
+        ]
+      : []),
+    ...(effectivePermissions.canAccessInspections
+      ? [
+          {
+            id: 'inspection',
+            label: 'Przegląd serwisowy',
+            icon: ClipboardCheck,
+            onClick: () => {
+              navigateTo('inspections-all');
+              setInspectionCreateTrigger((c) => c + 1);
+            },
+          },
+        ]
+      : []),
+    ...(effectivePermissions.canAccessInvoices
+      ? [
+          {
+            id: 'invoice',
+            label: 'Dokument okresowy',
+            icon: FileText,
+            onClick: () => {
+              navigateTo('invoices-all');
+              setInvoiceCreateTrigger((c) => c + 1);
+            },
+          },
+        ]
+      : []),
+    ...(effectivePermissions.canAccessPackages
+      ? [
+          {
+            id: 'foreign-package',
+            label: 'Paczka zagraniczna',
+            icon: Scale,
+            onClick: () => {
+              navigateTo('packages-all');
+              setPackagesCreateTrigger((c) => c + 1);
+            },
+          },
+        ]
+      : []),
+    ...(effectivePermissions.canAccessFleet
+      ? [
+          {
+            id: 'vehicle',
+            label: 'Pojazd',
+            icon: Car,
+            onClick: handleOpenAddModal,
+          },
+        ]
+      : []),
+  ];
+
+  // Strictly ONE red primary CTA per screen — always in top-right topbar
+  const topBarPrimaryAction: { label: string; onClick: () => void } | null =
+    activeTab === 'home'
+      ? homeQuickCreateOptions.length === 1
+        ? {
+            label: homeQuickCreateOptions[0].label,
+            onClick: homeQuickCreateOptions[0].onClick,
+          }
+        : null
+      : activeTab === 'settings'
+        ? null
+        : activeTab === 'companies' && effectivePermissions.canAccessCompanies
+          ? {
+              label: 'Dodaj firmę B2B',
+              onClick: () => setCompaniesCreateTrigger((c) => c + 1),
+            }
+          : activeGroupKey === 'fleet' && effectivePermissions.canAccessFleet
+            ? {
+                label: 'Dodaj pojazd',
+                onClick: handleOpenAddModal,
+              }
+            : activeGroupKey === 'hikvision' && effectivePermissions.canAccessHikvision
+              ? {
+                  label: 'Dodaj ZD',
+                  onClick: () => setHikvisionCreateTrigger((c) => c + 1),
+                }
+              : activeTab === 'sales-catalog' && effectivePermissions.canAccessSales
+                ? {
+                    label: 'Dodaj urządzenie',
+                    onClick: () => setSalesCatalogCreateTrigger((c) => c + 1),
+                  }
+                : activeGroupKey === 'sales' && effectivePermissions.canAccessSales
+                  ? {
+                      label: 'Nowa oferta',
+                      onClick: () => setSalesOfferCreateTrigger((c) => c + 1),
+                    }
+                  : activeGroupKey === 'invoices' && effectivePermissions.canAccessInvoices
+                    ? {
+                        label: 'Dodaj fakturę',
+                        onClick: () => setInvoiceCreateTrigger((c) => c + 1),
+                      }
+                    : activeGroupKey === 'inspections' && effectivePermissions.canAccessInspections
+                      ? {
+                          label: 'Dodaj przegląd',
+                          onClick: () => setInspectionCreateTrigger((c) => c + 1),
+                        }
+                      : activeGroupKey === 'support' && effectivePermissions.canAccessSupport
+                        ? {
+                            label: 'Dodaj wpis',
+                            onClick: () => setSupportFocusAddTrigger((c) => c + 1),
+                          }
+                        : activeGroupKey === 'packages' && effectivePermissions.canAccessPackages
+                          ? {
+                              label: 'Dodaj paczkę',
+                              onClick: () => setPackagesCreateTrigger((c) => c + 1),
+                            }
+                          : null;
+
+  const showHomeQuickCreateMenu = activeTab === 'home' && homeQuickCreateOptions.length > 1;
+  const sidebarContactEmail = normalizeLegacyTestEmail(
+    (profile?.defaultReminderEmail || user.email || '').trim()
+  );
+
+  // Sub-filter mappings for each module view
+  const hikvisionFilterMap: Record<string, HikvisionTabFilter> = {
+    'hikvision-active': 'active',
+    'hikvision-watch': 'watch',
+    'hikvision-completed': 'completed',
+  };
+  const salesSubViewMap: Record<string, SalesSubView> = {
+    'sales-all': 'all',
+    'sales-drafts': 'draft',
+    'sales-sent': 'sent',
+    'sales-accepted': 'accepted',
+    'sales-catalog': 'catalog',
+  };
+  const invoiceFilterMap: Record<string, InvoiceCategoryFilter> = {
+    'invoices-all': 'all',
+    'invoices-urgent': 'urgent',
+    'invoices-service': 'service',
+    'invoices-periodic': 'periodic',
+  };
+  const inspectionFilterMap: Record<string, InspectionBillingFilter> = {
+    'inspections-all': 'all',
+    'inspections-urgent': 'urgent',
+    'inspections-completed': 'completed',
+    'inspections-paid': 'paid',
+    'inspections-contract': 'contract_free',
+  };
+  const supportSubViewMap: Record<string, SupportSubView> = {
+    'support-list': 'list',
+    'support-calendar': 'calendar',
+    'support-planned': 'planned',
+    'support-clients': 'clients',
+  };
+  const packageFilterMap: Record<string, PackageTabFilter> = {
+    'packages-all': 'all',
+    'packages-export': 'export',
+    'packages-import': 'import',
+    'packages-archived': 'archived',
+  };
+
+  const renderSidebar = (collapsed: boolean) => (
+    <div className="flex flex-col h-full bg-white">
+      {/* Brand Header + Collapse Toggle */}
+      <div
+        className={`h-16 border-b border-[#E4E5E7] flex items-center shrink-0 ${
+          collapsed ? 'justify-center px-2' : 'justify-between gap-2 px-4'
+        }`}
+      >
+        {!collapsed && (
+          <button
+            type="button"
+            onClick={() => navigateTo('home')}
+            aria-label="ADD Panel"
+            className="flex items-center gap-2.5 whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <img
+              src="/assets/aistudio/logo_add_79e45cd0.svg"
+              alt="Logo ADD"
+              className="h-5 w-auto"
+            />
+            <span className="h-4 w-px bg-[#D4D6DA]" aria-hidden="true" />
+            <span className="font-display text-[15px] font-bold tracking-tight text-[#1D1E20]">
+              Panel
+            </span>
+          </button>
+        )}
+
+        <button
+          type="button"
+          onClick={toggleSidebarCollapsed}
+          className="hidden lg:inline-flex items-center justify-center w-8 h-8 text-[#525866] hover:text-[#1D1E20] hover:bg-[#F6F6F7] rounded-md transition-colors cursor-pointer shrink-0"
+          title={collapsed ? 'Rozwiń menu boczne' : 'Zwiń menu do ikon'}
+          aria-label={collapsed ? 'Rozwiń menu boczne' : 'Zwiń menu do ikon'}
+          aria-expanded={!collapsed}
+        >
+          {collapsed ? (
+            <PanelLeftOpen className="w-4 h-4" />
+          ) : (
+            <PanelLeftClose className="w-4 h-4" />
+          )}
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setMobileMenuOpen(false)}
+          className="lg:hidden p-1.5 text-[#525866] hover:text-[#1D1E20] cursor-pointer shrink-0"
+          aria-label="Zamknij menu"
+        >
+          <X className="w-5 h-5" />
+        </button>
+      </div>
+
+      {/* Flat 4-Section / 9-Item Navigation (fits cleanly without vertical scrolling) */}
+      <nav
+        className={`flex-1 overflow-y-auto ${collapsed ? 'px-2 py-3 space-y-3' : 'px-3 py-3.5 space-y-4'}`}
+        aria-label="Nawigacja główna"
+      >
+        {sidebarSections.map((section, sectionIdx) => (
+          <div key={section.key}>
+            {collapsed ? (
+              sectionIdx > 0 && <div className="my-2 border-t border-[#E4E5E7]" />
+            ) : (
+              <div className="px-2.5 pb-1.5">
+                <span className="text-[11px] font-bold uppercase tracking-[0.07em] text-[#4B5563]">
+                  {section.title}
+                </span>
+              </div>
+            )}
+
+            <div className="space-y-0.5">
+              {section.items.map((item) => {
+                const ItemIcon = item.icon;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => navigateTo(item.id)}
+                    aria-current={item.isActive ? 'page' : undefined}
+                    title={
+                      collapsed
+                        ? `${item.label}${item.badgeText !== undefined ? ` (${item.badgeText})` : ''}`
+                        : undefined
+                    }
+                    aria-label={item.label}
+                    className={`relative w-full flex items-center rounded-md transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1D1E20]/30 ${
+                      collapsed
+                        ? 'justify-center h-10 px-0'
+                        : 'justify-between gap-2 pl-3 pr-2.5 py-2 text-[13px] text-left'
+                    } ${
+                      item.isActive
+                        ? 'bg-[#FEF2F2] text-[#B91C1C] font-bold before:absolute before:left-0 before:top-1.5 before:bottom-1.5 before:w-[3px] before:rounded-r-full before:bg-[#E22322]'
+                        : 'text-[#374151] font-medium hover:bg-[#F4F5F7] hover:text-[#1D1E20]'
+                    }`}
+                  >
+                    <span className="flex items-center gap-2.5 min-w-0">
+                      <ItemIcon
+                        className={`w-4 h-4 shrink-0 ${
+                          item.isActive ? 'text-[#B91C1C]' : 'text-[#4B5563]'
+                        }`}
+                        aria-hidden="true"
+                      />
+                      {!collapsed && (
+                        <span className="leading-snug whitespace-nowrap truncate">
+                          {item.label}
+                        </span>
+                      )}
+                    </span>
+
+                    {!collapsed && item.badgeText !== undefined && (
+                      <span
+                        className={`inline-flex items-center justify-center min-w-[20px] px-1.5 py-0.5 rounded font-mono tabular-nums text-[11px] font-semibold leading-none shrink-0 ${
+                          item.badgeUrgent
+                            ? 'bg-[#FEF2F2] text-[#B91C1C] border border-[#FECACA]'
+                            : item.isActive
+                              ? 'bg-white/90 text-[#B91C1C] border border-[#FECACA]'
+                              : 'bg-[#F3F4F6] text-[#374151] border border-[#E5E7EB]'
+                        }`}
+                      >
+                        {item.badgeText}
+                      </span>
+                    )}
+
+                    {collapsed && item.badgeUrgent && (
+                      <span
+                        className="absolute top-2 right-2 w-2 h-2 rounded-full bg-[#DC2626]"
+                        aria-hidden="true"
+                      />
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        ))}
+      </nav>
+
+      {/* Account Footer — cleanly separated Context/Profile zone vs Logout action */}
+      <div
+        className={`border-t border-[#E4E5E7] shrink-0 ${
+          collapsed ? 'p-2 flex flex-col items-center gap-2' : 'p-3.5 space-y-3'
+        }`}
+      >
+        {collapsed ? (
+          <>
+            <button
+              type="button"
+              onClick={() => navigateTo('settings')}
+              title={`${defaultEmployeeName} (${getRoleShortTag(effectiveRole)}) — Ustawienia`}
+              aria-label="Ustawienia konta"
+              className="w-9 h-9 rounded-md bg-[#F4F5F7] border border-[#E5E7EB] hover:border-[#1D1E20] flex items-center justify-center text-xs font-bold text-[#1D1E20] cursor-pointer transition-colors"
+            >
+              {(defaultEmployeeName || 'A').slice(0, 1).toUpperCase()}
+            </button>
+            <div className="w-6 border-t border-[#ECEEF1]" aria-hidden="true" />
+            <button
+              type="button"
+              onClick={logout}
+              title="Wyloguj się"
+              aria-label="Wyloguj się"
+              className="w-9 h-9 rounded-md border border-[#D4D6DA] hover:border-[#FECACA] hover:bg-[#FEF2F2] flex items-center justify-center text-[#374151] hover:text-[#B91C1C] cursor-pointer transition-colors"
+            >
+              <LogOut className="w-4 h-4" />
+            </button>
+          </>
+        ) : (
+          <>
+            {/* Zone 1: User Profile & Team Context Switcher */}
+            <div className="space-y-2.5">
+              <button
+                type="button"
+                onClick={() => navigateTo('settings')}
+                className="w-full text-left flex items-center gap-2.5 rounded-md px-2 py-1.5 -mx-2 hover:bg-[#F4F5F7] transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1D1E20]/30"
+                title={
+                  sidebarContactEmail
+                    ? `${defaultEmployeeName} (${sidebarContactEmail}) — Ustawienia konta`
+                    : 'Ustawienia konta'
+                }
+              >
+                <span className="w-8 h-8 rounded-md bg-[#F4F5F7] border border-[#E5E7EB] flex items-center justify-center text-xs font-bold text-[#1D1E20] shrink-0">
+                  {(defaultEmployeeName || 'A').slice(0, 1).toUpperCase()}
+                </span>
+                <div className="min-w-0 flex-1">
+                  <p className="text-[13px] font-semibold text-[#1D1E20] leading-snug truncate">
+                    {defaultEmployeeName}
+                  </p>
+                  <p className="text-xs font-medium text-[#4B5563] leading-snug truncate">
+                    {getRoleShortTag(effectiveRole)}
+                  </p>
+                </div>
+              </button>
+
+              {isAdmin && (
+                <div className="bg-[#F9FAFB] border border-[#E5E7EB] rounded-md p-2 space-y-1">
+                  <label
+                    htmlFor="admin-team-view-switcher"
+                    className="block text-[11px] font-semibold text-[#4B5563]"
+                  >
+                    Podgląd widoku zespołu
+                  </label>
+                  <select
+                    id="admin-team-view-switcher"
+                    value={previewRole || ''}
+                    onChange={(e) => {
+                      const next = (e.target.value || null) as AuthorizedMemberRole | null;
+                      setPreviewRole(next);
+                      setActiveTab('home');
+                      if (typeof window !== 'undefined') {
+                        window.history.replaceState(null, '', '#/home');
+                      }
+                    }}
+                    className="w-full h-8 px-2 text-xs font-medium bg-white border border-[#D4D6DA] rounded-md text-[#1D1E20] focus:outline-none focus:border-[#1D1E20]"
+                  >
+                    <option value="">Management (Wszystko)</option>
+                    <option value="sales">Handel (Oferty)</option>
+                    <option value="support">Projektanci / Support</option>
+                    <option value="service">Serwisanci (Serwisy)</option>
+                  </select>
+                </div>
+              )}
+            </div>
+
+            {/* Zone 2: Clearly separated Logout action */}
+            <div className="pt-2.5 border-t border-[#ECEEF1]">
+              <button
+                type="button"
+                onClick={logout}
+                className="w-full flex items-center justify-center gap-2 px-3 py-1.5 text-xs font-semibold text-[#374151] hover:text-[#B91C1C] border border-[#D4D6DA] hover:border-[#FECACA] hover:bg-[#FEF2F2] rounded-md transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1D1E20]/30"
+              >
+                <LogOut className="w-3.5 h-3.5" aria-hidden="true" />
+                Wyloguj się
+              </button>
+            </div>
+          </>
+        )}
+      </div>
+    </div>
+  );
+
+  return (
+    <div className="min-h-screen bg-[#F6F6F7] flex print:block print:bg-white">
+      {/* Desktop Fixed Flat Sidebar — collapsible between 264px and 64px (w-16) */}
+      <aside
+        className={`no-print hidden lg:block shrink-0 border-r border-[#E4E5E7] fixed inset-y-0 left-0 z-20 transition-[width] duration-200 ${
+          sidebarCollapsed ? 'w-16' : 'w-[264px]'
+        }`}
+      >
+        {renderSidebar(sidebarCollapsed)}
+      </aside>
+
+      {/* Mobile Slide-Over Sidebar (<1024px) */}
+      {mobileMenuOpen && (
+        <div
+          className="no-print fixed inset-0 z-40 lg:hidden flex"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Menu nawigacji ADD Panel"
+        >
+          <div className="w-[264px] max-w-[85vw] h-full border-r border-[#E4E5E7] relative z-10 shadow-xl">
+            {renderSidebar(false)}
+          </div>
+          <div
+            className="flex-1 bg-black/40"
+            onClick={() => setMobileMenuOpen(false)}
+            aria-hidden="true"
+          />
+        </div>
+      )}
+
+      {/* Main Viewport */}
+      <div
+        className={`flex-1 print:pl-0 min-w-0 flex flex-col min-h-screen transition-[padding] duration-200 ${
+          sidebarCollapsed ? 'lg:pl-16' : 'lg:pl-[264px]'
+        }`}
+      >
+        {/* Top Bar: Non-repetitive breadcrumb left, quiet Search (Ctrl+K) + single contextual CTA right */}
+        <header className="no-print sticky top-0 z-10 h-16 bg-white border-b border-[#E4E5E7] px-4 sm:px-6 xl:px-8 flex items-center justify-between gap-4">
+          <div className="flex items-center gap-3 min-w-0">
+            <button
+              type="button"
+              onClick={() => setMobileMenuOpen(true)}
+              className="lg:hidden p-2 -ml-2 text-[#333333] hover:text-[#1D1E20] rounded-md hover:bg-[#F6F6F7] transition-colors cursor-pointer"
+              aria-label="Otwórz nawigację"
+              aria-expanded={mobileMenuOpen}
+            >
+              <Menu className="w-5 h-5" />
+            </button>
+            <div className="flex items-center gap-2 text-sm whitespace-nowrap truncate">
+              {activeTab === 'home' ? (
+                <>
+                  <span className="font-display font-bold text-[#1D1E20]">Pulpit</span>
+                  <span className="text-[#9CA3AF] hidden sm:inline" aria-hidden="true">
+                    ·
+                  </span>
+                  <span className="text-xs font-medium text-[#525866] hidden sm:inline">
+                    {getRoleShortTag(effectiveRole)}
+                  </span>
+                </>
+              ) : (
+                <>
+                  {breadcrumbInfo.parentLabel && breadcrumbInfo.parentTab && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => navigateTo(breadcrumbInfo.parentTab!)}
+                        className="text-[#525866] hover:text-[#1D1E20] font-medium transition-colors cursor-pointer hidden sm:inline"
+                      >
+                        {breadcrumbInfo.parentLabel}
+                      </button>
+                      <span className="text-[#9CA3AF] hidden sm:inline" aria-hidden="true">
+                        /
+                      </span>
+                    </>
+                  )}
+                  <span className="font-display font-bold text-[#1D1E20] truncate">
+                    {breadcrumbInfo.title}
+                  </span>
+                </>
+              )}
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => setGlobalSearchOpen(true)}
+              title="Szybkie wyszukiwanie w ADD Panel (Ctrl+K)"
+              className="inline-flex items-center gap-2 h-9 px-3 text-xs font-medium text-[#374151] bg-[#FAFAFB] hover:bg-[#F3F4F6] border border-[#D4D6DA] rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Search className="w-3.5 h-3.5 text-[#525866]" />
+              <span className="hidden md:inline text-[#525866]">Szukaj...</span>
+              <kbd className="hidden lg:inline-block px-1.5 py-0.5 text-[10px] font-mono text-[#525866] bg-white border border-[#E4E5E7] rounded">
+                Ctrl K
+              </kbd>
+            </button>
+
+            {showHomeQuickCreateMenu ? (
+              <div ref={quickCreateRef} className="relative shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setQuickCreateOpen((prev) => !prev)}
+                  aria-haspopup="menu"
+                  aria-expanded={quickCreateOpen}
+                  className="inline-flex items-center gap-2 h-9 px-3.5 text-xs font-semibold text-white bg-[#E22322] hover:bg-[#C61D1C] rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <Plus className="w-4 h-4" />
+                  <span>Dodaj</span>
+                  <ChevronDown className="w-3.5 h-3.5" />
+                </button>
+                {quickCreateOpen && (
+                  <div
+                    role="menu"
+                    className="absolute right-0 mt-2 w-60 bg-white border border-[#E4E5E7] rounded-lg shadow-lg py-1.5 z-30"
+                  >
+                    {homeQuickCreateOptions.map((opt) => {
+                      const OptIcon = opt.icon;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setQuickCreateOpen(false);
+                            opt.onClick();
+                          }}
+                          className="w-full px-3.5 py-2.5 text-left text-[13px] font-medium text-[#1D1E20] hover:bg-[#F6F6F7] hover:text-[#E22322] flex items-center gap-2.5 transition-colors cursor-pointer"
+                        >
+                          <OptIcon className="w-4 h-4 text-[#4B5563] shrink-0" />
+                          <span>{opt.label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            ) : (
+              topBarPrimaryAction && (
+                <button
+                  type="button"
+                  onClick={topBarPrimaryAction.onClick}
+                  className="inline-flex items-center gap-2 h-9 px-3.5 text-xs font-semibold text-white bg-[#E22322] hover:bg-[#C61D1C] rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <Plus className="w-4 h-4" />
+                  <span>{topBarPrimaryAction.label}</span>
+                </button>
+              )
+            )}
+          </div>
+        </header>
+
+        {/* Global 10-Minute Pre-Call Alert Banner (Support Punkt 2) */}
+        {activeCallAlerts.length > 0 && (
+          <div className="no-print px-4 sm:px-8 pt-4 space-y-2">
+            {activeCallAlerts.map(({ log, minutesRemaining, isTest }) => {
+              const hasLink = isSafeHttpUrl(log.meetingUrl);
+              const timingText = isTest
+                ? 'Test przypomnienia (10 min przed startem)'
+                : minutesRemaining <= 0
+                  ? `Trwa lub właśnie się zaczyna (${log.startTime})`
+                  : `Za ${minutesRemaining} min (${log.startTime})`;
+              return (
+                <div
+                  key={`${log.id}-${isTest ? 'test' : 'live'}`}
+                  role="alert"
+                  className="bg-[#1D1E20] text-white border border-[#E22322] rounded-md px-4 py-3 flex flex-col md:flex-row md:items-center justify-between gap-3"
+                >
+                  <div className="min-w-0 flex items-start gap-3">
+                    <BellRing className="w-4 h-4 text-[#E22322] shrink-0 mt-0.5" />
+                    <div className="min-w-0">
+                      <p className="text-xs font-semibold">
+                        Call support: <span className="text-white">{log.clientName}</span> ·{' '}
+                        <span className="font-mono text-red-300">{timingText}</span>
+                      </p>
+                      <p className="text-xs text-gray-300 truncate mt-0.5">{log.description}</p>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    {hasLink && (
+                      <a
+                        href={log.meetingUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-[#E22322] hover:bg-[#C61D1C] rounded-md transition-colors whitespace-nowrap"
+                      >
+                        <Video className="w-3.5 h-3.5" />
+                        Dołącz do calla
+                      </a>
+                    )}
+                    {!isTest && (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          await updateSupportLogStatus(log.id, 'completed');
+                          handleDismissCallAlert(log.id, false);
+                          showToast(`Oznaczono call z ${log.clientName} jako wykonany.`);
+                        }}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-white bg-white/10 hover:bg-white/20 rounded-md cursor-pointer whitespace-nowrap"
+                      >
+                        <Check className="w-3.5 h-3.5" />
+                        Wykonane
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => handleDismissCallAlert(log.id, isTest)}
+                      className="p-1 text-gray-400 hover:text-white cursor-pointer"
+                      aria-label="Zamknij alert calla"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+
+        {/* Subtle Action Feedback Toast */}
+        {toast && (
+          <div className="no-print px-4 sm:px-8 pt-4">
+            <div
+              role="status"
+              className={`px-4 py-2.5 rounded-md border text-xs font-medium flex items-center justify-between gap-3 ${
+                toast.tone === 'error'
+                  ? 'bg-red-50 border-red-200 text-red-800'
+                  : 'bg-white border-[#D4D6DA] text-[#1D1E20]'
+              }`}
+            >
+              <span>{toast.text}</span>
+              <button
+                type="button"
+                onClick={() => setToast(null)}
+                className="text-[#6B7280] hover:text-[#1D1E20] cursor-pointer"
+                aria-label="Zamknij komunikat"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Admin Preview Banner */}
+        {isAdmin && previewRole && (
+          <div className="no-print px-4 sm:px-8 pt-4">
+            <div className="bg-[#1D1E20] text-white rounded-md px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs">
+              <span>
+                Podgląd widoku zespołu:{' '}
+                <strong className="text-white">{getRoleShortTag(previewRole)}</strong> — widzisz
+                dokładnie te moduły i dane, które widzi ten dział.
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  setPreviewRole(null);
+                  setActiveTab('home');
+                  if (typeof window !== 'undefined') {
+                    window.history.replaceState(null, '', '#/home');
+                  }
+                }}
+                className="px-2.5 py-1 text-xs font-semibold text-[#1D1E20] bg-white hover:bg-[#F6F6F7] rounded cursor-pointer whitespace-nowrap"
+              >
+                Wróć do Management
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Active View Content — full width with generous 24–32px horizontal padding */}
+        <main className="flex-1 p-4 sm:p-6 xl:px-8 xl:py-7 print:p-0 max-w-none w-full">
+          {activeTab === 'home' && (
+            <AdminHomeView
+              rolePermissions={effectivePermissions}
+              teamRoleLabel={getRoleShortTag(effectiveRole)}
+              resolvedDisplayName={defaultEmployeeName}
+              vehicles={vehicles}
+              hikvisionOrders={hikvisionOrders}
+              recurringInvoices={recurringInvoices}
+              serviceInspections={serviceInspections}
+              supportLogs={supportLogs}
+              salesOffers={salesOffers}
+              companies={companies}
+              foreignPackages={foreignPackages}
+              loading={
+                loadingVehicles ||
+                loadingHikvision ||
+                loadingInvoices ||
+                loadingInspections ||
+                loadingSupport ||
+                loadingSalesOffers ||
+                loadingCompanies ||
+                loadingPackages
+              }
+              profile={profile}
+              userEmail={user.email || ''}
+              serverConfig={serverConfig}
+              gmailConnected={gmailConnected}
+              gmailSenderEmail={gmailSenderEmail}
+              pushPermission={pushPermission}
+              onNavigate={(tab) => navigateTo(tab)}
+              onSelectVehicle={(v) => setSelectedVehicleId(v.id)}
+              onOpenCompany360={handleOpenCompany360}
+              onOpenGlobalSearch={() => setGlobalSearchOpen(true)}
+              onQuickCreate={
+                showHomeQuickCreateMenu
+                  ? () => setQuickCreateOpen(true)
+                  : topBarPrimaryAction?.onClick
+              }
+            />
+          )}
+
+          {activeGroupKey === 'fleet' && effectivePermissions.canAccessFleet && (
+            <div className="space-y-6">
+              <div className="space-y-4">
+                <div>
+                  <h1 className="font-display text-2xl font-bold tracking-tight text-[#1D1E20] leading-tight">
+                    Flota
+                  </h1>
+                  <p className="text-sm text-[#4B5563] mt-1">
+                    Pojazdy służbowe, serwis olejowy, badania techniczne i polisy OC/AC.
+                  </p>
+                </div>
+
+                <div
+                  className="flex flex-wrap items-center gap-1.5 border-b border-[#E4E5E7]"
+                  role="tablist"
+                  aria-label="Zakładki modułu Flota"
+                >
+                  {(
+                    [
+                      { id: 'fleet-dashboard' as NavTab, label: 'Przegląd', icon: LayoutDashboard },
+                      {
+                        id: 'fleet-vehicles' as NavTab,
+                        label: 'Pojazdy',
+                        icon: Car,
+                        count: vehicles.length > 0 ? vehicles.length : undefined,
+                      },
+                      {
+                        id: 'fleet-timeline' as NavTab,
+                        label: 'Terminarz',
+                        icon: CalendarClock,
+                        count: urgentDeadlinesCount > 0 ? urgentDeadlinesCount : undefined,
+                        urgent: urgentDeadlinesCount > 0,
+                      },
+                      { id: 'fleet-notifications' as NavTab, label: 'Powiadomienia', icon: BellRing },
+                    ] as Array<{
+                      id: NavTab;
+                      label: string;
+                      icon: typeof Car;
+                      count?: number;
+                      urgent?: boolean;
+                    }>
+                  ).map((tab) => {
+                    const TabIcon = tab.icon;
+                    const active = activeTab === tab.id;
+                    return (
+                      <button
+                        key={tab.id}
+                        type="button"
+                        role="tab"
+                        aria-selected={active}
+                        onClick={() => navigateTo(tab.id)}
+                        className={`px-3.5 py-2.5 -mb-px text-sm inline-flex items-center gap-2 rounded-t-md border-b-2 transition-colors whitespace-nowrap cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1D1E20]/30 ${
+                          active
+                            ? 'bg-white border-[#E22322] text-[#1D1E20] font-bold shadow-2xs'
+                            : 'border-transparent text-[#4B5563] font-medium hover:text-[#1D1E20] hover:bg-[#ECEEF1]/60'
+                        }`}
+                      >
+                        <TabIcon
+                          className={`w-4 h-4 shrink-0 ${
+                            active ? 'text-[#B91C1C]' : 'text-[#4B5563]'
+                          }`}
+                          aria-hidden="true"
+                        />
+                        <span>{tab.label}</span>
+                        {tab.count !== undefined && (
+                          <span
+                            className={`inline-flex items-center justify-center min-w-[20px] px-1.5 py-0.5 rounded font-mono tabular-nums text-[11px] font-semibold leading-none ${
+                              tab.urgent
+                                ? 'bg-[#FEF2F2] text-[#B91C1C] border border-[#FECACA]'
+                                : active
+                                  ? 'bg-[#F3F4F6] text-[#1D1E20] border border-[#D4D6DA]'
+                                  : 'bg-[#F3F4F6] text-[#374151] border border-[#E5E7EB]'
+                            }`}
+                          >
+                            {formatNumberPl(tab.count)}
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {activeTab === 'fleet-dashboard' && (
+                <DashboardView
+                  vehicles={vehicles}
+                  loading={loadingVehicles}
+                  onSelectVehicle={(v) => setSelectedVehicleId(v.id)}
+                  onAddVehicle={handleOpenAddModal}
+                  onSeedSampleFleet={handleSeedFleet}
+                  seeding={seeding}
+                  onNavigate={(tab) => navigateTo(tab)}
+                  onSendEmail={handleSendEmail}
+                  onSendPush={handleSendPush}
+                  busyAction={busyAction}
+                />
+              )}
+
+              {activeTab === 'fleet-vehicles' && (
+                <FleetTableView
+                  vehicles={vehicles}
+                  loading={loadingVehicles}
+                  onSelectVehicle={(v) => setSelectedVehicleId(v.id)}
+                  onEditVehicle={handleOpenEditModal}
+                  onAddVehicle={handleOpenAddModal}
+                />
+              )}
+
+              {activeTab === 'fleet-timeline' && (
+                <TimelineView
+                  vehicles={vehicles}
+                  onSelectVehicle={(v) => setSelectedVehicleId(v.id)}
+                  onSendEmail={handleSendEmail}
+                  onSendPush={handleSendPush}
+                  busyAction={busyAction}
+                />
+              )}
+
+              {activeTab === 'fleet-notifications' && (
+                <NotificationsView
+                  vehicles={vehicles}
+                  reminders={reminders}
+                  loadingReminders={loadingReminders}
+                  serverConfig={serverConfig}
+                  defaultReminderEmail={defaultEmail}
+                  gmailConnected={gmailConnected}
+                  gmailSenderEmail={gmailSenderEmail}
+                  onConnectGmail={handleConnectGmailWithToast}
+                  pushPermission={pushPermission}
+                  pushNote={pushNote}
+                  onEnablePush={handleEnablePush}
+                  onSendBatchUrgent={handleSendBatchUrgent}
+                  sendingBatch={sendingBatch}
+                  onToggleVehicleChannel={handleToggleVehicleChannel}
+                  onBulkUpdateVehicles={handleBulkUpdateFleetReminders}
+                  onDeleteReminder={deleteReminderLog}
+                  onPreviewReminder={(log) =>
+                    setEmailPreview({
+                      open: true,
+                      recipient: log.recipient,
+                      subject: log.subject,
+                      deliveryStatus: log.deliveryStatus,
+                      messageText: log.message,
+                    })
+                  }
+                  onSelectVehicle={(v) => setSelectedVehicleId(v.id)}
+                  hasMoreReminders={hasMoreReminders}
+                  onLoadMoreReminders={loadMoreReminders}
+                />
+              )}
+            </div>
+          )}
+
+          {activeGroupKey === 'hikvision' && effectivePermissions.canAccessHikvision && (
+            <HikvisionOrdersView
+              orders={hikvisionOrders}
+              companies={companies}
+              settings={hikvisionSettings}
+              loading={loadingHikvision}
+              externalFilter={hikvisionFilterMap[activeTab] || 'active'}
+              onFilterChange={(nextFilter) => {
+                const targetMap: Record<HikvisionTabFilter, NavTab> = {
+                  active: 'hikvision-active',
+                  watch: 'hikvision-watch',
+                  completed: 'hikvision-completed',
+                };
+                setActiveTab(targetMap[nextFilter]);
+              }}
+              onCreateOrder={async (input) => {
+                const id = await createHikvisionOrder(input);
+                showToast(`Dodano zamówienie ${input.zdNumber}.`);
+                return id;
+              }}
+              onPatchOrder={async (id, patch) => {
+                await patchHikvisionOrder(id, patch);
+                if (patch.sapAddedToZd === true) {
+                  showToast('Oznaczono SAP jako dopisany do ZD — przeniesiono do Zakończonych.');
+                }
+              }}
+              onDeleteOrder={async (id) => {
+                await deleteHikvisionOrder(id);
+                showToast('Usunięto zamówienie ZD z listy.');
+              }}
+              onSaveSettings={async (nextSettings) => {
+                await saveHikvisionSettings(nextSettings);
+                showToast('Zapisano ustawienia modułu Hikvision.');
+              }}
+              onNotifyBoss={handleNotifyHikvisionBoss}
+              onEnablePublicTracking={async (order, publicLabel) => {
+                const token = await enablePublicOrderTracking(order, publicLabel);
+                showToast(
+                  order.publicTrackingToken
+                    ? 'Zaktualizowano opis w publicznym linku śledzenia.'
+                    : 'Utworzono i skopiowano publiczny link do śledzenia zamówienia.'
+                );
+                return token;
+              }}
+              onRevokePublicTracking={async (order) => {
+                await revokePublicOrderTracking(order);
+                showToast('Dezaktywowano publiczny link do śledzenia zamówienia.');
+              }}
+              onSendTrackingLinkEmail={handleSendPublicTrackingLinkEmail}
+              onSeedSamples={handleSeedHikvision}
+              seeding={seedingModule === 'hikvision'}
+              openCreateTrigger={hikvisionCreateTrigger}
+            />
+          )}
+
+          {activeGroupKey === 'sales' && effectivePermissions.canAccessSales && (
+            <SalesOffersView
+              offers={salesOffers}
+              catalog={offerCatalog}
+              companies={companies}
+              canViewMargins={effectivePermissions.canViewMargins}
+              loading={loadingSalesOffers}
+              loadingCatalog={loadingOfferCatalog}
+              activeSubView={salesSubViewMap[activeTab] || 'all'}
+              onChangeSubView={(nextSub) => {
+                const targetMap: Record<SalesSubView, NavTab> = {
+                  all: 'sales-all',
+                  draft: 'sales-drafts',
+                  sent: 'sales-sent',
+                  accepted: 'sales-accepted',
+                  catalog: 'sales-catalog',
+                };
+                setActiveTab(targetMap[nextSub]);
+              }}
+              defaultEmployeeName={defaultEmployeeName}
+              externalCreateTrigger={salesOfferCreateTrigger}
+              externalCatalogCreateTrigger={salesCatalogCreateTrigger}
+              prefillCompanySite={prefillOfferFromCompany}
+              onCreateOffer={createSalesOffer}
+              onUpdateOffer={updateSalesOffer}
+              onUpdateOfferStatus={updateSalesOfferStatus}
+              onDuplicateRevision={duplicateOfferAsRevision}
+              onDeleteOffer={deleteSalesOffer}
+              onSeedSampleOffer={seedSampleSalesOffer}
+              onCreateCatalogItem={createOfferCatalogItem}
+              onUpdateCatalogItem={updateOfferCatalogItem}
+              onDeleteCatalogItem={deleteOfferCatalogItem}
+              onSaveCompanyToDirectory={createCompanyRecord}
+              onOpenCompaniesDirectory={() => navigateTo('companies')}
+              onSendOfferEmail={handleOpenSalesOfferEmail}
+              onConvertToHikvisionOrder={
+                effectivePermissions.canAccessHikvision
+                  ? handleConvertOfferToHikvisionOrder
+                  : undefined
+              }
+              onToast={showToast}
+            />
+          )}
+
+          {activeTab === 'companies' && effectivePermissions.canAccessCompanies && (
+            <CompaniesDirectoryView
+              companies={companies}
+              salesOffers={salesOffers}
+              hikvisionOrders={hikvisionOrders}
+              serviceInspections={serviceInspections}
+              supportLogs={supportLogs}
+              recurringInvoices={recurringInvoices}
+              loading={loadingCompanies}
+              externalCreateTrigger={companiesCreateTrigger}
+              initialSelectedCompanyId={selectedCompany360Id}
+              onClearInitialSelectedCompany={() => setSelectedCompany360Id(null)}
+              onNavigateModule={(tab) => navigateTo(tab as NavTab)}
+              onCreateCompany={createCompanyRecord}
+              onUpdateCompany={updateCompanyRecord}
+              onDeleteCompany={deleteCompanyRecord}
+              onSeedSamples={seedSampleCompanies}
+              onStartOfferForSite={(company, site) => {
+                if (!effectivePermissions.canAccessSales) {
+                  showToast('Brak uprawnień do tworzenia ofert handlowych dla Twojej roli.', 'error');
+                  return;
+                }
+                setPrefillOfferFromCompany({
+                  company,
+                  site,
+                  trigger: Date.now(),
+                });
+                navigateTo('sales-all');
+              }}
+              onToast={showToast}
+            />
+          )}
+
+          {activeGroupKey === 'invoices' && effectivePermissions.canAccessInvoices && (
+            <RecurringInvoicesView
+              invoices={recurringInvoices}
+              companies={companies}
+              loading={loadingInvoices}
+              externalFilter={invoiceFilterMap[activeTab] || 'all'}
+              onFilterChange={(nextFilter) => {
+                const targetMap: Record<InvoiceCategoryFilter, NavTab> = {
+                  all: 'invoices-all',
+                  urgent: 'invoices-urgent',
+                  service: 'invoices-service',
+                  periodic: 'invoices-periodic',
+                };
+                setActiveTab(targetMap[nextFilter]);
+              }}
+              onCreateInvoice={async (data) => {
+                const id = await createRecurringInvoice(data);
+                showToast(`Dodano harmonogram dokumentu dla ${data.clientName}.`);
+                return id;
+              }}
+              onUpdateInvoice={async (id, data) => {
+                await updateRecurringInvoice(id, data);
+                showToast(`Zaktualizowano harmonogram dokumentu dla ${data.clientName}.`);
+              }}
+              onMarkIssued={async (params) => {
+                await markInvoiceIssued(params);
+                showToast(
+                  `Oznaczono fakturę dla ${params.invoice.clientName} jako wystawioną i przesunięto termin.`
+                );
+              }}
+              onDeleteInvoice={async (id) => {
+                await deleteRecurringInvoice(id);
+                showToast('Usunięto harmonogram dokumentu.');
+              }}
+              onSendReminderEmail={handleOpenInvoiceEmail}
+              onSeedSamples={handleSeedInvoices}
+              seeding={seedingModule === 'invoices'}
+              openCreateTrigger={invoiceCreateTrigger}
+            />
+          )}
+
+          {activeGroupKey === 'inspections' && effectivePermissions.canAccessInspections && (
+            <ServiceInspectionsView
+              inspections={serviceInspections}
+              companies={companies}
+              canViewFinancials={effectivePermissions.canViewFinancials}
+              loading={loadingInspections}
+              externalFilter={inspectionFilterMap[activeTab] || 'all'}
+              onFilterChange={(nextFilter) => {
+                const targetMap: Record<InspectionBillingFilter, NavTab> = {
+                  all: 'inspections-all',
+                  urgent: 'inspections-urgent',
+                  completed: 'inspections-completed',
+                  paid: 'inspections-paid',
+                  contract_free: 'inspections-contract',
+                };
+                setActiveTab(targetMap[nextFilter]);
+              }}
+              onCreateInspection={async (data) => {
+                const id = await createServiceInspection(data);
+                showToast(`Dodano przegląd serwisowy dla ${data.clientName}.`);
+                return id;
+              }}
+              onUpdateInspection={async (id, data) => {
+                await updateServiceInspection(id, data);
+                showToast(`Zaktualizowano przegląd serwisowy dla ${data.clientName}.`);
+              }}
+              onMarkCompleted={async (params) => {
+                await markInspectionCompleted(params);
+                showToast(
+                  `Zarejestrowano wykonanie przeglądu dla ${params.inspection.clientName}.`
+                );
+              }}
+              onDeleteInspection={async (id) => {
+                await deleteServiceInspection(id);
+                showToast('Usunięto wpis przeglądu serwisowego.');
+              }}
+              onSendReminderEmail={handleOpenInspectionEmail}
+              onSeedSamples={handleSeedInspections}
+              seeding={seedingModule === 'inspections'}
+              openCreateTrigger={inspectionCreateTrigger}
+            />
+          )}
+
+          {activeGroupKey === 'support' && effectivePermissions.canAccessSupport && (
+            <SupportHoursView
+              logs={supportLogs}
+              supportClients={supportClients}
+              companies={companies}
+              loading={loadingSupport}
+              defaultEmployeeName={defaultEmployeeName}
+              activeSubView={supportSubViewMap[activeTab] || 'list'}
+              onSubViewChange={(nextSub) => {
+                const targetMap: Record<SupportSubView, NavTab> = {
+                  list: 'support-list',
+                  calendar: 'support-calendar',
+                  planned: 'support-planned',
+                  clients: 'support-clients',
+                };
+                setActiveTab(targetMap[nextSub]);
+              }}
+              externalFocusAddTrigger={supportFocusAddTrigger}
+              callAlertsEnabled={callAlertsEnabled}
+              onToggleCallAlerts={(enabled) => {
+                setCallAlertsEnabled(enabled);
+                showToast(
+                  enabled
+                    ? 'Włączono automatyczne alerty na 10 minut przed zaplanowanym callem.'
+                    : 'Wyłączono automatyczne alerty przed callem.'
+                );
+              }}
+              onTestCallAlert={handleTestCallAlert}
+              onSendReminderEmail={handleOpenSupportEmail}
+              onCreateLog={async (data) => {
+                const id = await createSupportLog(data);
+                showToast(
+                  data.status === 'planned'
+                    ? `Zaplanowano spotkanie support (${formatHours(data.hours)}) dla ${data.clientName}.`
+                    : `Zapisano ${formatHours(data.hours)} wsparcia dla ${data.clientName}.`
+                );
+                return id;
+              }}
+              onUpdateLog={async (id, data) => {
+                await updateSupportLog(id, data);
+                showToast(`Zaktualizowano wpis supportu dla ${data.clientName}.`);
+              }}
+              onUpdateLogStatus={async (id, nextStatus) => {
+                await updateSupportLogStatus(id, nextStatus);
+                showToast(
+                  nextStatus === 'completed'
+                    ? 'Oznaczono spotkanie supportowe jako wykonane.'
+                    : 'Przywrócono wpis do statusu zaplanowanego.'
+                );
+              }}
+              onDeleteLog={async (id) => {
+                await deleteSupportLog(id);
+                showToast('Usunięto wpis z ewidencji supportu.');
+              }}
+              onSeedSamples={handleSeedSupport}
+              onOpenSettings={() => navigateTo('settings')}
+              seeding={seedingModule === 'support'}
+              hasMoreLogs={hasMoreSupportLogs}
+              onLoadMoreLogs={loadMoreSupportLogs}
+            />
+          )}
+
+          {activeGroupKey === 'packages' && effectivePermissions.canAccessPackages && (
+            <ForeignPackagesView
+              packages={foreignPackages}
+              companies={companies}
+              loading={loadingPackages}
+              defaultEmployeeName={defaultEmployeeName}
+              externalFilter={packageFilterMap[activeTab] || 'all'}
+              onFilterChange={(nextFilter) => {
+                const targetMap: Record<PackageTabFilter, NavTab> = {
+                  all: 'packages-all',
+                  export: 'packages-export',
+                  import: 'packages-import',
+                  archived: 'packages-archived',
+                };
+                setActiveTab(targetMap[nextFilter]);
+              }}
+              onCreatePackage={async (data) => {
+                const id = await createForeignPackage(data);
+                showToast(
+                  `Zapisano wpis wagi paczki (${data.trackingNumber || data.partnerName || data.country}).`
+                );
+                return id;
+              }}
+              onUpdatePackage={async (id, data) => {
+                await updateForeignPackage(id, data);
+                showToast('Zaktualizowano ewidencję wagi paczki.');
+              }}
+              onUpdateStatus={async (id, nextStatus) => {
+                await updateForeignPackageStatus(id, nextStatus);
+                showToast(
+                  nextStatus === 'archived'
+                    ? 'Przeniesiono wpis paczki do archiwum.'
+                    : 'Przywrócono wpis paczki do aktywnej ewidencji.'
+                );
+              }}
+              onDeletePackage={async (id) => {
+                await deleteForeignPackage(id);
+                showToast('Usunięto wpis z ewidencji paczek zagranicznych.');
+              }}
+              onSeedSamples={handleSeedForeignPackages}
+              seeding={seedingModule === 'packages'}
+              openCreateTrigger={packagesCreateTrigger}
+            />
+          )}
+
+          {activeTab === 'settings' && (
+            <SettingsView
+              profile={profile}
+              userEmail={user.email || ''}
+              isAdmin={isAdmin && !previewRole}
+              canAccessSupport={effectivePermissions.canAccessSupport}
+              canAccessFleet={effectivePermissions.canAccessFleet}
+              members={members}
+              loadingMembers={loadingMembers}
+              supportClients={supportClients}
+              loadingSupportClients={loadingSupportClients}
+              serverConfig={serverConfig}
+              gmailConnected={gmailConnected}
+              gmailSenderEmail={gmailSenderEmail}
+              onConnectGmail={handleConnectGmailWithToast}
+              onDisconnectGmail={() => {
+                disconnectGmailAccount();
+                showToast('Rozłączono sesję wysyłkową Gmail.');
+              }}
+              onSaveProfile={updateUserPreferences}
+              onAddMember={async (form) => {
+                await addAuthorizedMember(form);
+                showToast(`Dodano adres ${form.email.trim().toLowerCase()} do wspólnej bazy ADD.`);
+              }}
+              onUpdateMember={async (memberId, patch) => {
+                await updateAuthorizedMember(memberId, patch);
+                showToast('Zaktualizowano uprawnienia pracownika.');
+              }}
+              onRemoveMember={async (memberId) => {
+                await removeAuthorizedMember(memberId);
+                showToast('Usunięto adres z listy uprawnionych.');
+              }}
+              onCreateSupportClient={async (form) => {
+                const id = await createSupportClient(form);
+                showToast(`Dodano klienta "${form.name}" do listy rozwijanej supportu.`);
+                return id;
+              }}
+              onUpdateSupportClient={async (clientId, patch) => {
+                await updateSupportClient(clientId, patch);
+                showToast('Zaktualizowano ustawienia klienta supportu.');
+              }}
+              onDeleteSupportClient={async (clientId) => {
+                await deleteSupportClient(clientId);
+                showToast('Usunięto klienta z listy supportu.');
+              }}
+              onSeedSampleFleet={handleSeedFleet}
+              seeding={seeding}
+              backgroundReminderSettings={backgroundReminderSettings}
+              backgroundStatus={backgroundStatus}
+              backgroundTrackedItemsCount={backgroundDigestItems.length}
+              onSaveBackgroundSettings={async (next: BackgroundReminderSettings) => {
+                await saveBackgroundReminderSettings(next);
+                const nextItems = buildBackgroundDigestItems({
+                  settings: next,
+                  vehicles,
+                  hikvisionOrders,
+                  recurringInvoices,
+                  serviceInspections,
+                  supportLogs,
+                });
+                const updatedStatus = await syncBackgroundReminderSchedule(next, nextItems);
+                if (updatedStatus) setBackgroundStatus(updatedStatus);
+                showToast(
+                  next.enabled
+                    ? 'Zapisano i aktywowano harmonogram przypomnień e-mail w tle.'
+                    : 'Wyłączono automatyczne przypomnienia e-mail w tle.'
+                );
+              }}
+              onTriggerBackgroundNow={async () => {
+                const nextItems = buildBackgroundDigestItems({
+                  settings: backgroundReminderSettings,
+                  vehicles,
+                  hikvisionOrders,
+                  recurringInvoices,
+                  serviceInspections,
+                  supportLogs,
+                });
+                const recipientToSync =
+                  backgroundReminderSettings.recipientEmail.trim() || defaultEmail;
+                await syncBackgroundReminderSchedule(
+                  { ...backgroundReminderSettings, recipientEmail: recipientToSync },
+                  nextItems
+                );
+                const result = await triggerBackgroundReminderNow();
+                if (result.statusPayload) setBackgroundStatus(result.statusPayload);
+                showToast(
+                  result.note ||
+                    (result.status === 'sent'
+                      ? 'Wysłano raport przypomnień w tle.'
+                      : 'Wygenerowano testowy raport przypomnień w tle.'),
+                  result.status === 'failed' ? 'error' : 'info'
+                );
+                if (result.htmlPreview) {
+                  setEmailPreview({
+                    open: true,
+                    recipient: recipientToSync,
+                    subject: `[ADD Panel] Raport terminów w tle (${nextItems.length} poz.)`,
+                    deliveryStatus: result.status === 'sent' ? 'sent' : 'preview_logged',
+                    htmlPreview: result.htmlPreview,
+                    note: result.note,
+                  });
+                }
+              }}
+              onPreviewBackgroundEmail={(html) =>
+                setEmailPreview({
+                  open: true,
+                  recipient: backgroundReminderSettings.recipientEmail || defaultEmail,
+                  subject: '[ADD Panel] Podgląd automatycznego raportu terminów w tle',
+                  deliveryStatus: backgroundStatus?.smtpConfigured ? 'sent' : 'preview_logged',
+                  htmlPreview: html,
+                  note:
+                    backgroundStatus?.lastError ||
+                    backgroundStatus?.recentRuns?.[0]?.note ||
+                    undefined,
+                })
+              }
+              auditLogs={auditLogs}
+              loadingAuditLogs={loadingAuditLogs}
+              hasMoreAuditLogs={hasMoreAuditLogs}
+              onLoadMoreAuditLogs={loadMoreAuditLogs}
+            />
+          )}
+        </main>
+      </div>
+
+      {/* Add / Edit Vehicle Modal */}
+      <VehicleModal
+        open={vehicleModalOpen}
+        onClose={() => setVehicleModalOpen(false)}
+        onSave={handleSaveVehicle}
+        initialVehicle={editingVehicle}
+        defaultEmail={defaultEmail}
+      />
+
+      {/* Vehicle Detail Slide-Over Drawer */}
+      <VehicleDetailDrawer
+        vehicle={selectedVehicle}
+        userId={user.uid}
+        userEmail={user.email || ''}
+        onClose={() => setSelectedVehicleId(null)}
+        onEdit={(v) => handleOpenEditModal(v)}
+        onDelete={async (id) => {
+          await deleteVehicle(id);
+          showToast('Usunięto pojazd z rejestru floty.');
+        }}
+        onUpdateOdometer={async (id, mileage) => {
+          await updateOdometer(id, mileage);
+          showToast(`Zaktualizowano przebieg do ${formatKm(mileage)}.`);
+        }}
+        onUpdateReminderSettings={async (id, patch) => {
+          await updateVehicleReminderSettings(id, patch);
+          showToast('Zapisano ustawienia przypomnień pojazdu.');
+        }}
+        onCompleteService={async (params) => {
+          await completeServiceEvent(params);
+          showToast(`Zarejestrowano zdarzenie serwisowe dla ${params.vehicle.plateNumber}.`);
+        }}
+        onSendEmail={handleSendEmail}
+        onSendPush={handleSendPush}
+        busyAction={busyAction}
+      />
+
+      {/* Global Role-Aware Quick Search Modal (Ctrl+K / Cmd+K) */}
+      <GlobalSearchModal
+        open={globalSearchOpen}
+        onClose={() => setGlobalSearchOpen(false)}
+        permissions={effectivePermissions}
+        vehicles={vehicles}
+        hikvisionOrders={hikvisionOrders}
+        salesOffers={salesOffers}
+        offerCatalog={offerCatalog}
+        companies={companies}
+        recurringInvoices={recurringInvoices}
+        serviceInspections={serviceInspections}
+        supportLogs={supportLogs}
+        foreignPackages={foreignPackages}
+        onNavigate={(tab) => navigateTo(tab)}
+        onSelectVehicle={(v) => setSelectedVehicleId(v.id)}
+      />
+
+      {/* Mandatory Explicit Confirmation Modal for Gmail Sending */}
+      <EmailConfirmModal
+        open={emailModalOpen}
+        mode={emailModalMode}
+        singleDraft={singleEmailDraft}
+        batchDrafts={pendingBatchItems.map((i) => i.draft)}
+        gmailConnected={gmailConnected}
+        gmailSenderEmail={gmailSenderEmail}
+        sending={sendingEmailModal}
+        onConnectGmail={handleConnectGmailWithToast}
+        onConfirmSingle={handleConfirmSingleEmail}
+        onConfirmBatch={handleConfirmBatchEmails}
+        onClose={() => {
+          setEmailModalOpen(false);
+          setPendingBatchItems([]);
+        }}
+      />
+
+      {/* Rendered Email Preview Modal (for viewing logged Fleet history) */}
+      <EmailPreviewModal
+        open={emailPreview.open}
+        onClose={() => setEmailPreview((prev) => ({ ...prev, open: false }))}
+        recipient={emailPreview.recipient}
+        subject={emailPreview.subject}
+        deliveryStatus={emailPreview.deliveryStatus}
+        htmlPreview={emailPreview.htmlPreview}
+        messageText={emailPreview.messageText}
+        note={emailPreview.note}
+      />
+    </div>
+  );
+}
