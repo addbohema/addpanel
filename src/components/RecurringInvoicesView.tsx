@@ -54,6 +54,7 @@ export type InvoiceCategoryFilter = 'all' | 'periodic' | 'service' | 'urgent';
 interface RecurringInvoicesViewProps {
   invoices: RecurringInvoice[];
   companies?: CompanyRecord[];
+  canDeleteRecords?: boolean;
   loading: boolean;
   externalFilter?: InvoiceCategoryFilter;
   onFilterChange?: (filter: InvoiceCategoryFilter) => void;
@@ -97,6 +98,7 @@ function createEmptyInvoiceForm(): RecurringInvoiceFormData {
 export function RecurringInvoicesView({
   invoices,
   companies = [],
+  canDeleteRecords = true,
   loading,
   externalFilter,
   onFilterChange,
@@ -657,15 +659,17 @@ export function RecurringInvoicesView({
                                 >
                                   <Edit3 className="w-4 h-4" aria-hidden="true" />
                                 </button>
-                                <button
-                                  type="button"
-                                  onClick={() => setDeleteTarget(invoice)}
-                                  className="w-8 h-8 inline-flex items-center justify-center rounded-md border border-[#E5E7EB] bg-white text-[#4B5563] hover:text-[#B91C1C] hover:border-[#FECACA] hover:bg-[#FEF2F2] transition-colors cursor-pointer"
-                                  title="Usuń harmonogram"
-                                  aria-label={`Usuń harmonogram dla ${invoice.clientName}`}
-                                >
-                                  <Trash2 className="w-4 h-4" aria-hidden="true" />
-                                </button>
+                                {canDeleteRecords && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setDeleteTarget(invoice)}
+                                    className="w-8 h-8 inline-flex items-center justify-center rounded-md border border-[#E5E7EB] bg-white text-[#4B5563] hover:text-[#B91C1C] hover:border-[#FECACA] hover:bg-[#FEF2F2] transition-colors cursor-pointer"
+                                    title="Usuń harmonogram"
+                                    aria-label={`Usuń harmonogram dla ${invoice.clientName}`}
+                                  >
+                                    <Trash2 className="w-4 h-4" aria-hidden="true" />
+                                  </button>
+                                )}
                               </div>
                             </div>
                           </td>
@@ -740,14 +744,16 @@ export function RecurringInvoicesView({
                           >
                             <Edit3 className="w-3.5 h-3.5" />
                           </button>
-                          <button
-                            type="button"
-                            onClick={() => setDeleteTarget(invoice)}
-                            aria-label="Usuń"
-                            className="w-8 h-8 inline-flex items-center justify-center rounded-md border border-[#E5E7EB] text-[#4B5563] hover:text-[#B91C1C] cursor-pointer"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
+                          {canDeleteRecords && (
+                            <button
+                              type="button"
+                              onClick={() => setDeleteTarget(invoice)}
+                              aria-label="Usuń"
+                              className="w-8 h-8 inline-flex items-center justify-center rounded-md border border-[#E5E7EB] text-[#4B5563] hover:text-[#B91C1C] cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
                         </div>
                       </div>
                     </div>

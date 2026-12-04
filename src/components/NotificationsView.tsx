@@ -47,6 +47,8 @@ interface NotificationsViewProps {
   onSelectVehicle: (vehicle: Vehicle) => void;
   hasMoreReminders?: boolean;
   onLoadMoreReminders?: () => void;
+  canEditFleet?: boolean;
+  canDeleteFleet?: boolean;
 }
 
 export function NotificationsView({
@@ -69,6 +71,8 @@ export function NotificationsView({
   onSelectVehicle,
   hasMoreReminders = false,
   onLoadMoreReminders,
+  canEditFleet = true,
+  canDeleteFleet = true,
 }: NotificationsViewProps) {
   const normalizedDefaultEmail = normalizeLegacyTestEmail(defaultReminderEmail);
   const [bulkEmail, setBulkEmail] = useState(normalizedDefaultEmail);
@@ -204,17 +208,19 @@ export function NotificationsView({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              disabled={sendingBatch || urgentCount === 0}
-              onClick={onSendBatchUrgent}
-              className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold add-btn-primary disabled:opacity-40 rounded-md transition-colors cursor-pointer whitespace-nowrap"
-            >
-              <Send className="w-3.5 h-3.5" />
-              {sendingBatch
-                ? 'Wysyłanie przypomnień...'
-                : `Wyślij alerty dla wszystkich pilnych (${formatNumberPl(urgentCount)})`}
-            </button>
+            {canEditFleet && (
+              <button
+                type="button"
+                disabled={sendingBatch || urgentCount === 0}
+                onClick={onSendBatchUrgent}
+                className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold add-btn-primary disabled:opacity-40 rounded-md transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <Send className="w-3.5 h-3.5" />
+                {sendingBatch
+                  ? 'Wysyłanie przypomnień...'
+                  : `Wyślij alerty dla wszystkich pilnych (${formatNumberPl(urgentCount)})`}
+              </button>
+            )}
             <button
               type="button"
               onClick={() => onConnectGmail()}
@@ -264,7 +270,7 @@ export function NotificationsView({
         </div>
 
         {/* Compact Bulk Edit Toolbar */}
-        {activeVehicles.length > 0 && (
+        {canEditFleet && activeVehicles.length > 0 && (
           <div className="px-6 py-3.5 bg-[#FAFAFB] border-b border-[#E4E5E7] space-y-2.5">
             <div className="flex flex-wrap items-center gap-x-4 gap-y-2.5">
               <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#1D1E20] shrink-0">
@@ -462,23 +468,25 @@ export function NotificationsView({
                     <td className="py-3 px-4 text-center">
                       <input
                         type="checkbox"
+                        disabled={!canEditFleet}
                         aria-label={`Przypomnienia e-mail dla ${vehicle.plateNumber}`}
                         checked={vehicle.emailReminderEnabled}
                         onChange={(e) =>
                           onToggleVehicleChannel(vehicle, 'email', e.target.checked)
                         }
-                        className="w-4 h-4 accent-[#E22322] cursor-pointer"
+                        className="w-4 h-4 accent-[#E22322] cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
                       />
                     </td>
                     <td className="py-3 px-4 text-center">
                       <input
                         type="checkbox"
+                        disabled={!canEditFleet}
                         aria-label={`Powiadomienia push dla ${vehicle.plateNumber}`}
                         checked={vehicle.pushReminderEnabled}
                         onChange={(e) =>
                           onToggleVehicleChannel(vehicle, 'push', e.target.checked)
                         }
-                        className="w-4 h-4 accent-[#E22322] cursor-pointer"
+                        className="w-4 h-4 accent-[#E22322] cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
                       />
                     </td>
                   </tr>
@@ -560,14 +568,16 @@ export function NotificationsView({
                     <Eye className="w-3.5 h-3.5" />
                     Podgląd
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => onDeleteReminder(log.id)}
-                    className="p-1.5 text-[#9CA3AF] hover:text-[#E22322] rounded transition-colors cursor-pointer"
-                    aria-label="Usuń wpis z dziennika"
-                  >
-                    <Trash2 className="w-4 h-4" />
-                  </button>
+                  {canDeleteFleet && (
+                    <button
+                      type="button"
+                      onClick={() => onDeleteReminder(log.id)}
+                      className="p-1.5 text-[#9CA3AF] hover:text-[#E22322] rounded transition-colors cursor-pointer"
+                      aria-label="Usuń wpis z dziennika"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  )}
                 </div>
               </div>
             ))}

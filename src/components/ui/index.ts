@@ -9,13 +9,14 @@ export {
   type SortDirection,
   type SortState,
 } from './DataTable';
-export { DetailDrawer } from './DetailDrawer';
+export { DetailDrawer, type DetailDrawerWidth } from './DetailDrawer';
 export { EmptyState } from './EmptyState';
 export { ErrorState } from './ErrorState';
 export { FilterBar } from './FilterBar';
 export { FormField } from './FormField';
 export { KpiCard, type KpiTone } from './KpiCard';
 export { LoadingState } from './LoadingState';
+export { ModalDialog, type ModalDialogSize } from './ModalDialog';
 export { PageHeader } from './PageHeader';
 export { PageTabs, type PageTabItem } from './PageTabs';
 export { PageToolbar } from './PageToolbar';

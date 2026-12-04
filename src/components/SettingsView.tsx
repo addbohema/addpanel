@@ -1,26 +1,25 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   Building2,
-  CheckCircle2,
   Clock,
+  CheckCircle2,
   Database,
   Eye,
   History,
+  Lock,
   Mail,
   Plus,
   Save,
   Send,
   Shield,
-  ShieldAlert,
   Trash2,
   Unlink,
-  UserCheck,
-  UserPlus,
-  UserX,
 } from 'lucide-react';
 import { getAuditActionLabel, getAuditModuleLabel } from '../services/auditService';
 import { DEFAULT_BACKGROUND_REMINDER_SETTINGS } from '../services/backgroundReminderService';
+import type { ValidatedRbacBackup } from '../services/rbacBackupService';
 import type {
+  AnyPermissionKey,
   AuditLogEntry,
   AuditLogModule,
   AuthorizedMember,
@@ -29,16 +28,18 @@ import type {
   AuthorizedMemberStatus,
   BackgroundReminderServerStatus,
   BackgroundReminderSettings,
+  DynamicRoleDefinition,
+  PermissionKey,
+  RbacAdminRegistry,
+  RbacAuditLogEntry,
+  RbacRoleMatrix,
   SupportBillingMode,
   SupportClient,
   SupportClientFormData,
 } from '../types/admin';
 import type { NotificationServerConfig, UserProfile } from '../types/fleet';
-import {
-  BOOTSTRAPPED_ADMIN_EMAIL,
-  isBootstrappedAdminEmail,
-  resolveProfileDisplayName,
-} from '../utils/adminUtils';
+import { resolveProfileDisplayName } from '../utils/adminUtils';
+import { RolesPermissionsPanel } from './RolesPermissionsPanel';
 import {
   ConfirmDialog,
   EmptyState,
@@ -55,12 +56,47 @@ type SettingsTab = 'account' | 'team' | 'support_clients' | 'scheduler' | 'audit
 
 interface SettingsViewProps {
   profile: UserProfile | null;
+  userUid: string;
   userEmail: string;
   isAdmin: boolean;
+  canManageTeam?: boolean;
+  canManageRoles?: boolean;
+  canViewAudit?: boolean;
+  canManageScheduler?: boolean;
   canAccessSupport?: boolean;
+  canManageSupportClients?: boolean;
+  canDeleteSupportClients?: boolean;
+  canDeleteRecords?: boolean;
   canAccessFleet?: boolean;
+  canCreateFleet?: boolean;
   members: AuthorizedMember[];
   loadingMembers: boolean;
+  roles?: DynamicRoleDefinition[];
+  roleMatrix?: RbacRoleMatrix | null;
+  adminRegistry?: RbacAdminRegistry | null;
+  rbacAuditLogs?: RbacAuditLogEntry[];
+  loadingRoles?: boolean;
+  isDynamicRbacInitialized?: boolean;
+  onInitializeDynamicRbac?: () => Promise<void>;
+  onCreateRole?: (input: {
+    id?: string;
+    name: string;
+    description: string;
+    permissions: PermissionKey[];
+    isSystemAdmin?: boolean;
+  }) => Promise<string>;
+  onUpdateRole?: (input: {
+    roleId: string;
+    name: string;
+    description: string;
+    permissions: PermissionKey[];
+    expectedVersion: number;
+    expectedMatrixRevision: number;
+  }) => Promise<void>;
+  onDuplicateRole?: (sourceRole: DynamicRoleDefinition, newName: string) => Promise<string>;
+  onArchiveRole?: (roleId: string) => Promise<void>;
+  onRestoreRole?: (roleId: string) => Promise<void>;
+  onRestoreFromBackup?: (validated: ValidatedRbacBackup) => Promise<void>;
   supportClients: SupportClient[];
   loadingSupportClients: boolean;
   serverConfig: NotificationServerConfig | null;
@@ -78,7 +114,14 @@ interface SettingsViewProps {
   onAddMember: (form: AuthorizedMemberFormData) => Promise<void>;
   onUpdateMember: (
     memberId: string,
-    patch: { displayName?: string; role?: AuthorizedMemberRole; status?: AuthorizedMemberStatus }
+    patch: {
+      displayName?: string;
+      role?: AuthorizedMemberRole;
+      roles?: AuthorizedMemberRole[];
+      grants?: AnyPermissionKey[];
+      denies?: AnyPermissionKey[];
+      status?: AuthorizedMemberStatus;
+    }
   ) => Promise<void>;
   onRemoveMember: (memberId: string) => Promise<void>;
   onCreateSupportClient: (form: SupportClientFormData) => Promise<string>;
@@ -99,16 +142,39 @@ interface SettingsViewProps {
   loadingAuditLogs?: boolean;
   hasMoreAuditLogs?: boolean;
   onLoadMoreAuditLogs?: () => void;
+  onToast?: (text: string, tone?: 'info' | 'error') => void;
 }
 
 export function SettingsView({
   profile,
+  userUid,
   userEmail,
   isAdmin,
+  canManageTeam,
+  canManageRoles,
+  canViewAudit,
+  canManageScheduler,
   canAccessSupport = true,
+  canManageSupportClients = true,
+  canDeleteSupportClients,
+  canDeleteRecords = true,
   canAccessFleet = true,
+  canCreateFleet = true,
   members,
   loadingMembers,
+  roles = [],
+  roleMatrix = null,
+  adminRegistry = null,
+  rbacAuditLogs = [],
+  loadingRoles = false,
+  isDynamicRbacInitialized = false,
+  onInitializeDynamicRbac,
+  onCreateRole,
+  onUpdateRole,
+  onDuplicateRole,
+  onArchiveRole,
+  onRestoreRole,
+  onRestoreFromBackup,
   supportClients,
   loadingSupportClients,
   gmailConnected,
@@ -134,7 +200,14 @@ export function SettingsView({
   loadingAuditLogs = false,
   hasMoreAuditLogs = false,
   onLoadMoreAuditLogs,
+  onToast,
 }: SettingsViewProps) {
+  const effectiveCanManageTeam = canManageTeam ?? isAdmin;
+  const effectiveCanManageRoles = canManageRoles ?? isAdmin;
+  const effectiveCanViewAudit = canViewAudit ?? isAdmin;
+  const effectiveCanManageScheduler = canManageScheduler ?? isAdmin;
+  const effectiveCanDeleteSupportClients = canDeleteSupportClients ?? canDeleteRecords;
+
   const [activeTab, setActiveTab] = useState<SettingsTab>('account');
 
   const [connectingGmail, setConnectingGmail] = useState(false);
@@ -148,15 +221,6 @@ export function SettingsView({
   const [saved, setSaved] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  // Team allowlist add form state
-  const [newMemberName, setNewMemberName] = useState('');
-  const [newMemberEmail, setNewMemberEmail] = useState('');
-  const [newMemberRole, setNewMemberRole] = useState<AuthorizedMemberRole>('member');
-  const [addingMember, setAddingMember] = useState(false);
-  const [memberError, setMemberError] = useState<string | null>(null);
-  const [busyMemberId, setBusyMemberId] = useState<string | null>(null);
-  const [deleteMemberTarget, setDeleteMemberTarget] = useState<AuthorizedMember | null>(null);
-
   // Support clients dictionary state
   const [newClientName, setNewClientName] = useState('');
   const [newClientBilling, setNewClientBilling] = useState<SupportBillingMode>('contract');
@@ -166,7 +230,7 @@ export function SettingsView({
   const [busyClientId, setBusyClientId] = useState<string | null>(null);
   const [deleteClientTarget, setDeleteClientTarget] = useState<SupportClient | null>(null);
 
-  // Background email reminders scheduler form state (Admin-only)
+  // Background email reminders scheduler form state
   const [bgForm, setBgForm] = useState<BackgroundReminderSettings>(() => ({
     ...DEFAULT_BACKGROUND_REMINDER_SETTINGS,
     ...(backgroundReminderSettings || {}),
@@ -176,20 +240,21 @@ export function SettingsView({
   const [bgError, setBgError] = useState<string | null>(null);
   const [bgSaved, setBgSaved] = useState(false);
 
-  // Audit Trail filter & pagination state (Admin-only)
+  // Audit Trail filter & pagination state
   const [auditModuleFilter, setAuditModuleFilter] = useState<'all' | AuditLogModule>('all');
   const [auditSearch, setAuditSearch] = useState('');
   const [auditPage, setAuditPage] = useState(1);
   const [auditPageSize, setAuditPageSize] = useState(25);
 
   const visibleTabs = useMemo<PageTabItem<SettingsTab>[]>(() => {
+    const canSeeRbacPanel = effectiveCanManageTeam || effectiveCanManageRoles;
     const tabs: PageTabItem<SettingsTab>[] = [
       { id: 'account', label: 'Konto i Gmail', icon: Mail },
       {
         id: 'team',
-        label: 'Zespół i role',
+        label: 'Zespół i uprawnienia',
         icon: Shield,
-        count: isAdmin ? members.length + 1 : undefined,
+        count: canSeeRbacPanel ? members.length + 1 : undefined,
       },
     ];
     if (canAccessSupport) {
@@ -200,14 +265,14 @@ export function SettingsView({
         count: supportClients.length,
       });
     }
-    if (isAdmin && onSaveBackgroundSettings) {
+    if (effectiveCanManageScheduler && onSaveBackgroundSettings) {
       tabs.push({
         id: 'scheduler',
         label: 'Harmonogram e-mail',
         icon: Clock,
       });
     }
-    if (isAdmin) {
+    if (effectiveCanViewAudit) {
       tabs.push({
         id: 'audit',
         label: 'Dziennik zmian',
@@ -217,7 +282,10 @@ export function SettingsView({
     }
     return tabs;
   }, [
-    isAdmin,
+    effectiveCanManageTeam,
+    effectiveCanManageRoles,
+    effectiveCanManageScheduler,
+    effectiveCanViewAudit,
     members.length,
     canAccessSupport,
     supportClients.length,
@@ -243,17 +311,6 @@ export function SettingsView({
         '',
     });
   }, [backgroundReminderSettings, profile?.defaultReminderEmail, userEmail]);
-
-  const backupAdmins = useMemo(
-    () =>
-      members.filter(
-        (m) =>
-          m.role === 'admin' &&
-          m.status === 'active' &&
-          !isBootstrappedAdminEmail(m.email)
-      ),
-    [members]
-  );
 
   const filteredAuditLogs = useMemo(() => {
     const q = auditSearch.trim().toLowerCase();
@@ -357,67 +414,6 @@ export function SettingsView({
       setError(err instanceof Error ? err.message : 'Nie udało się zapisać ustawień.');
     } finally {
       setSaving(false);
-    }
-  };
-
-  const handleAddMemberSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setMemberError(null);
-    setAddingMember(true);
-    try {
-      await onAddMember({
-        displayName: newMemberName.trim(),
-        email: newMemberEmail.trim(),
-        role: newMemberRole,
-      });
-      setNewMemberName('');
-      setNewMemberEmail('');
-      setNewMemberRole('member');
-    } catch (err) {
-      setMemberError(
-        err instanceof Error ? err.message : 'Nie udało się dodać adresu firmowego.'
-      );
-    } finally {
-      setAddingMember(false);
-    }
-  };
-
-  const handleRoleChange = async (member: AuthorizedMember, role: AuthorizedMemberRole) => {
-    setBusyMemberId(member.id);
-    setMemberError(null);
-    try {
-      await onUpdateMember(member.id, { role });
-    } catch (err) {
-      setMemberError(err instanceof Error ? err.message : 'Nie udało się zmienić roli.');
-    } finally {
-      setBusyMemberId(null);
-    }
-  };
-
-  const handleToggleStatus = async (member: AuthorizedMember) => {
-    setBusyMemberId(member.id);
-    setMemberError(null);
-    const nextStatus: AuthorizedMemberStatus = member.status === 'active' ? 'revoked' : 'active';
-    try {
-      await onUpdateMember(member.id, { status: nextStatus });
-    } catch (err) {
-      setMemberError(err instanceof Error ? err.message : 'Nie udało się zmienić statusu.');
-    } finally {
-      setBusyMemberId(null);
-    }
-  };
-
-  const handleConfirmRemoveMember = async () => {
-    if (!deleteMemberTarget) return;
-    setBusyMemberId(deleteMemberTarget.id);
-    setMemberError(null);
-    try {
-      await onRemoveMember(deleteMemberTarget.id);
-      setDeleteMemberTarget(null);
-    } catch (err) {
-      setMemberError(err instanceof Error ? err.message : 'Nie udało się usunąć adresu.');
-    } finally {
-      setBusyMemberId(null);
     }
   };
 
@@ -710,13 +706,13 @@ export function SettingsView({
               <span className="font-medium text-[#1D1E20]">Zmiana maila w przyszłości:</span> możesz
               teraz testowo wysyłać wiadomości z obecnego konta Google, a gdy będzie gotowy docelowy
               adres firmowy Google, wystarczy dodać go do listy uprawnionych adresów w zakładce{' '}
-              <span className="font-medium text-[#1D1E20]">Zespół i role</span> i kliknąć{' '}
+              <span className="font-medium text-[#1D1E20]">Role i uprawnienia</span> i kliknąć{' '}
               <span className="font-medium text-[#1D1E20]">Zmień konto Google (Gmail)</span>.
             </p>
           </section>
 
-          {/* Sample Fleet Seeder (visible only when user has Fleet access) */}
-          {canAccessFleet && (
+          {/* Sample Fleet Seeder (visible only when user has Fleet create access) */}
+          {canAccessFleet && canCreateFleet && (
             <section className="bg-white border border-[#E4E5E7] rounded-lg p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
               <div>
                 <h2 className="font-display text-sm font-bold text-[#1D1E20]">
@@ -740,285 +736,47 @@ export function SettingsView({
         </div>
       )}
 
-      {/* TAB 2: TEAM & RBAC */}
+      {/* TAB 2: TEAM, DYNAMIC ROLES & RBAC MATRIX */}
       {activeTab === 'team' && (
-        <section className="bg-white border border-[#E4E5E7] rounded-lg overflow-hidden">
-          <div className="p-6 border-b border-[#E4E5E7]">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-              <div>
-                <h2 className="font-display text-base font-bold text-[#1D1E20]">
-                  Zespół i uprawnione adresy firmowe (wspólna baza ADD)
-                </h2>
-                <p className="text-xs text-[#4B5563] mt-0.5">
-                  Wszystkie aktywne adresy z tej listy pracują na wspólnej bazie Floty, zamówień
-                  Hikvision, faktur, przeglądów i supportu.
-                </p>
-              </div>
-              <span className="text-xs font-mono tabular-nums text-[#4B5563] whitespace-nowrap">
-                {isAdmin ? `Dodanych adresów: ${members.length}` : 'Dostęp pracownika'}
-              </span>
-            </div>
-          </div>
-
-          {isAdmin ? (
-            <div className="p-6 space-y-6">
-              {/* Backup Administrator Redundancy Check */}
-              <div
-                className={`p-3.5 rounded-md border text-xs flex items-start gap-2.5 ${
-                  backupAdmins.length === 0
-                    ? 'bg-amber-50 border-amber-200 text-amber-950'
-                    : 'bg-emerald-50 border-emerald-200 text-emerald-950'
-                }`}
-              >
-                {backupAdmins.length === 0 ? (
-                  <ShieldAlert className="w-4 h-4 text-[#B45309] shrink-0 mt-0.5" />
-                ) : (
-                  <CheckCircle2 className="w-4 h-4 text-[#047857] shrink-0 mt-0.5" />
-                )}
-                <div className="leading-relaxed">
-                  {backupAdmins.length === 0 ? (
-                    <>
-                      <span className="font-semibold">Brak administratora rezerwowego.</span> Zalecane
-                      jest nadanie roli <span className="font-semibold">Management (Admin)</span>{' '}
-                      przynajmniej jednej zaufanej osobie z zarządu, aby zachować ciągłość zarządzania
-                      dostępami w razie urlopu lub niedostępności konta głównego.
-                    </>
-                  ) : (
-                    <>
-                      <span className="font-semibold">
-                        Ciągłość administracji zabezpieczona:
-                      </span>{' '}
-                      aktywni administratorzy rezerwowi ({backupAdmins.length}):{' '}
-                      <span className="font-mono">
-                        {backupAdmins.map((a) => a.email).join(', ')}
-                      </span>
-                      .
-                    </>
-                  )}
-                </div>
-              </div>
-
-              {memberError && (
-                <div className="p-3 rounded-md bg-red-50 border border-red-200 text-xs text-red-800">
-                  {memberError}
-                </div>
-              )}
-
-              {/* Add corporate email form */}
-              <form
-                onSubmit={handleAddMemberSubmit}
-                className="grid grid-cols-1 md:grid-cols-12 gap-3 items-end"
-              >
-                <div className="md:col-span-4">
-                  <label className="block text-xs font-medium text-[#374151] mb-1">
-                    Imię i nazwisko
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    maxLength={100}
-                    placeholder="np. Anna Nowak"
-                    value={newMemberName}
-                    onChange={(e) => setNewMemberName(e.target.value)}
-                    className={inputClass}
-                  />
-                </div>
-
-                <div className="md:col-span-4">
-                  <label className="block text-xs font-medium text-[#374151] mb-1">
-                    Firmowy adres e-mail
-                  </label>
-                  <input
-                    type="email"
-                    required
-                    maxLength={120}
-                    placeholder="anna.nowak@firma.pl"
-                    value={newMemberEmail}
-                    onChange={(e) => setNewMemberEmail(e.target.value)}
-                    className={inputClass}
-                  />
-                </div>
-
-                <div className="md:col-span-2">
-                  <label className="block text-xs font-medium text-[#374151] mb-1">Zespół / Rola</label>
-                  <select
-                    value={newMemberRole}
-                    onChange={(e) => setNewMemberRole(e.target.value as AuthorizedMemberRole)}
-                    className={inputClass}
-                  >
-                    <option value="sales">Handel (Oferty)</option>
-                    <option value="support">Projektanci / Support</option>
-                    <option value="service">Serwisanci</option>
-                    <option value="member">Management (Wszystko)</option>
-                    <option value="admin">Management (Admin)</option>
-                  </select>
-                </div>
-
-                <div className="md:col-span-2">
-                  <button
-                    type="submit"
-                    disabled={addingMember}
-                    className="w-full h-10 px-3 inline-flex items-center justify-center gap-1.5 text-xs font-semibold text-white bg-[#E22322] hover:bg-[#C61D1C] disabled:opacity-50 rounded-md transition-colors cursor-pointer whitespace-nowrap"
-                  >
-                    <UserPlus className="w-3.5 h-3.5 shrink-0" />
-                    {addingMember ? 'Dodawanie...' : 'Dodaj'}
-                  </button>
-                </div>
-              </form>
-
-              {/* Authorized emails table */}
-              <div className="border border-[#E4E5E7] rounded-md overflow-x-auto">
-                <table className="w-full text-left border-collapse">
-                  <thead>
-                    <tr className="bg-[#F9FAFB] border-b border-[#E4E5E7] text-[11px] font-semibold uppercase tracking-wide text-[#4B5563]">
-                      <th className="py-2.5 px-4">Osoba i firmowy e-mail</th>
-                      <th className="py-2.5 px-4">Rola</th>
-                      <th className="py-2.5 px-4">Status dostępu</th>
-                      <th className="py-2.5 px-4 text-right">Akcje</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-[#ECEEF1] text-xs">
-                    {/* Primary bootstrapped administrator row */}
-                    <tr className="bg-[#FAFAFB]/50">
-                      <td className="py-3 px-4">
-                        <p className="font-semibold text-[#1D1E20]">Główny administrator ADD</p>
-                        <p className="font-mono text-[#4B5563] mt-0.5">{BOOTSTRAPPED_ADMIN_EMAIL}</p>
-                      </td>
-                      <td className="py-3 px-4 font-medium text-[#1D1E20]">
-                        <span className="inline-flex items-center gap-1.5">
-                          <Shield className="w-3.5 h-3.5 text-[#E22322]" />
-                          Administrator główny
-                        </span>
-                      </td>
-                      <td className="py-3 px-4">
-                        <StatusBadge label="Aktywny (stały)" tone="success" dot />
-                      </td>
-                      <td className="py-3 px-4 text-right text-[#6B7280]">—</td>
-                    </tr>
-
-                    {loadingMembers ? (
-                      <tr>
-                        <td colSpan={4} className="p-4">
-                          <LoadingState variant="table" rows={3} />
-                        </td>
-                      </tr>
-                    ) : members.length === 0 ? (
-                      <tr>
-                        <td colSpan={4} className="py-6 px-4 text-center text-[#4B5563]">
-                          Nie dodano jeszcze dodatkowych firmowych adresów e-mail. Dodaj pierwszy
-                          adres powyżej, aby udostępnić wspólną bazę pracownikowi.
-                        </td>
-                      </tr>
-                    ) : (
-                      members.map((member) => {
-                        const isBusy = busyMemberId === member.id;
-                        const isSelf =
-                          member.email.toLowerCase() === userEmail.trim().toLowerCase();
-                        return (
-                          <tr key={member.id} className="hover:bg-[#F9FAFB]">
-                            <td className="py-3 px-4">
-                              <p className="font-semibold text-[#1D1E20]">{member.displayName}</p>
-                              <p className="font-mono text-[#4B5563] mt-0.5">{member.email}</p>
-                            </td>
-                            <td className="py-3 px-4">
-                              <select
-                                disabled={isBusy || isSelf}
-                                value={member.role === 'ops' ? 'service' : member.role}
-                                onChange={(e) =>
-                                  handleRoleChange(member, e.target.value as AuthorizedMemberRole)
-                                }
-                                className="h-8 px-2 text-xs bg-white border border-[#D4D6DA] rounded text-[#1D1E20] disabled:opacity-60 focus:outline-none focus:border-[#1D1E20]"
-                              >
-                                <option value="sales">Handel (Oferty)</option>
-                                <option value="support">Projektanci / Support</option>
-                                <option value="service">Serwisanci</option>
-                                <option value="member">Management (Wszystko)</option>
-                                <option value="admin">Management (Admin)</option>
-                              </select>
-                            </td>
-                            <td className="py-3 px-4">
-                              <StatusBadge
-                                label={member.status === 'active' ? 'Aktywny' : 'Zawieszony'}
-                                tone={member.status === 'active' ? 'success' : 'danger'}
-                                dot
-                              />
-                            </td>
-                            <td className="py-3 px-4 text-right whitespace-nowrap">
-                              <div className="inline-flex items-center gap-2">
-                                <button
-                                  type="button"
-                                  disabled={isBusy || isSelf}
-                                  onClick={() => handleToggleStatus(member)}
-                                  className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-[#374151] bg-white border border-[#D4D6DA] hover:bg-[#F6F6F7] disabled:opacity-50 rounded transition-colors cursor-pointer"
-                                >
-                                  {member.status === 'active' ? (
-                                    <>
-                                      <UserX className="w-3.5 h-3.5" />
-                                      Zawieś
-                                    </>
-                                  ) : (
-                                    <>
-                                      <UserCheck className="w-3.5 h-3.5" />
-                                      Aktywuj
-                                    </>
-                                  )}
-                                </button>
-                                <button
-                                  type="button"
-                                  disabled={isBusy || isSelf}
-                                  onClick={() => setDeleteMemberTarget(member)}
-                                  className="p-1.5 text-[#6B7280] hover:text-[#B91C1C] disabled:opacity-40 transition-colors cursor-pointer"
-                                  title="Usuń adres z listy"
-                                  aria-label={`Usuń ${member.email}`}
-                                >
-                                  <Trash2 className="w-3.5 h-3.5" />
-                                </button>
-                              </div>
-                            </td>
-                          </tr>
-                        );
-                      })
-                    )}
-                  </tbody>
-                </table>
-              </div>
-
-              <div className="p-3.5 bg-[#FAFAFB] border border-[#E4E5E7] rounded-md text-[11px] text-[#4B5563] space-y-1">
-                <p className="font-semibold text-[#1D1E20]">
-                  Widoki i uprawnienia zespołów (egzekwowane także po stronie bazy danych):
-                </p>
-                <p>
-                  <strong className="text-[#1D1E20]">1. Management (Admin / Wszystko):</strong> pełny dostęp do wszystkich modułów (Flota, Hikvision, Oferty, Dokumenty, Przeglądy, Support, Firmy B2B, Paczki zagraniczne).
-                </p>
-                <p>
-                  <strong className="text-[#1D1E20]">2. Handel (Oferty):</strong> wyłącznie Oferty handlowe (katalog urządzeń, PDF, marże) oraz Kartoteka B2B Firmy i Obiekty.
-                </p>
-                <p>
-                  <strong className="text-[#1D1E20]">3. Projektanci / Support:</strong> wyłącznie Wsparcie techniczne (ewidencja godzin, kalendarz spotkań, calle i lista klientów supportu).
-                </p>
-                <p>
-                  <strong className="text-[#1D1E20]">4. Serwisanci:</strong> wyłącznie Przeglądy serwisowe (serwisy okresowe, zaplanowane, wykonane) oraz Kartoteka obiektów B2B.
-                </p>
-              </div>
-
-              <p className="text-xs text-[#4B5563] leading-relaxed">
-                <span className="font-medium text-[#1D1E20]">Jak loguje się nowy pracownik?</span> Po
-                dodaniu firmowego adresu e-mail powyżej, pracownik otwiera stronę ADD Panel, wybiera
-                zakładkę{' '}
-                <span className="font-medium text-[#1D1E20]">
-                  Pierwsze logowanie (e-mail firmowy)
-                </span>
-                , ustawia własne hasło i potwierdza link weryfikacyjny ze swojej skrzynki pocztowej.
-              </p>
-            </div>
-          ) : (
-            <div className="p-6 text-xs text-[#4B5563] leading-relaxed">
+        effectiveCanManageTeam || effectiveCanManageRoles ? (
+          <RolesPermissionsPanel
+            userUid={userUid}
+            userEmail={userEmail}
+            canManageTeam={effectiveCanManageTeam}
+            canManageRoles={effectiveCanManageRoles}
+            canViewAudit={effectiveCanViewAudit}
+            members={members}
+            loadingMembers={loadingMembers}
+            roles={roles}
+            roleMatrix={roleMatrix}
+            adminRegistry={adminRegistry}
+            rbacAuditLogs={rbacAuditLogs}
+            loadingRoles={loadingRoles}
+            isDynamicRbacInitialized={isDynamicRbacInitialized}
+            onInitializeDynamicRbac={onInitializeDynamicRbac ?? (async () => {})}
+            onCreateRole={onCreateRole ?? (async () => '')}
+            onUpdateRole={onUpdateRole ?? (async () => {})}
+            onDuplicateRole={onDuplicateRole ?? (async () => '')}
+            onArchiveRole={onArchiveRole ?? (async () => {})}
+            onRestoreRole={onRestoreRole ?? (async () => {})}
+            onRestoreFromBackup={onRestoreFromBackup ?? (async () => {})}
+            onAddMember={onAddMember}
+            onUpdateMember={onUpdateMember}
+            onRemoveMember={onRemoveMember}
+            onToast={onToast}
+          />
+        ) : (
+          <section className="bg-white border border-[#E4E5E7] rounded-lg p-6 text-xs text-[#4B5563] leading-relaxed">
+            <h2 className="font-display text-base font-bold text-[#1D1E20] mb-1.5">
+              Role i uprawnienia
+            </h2>
+            <p>
               Jesteś zalogowany jako <span className="font-mono text-[#1D1E20]">{userEmail}</span> z
-              dostępem do wspólnej bazy zespołu ADD Panel. Dodawanie i usuwanie firmowych adresów
-              e-mail jest dostępne dla administratorów.
-            </div>
-          )}
-        </section>
+              dostępem do wspólnej bazy zespołu ADD Panel. Zarządzanie rolami, kontami pracowników i
+              wyjątkami uprawnień jest dostępne wyłącznie dla uprawnionych administratorów.
+            </p>
+          </section>
+        )
       )}
 
       {/* TAB 3: SUPPORT CLIENTS DIRECTORY */}
@@ -1049,65 +807,74 @@ export function SettingsView({
               </div>
             )}
 
-            <form
-              onSubmit={handleAddSupportClient}
-              className="grid grid-cols-1 md:grid-cols-12 gap-3 items-end"
-            >
-              <div className="md:col-span-4">
-                <label className="block text-xs font-medium text-[#374151] mb-1">
-                  Nazwa klienta *
-                </label>
-                <input
-                  type="text"
-                  required
-                  maxLength={120}
-                  placeholder="np. Rockwell, Colgate, Siemens"
-                  value={newClientName}
-                  onChange={(e) => setNewClientName(e.target.value)}
-                  className={inputClass}
-                />
-              </div>
+            {canManageSupportClients ? (
+              <form
+                onSubmit={handleAddSupportClient}
+                className="grid grid-cols-1 md:grid-cols-12 gap-3 items-end"
+              >
+                <div className="md:col-span-4">
+                  <label className="block text-xs font-medium text-[#374151] mb-1">
+                    Nazwa klienta *
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    maxLength={120}
+                    placeholder="np. Rockwell, Colgate, Siemens"
+                    value={newClientName}
+                    onChange={(e) => setNewClientName(e.target.value)}
+                    className={inputClass}
+                  />
+                </div>
 
-              <div className="md:col-span-3">
-                <label className="block text-xs font-medium text-[#374151] mb-1">
-                  Domyślne rozliczenie
-                </label>
-                <select
-                  value={newClientBilling}
-                  onChange={(e) => setNewClientBilling(e.target.value as SupportBillingMode)}
-                  className={inputClass}
-                >
-                  <option value="contract">W ramach umowy</option>
-                  <option value="billable">Płatne dodatkowo</option>
-                  <option value="warranty">Gwarancyjne</option>
-                </select>
-              </div>
+                <div className="md:col-span-3">
+                  <label className="block text-xs font-medium text-[#374151] mb-1">
+                    Domyślne rozliczenie
+                  </label>
+                  <select
+                    value={newClientBilling}
+                    onChange={(e) => setNewClientBilling(e.target.value as SupportBillingMode)}
+                    className={inputClass}
+                  >
+                    <option value="contract">W ramach umowy</option>
+                    <option value="billable">Płatne dodatkowo</option>
+                    <option value="warranty">Gwarancyjne</option>
+                  </select>
+                </div>
 
-              <div className="md:col-span-3">
-                <label className="block text-xs font-medium text-[#374151] mb-1">
-                  Uwagi (opcjonalnie)
-                </label>
-                <input
-                  type="text"
-                  maxLength={500}
-                  placeholder="np. umowa SLA, domena maila"
-                  value={newClientNotes}
-                  onChange={(e) => setNewClientNotes(e.target.value)}
-                  className={inputClass}
-                />
-              </div>
+                <div className="md:col-span-3">
+                  <label className="block text-xs font-medium text-[#374151] mb-1">
+                    Uwagi (opcjonalnie)
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={500}
+                    placeholder="np. umowa SLA, domena maila"
+                    value={newClientNotes}
+                    onChange={(e) => setNewClientNotes(e.target.value)}
+                    className={inputClass}
+                  />
+                </div>
 
-              <div className="md:col-span-2">
-                <button
-                  type="submit"
-                  disabled={addingClient}
-                  className="w-full h-10 px-3 inline-flex items-center justify-center gap-1.5 text-xs font-semibold text-white bg-[#E22322] hover:bg-[#C61D1C] disabled:opacity-50 rounded-md transition-colors cursor-pointer whitespace-nowrap"
-                >
-                  <Plus className="w-3.5 h-3.5 shrink-0" />
-                  {addingClient ? 'Dodawanie...' : 'Dodaj klienta'}
-                </button>
+                <div className="md:col-span-2">
+                  <button
+                    type="submit"
+                    disabled={addingClient}
+                    className="w-full h-10 px-3 inline-flex items-center justify-center gap-1.5 text-xs font-semibold text-white bg-[#E22322] hover:bg-[#C61D1C] disabled:opacity-50 rounded-md transition-colors cursor-pointer whitespace-nowrap"
+                  >
+                    <Plus className="w-3.5 h-3.5 shrink-0" />
+                    {addingClient ? 'Dodawanie...' : 'Dodaj klienta'}
+                  </button>
+                </div>
+              </form>
+            ) : (
+              <div className="p-3 rounded-md bg-[#FAFAFB] border border-[#E4E5E7] text-xs text-[#4B5563] flex items-center gap-2">
+                <Lock className="w-4 h-4 text-[#6B7280] shrink-0" />
+                <span>
+                  Twój profil ma dostęp tylko do odczytu słownika klientów supportu. Edycja słownika jest zablokowana przez uprawnienia RBAC.
+                </span>
               </div>
-            </form>
+            )}
 
             <div className="border border-[#E4E5E7] rounded-md overflow-x-auto">
               <table className="w-full text-left border-collapse">
@@ -1149,7 +916,7 @@ export function SettingsView({
                           </td>
                           <td className="py-3 px-4">
                             <select
-                              disabled={isBusy}
+                              disabled={isBusy || !canManageSupportClients}
                               value={client.defaultBillingMode}
                               onChange={(e) =>
                                 handleUpdateClientBilling(
@@ -1172,26 +939,32 @@ export function SettingsView({
                             />
                           </td>
                           <td className="py-3 px-4 text-right whitespace-nowrap">
-                            <div className="inline-flex items-center gap-2">
-                              <button
-                                type="button"
-                                disabled={isBusy}
-                                onClick={() => handleToggleClientActive(client)}
-                                className="px-2.5 py-1 text-xs font-medium text-[#374151] bg-white border border-[#D4D6DA] hover:bg-[#F6F6F7] disabled:opacity-50 rounded transition-colors cursor-pointer"
-                              >
-                                {client.active ? 'Ukryj' : 'Pokaż'}
-                              </button>
-                              <button
-                                type="button"
-                                disabled={isBusy}
-                                onClick={() => setDeleteClientTarget(client)}
-                                className="p-1.5 text-[#6B7280] hover:text-[#B91C1C] disabled:opacity-40 transition-colors cursor-pointer"
-                                title="Usuń klienta"
-                                aria-label={`Usuń klienta ${client.name}`}
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
-                              </button>
-                            </div>
+                            {canManageSupportClients ? (
+                              <div className="inline-flex items-center gap-2">
+                                <button
+                                  type="button"
+                                  disabled={isBusy}
+                                  onClick={() => handleToggleClientActive(client)}
+                                  className="px-2.5 py-1 text-xs font-medium text-[#374151] bg-white border border-[#D4D6DA] hover:bg-[#F6F6F7] disabled:opacity-50 rounded transition-colors cursor-pointer"
+                                >
+                                  {client.active ? 'Ukryj' : 'Pokaż'}
+                                </button>
+                                {effectiveCanDeleteSupportClients && (
+                                  <button
+                                    type="button"
+                                    disabled={isBusy}
+                                    onClick={() => setDeleteClientTarget(client)}
+                                    className="p-1.5 text-[#6B7280] hover:text-[#B91C1C] disabled:opacity-40 transition-colors cursor-pointer"
+                                    title="Usuń klienta"
+                                    aria-label={`Usuń klienta ${client.name}`}
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                )}
+                              </div>
+                            ) : (
+                              <span className="text-[#9CA3AF]">—</span>
+                            )}
                           </td>
                         </tr>
                       );
@@ -1204,8 +977,8 @@ export function SettingsView({
         </section>
       )}
 
-      {/* TAB 4: BACKGROUND EMAIL DIGEST SCHEDULER (Admin-only) */}
-      {activeTab === 'scheduler' && isAdmin && onSaveBackgroundSettings && (
+      {/* TAB 4: BACKGROUND EMAIL DIGEST SCHEDULER */}
+      {activeTab === 'scheduler' && effectiveCanManageScheduler && onSaveBackgroundSettings && (
         <section className="bg-white border border-[#E4E5E7] rounded-lg overflow-hidden">
           <div className="p-6 border-b border-[#E4E5E7] flex flex-col sm:flex-row sm:items-center justify-between gap-2">
             <div>
@@ -1364,6 +1137,17 @@ export function SettingsView({
                   />
                   Najbliższe calle supportowe (3 dni)
                 </label>
+                <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={bgForm.includeContracts !== false}
+                    onChange={(e) =>
+                      setBgForm({ ...bgForm, includeContracts: e.target.checked })
+                    }
+                    className="accent-[#E22322]"
+                  />
+                  Umowy serwisowe i gwarancje (90/60/30/7 dni)
+                </label>
               </div>
             </div>
 
@@ -1453,8 +1237,8 @@ export function SettingsView({
         </section>
       )}
 
-      {/* TAB 5: IMMUTABLE AUDIT TRAIL (Admin-only) */}
-      {activeTab === 'audit' && isAdmin && (
+      {/* TAB 5: IMMUTABLE AUDIT TRAIL */}
+      {activeTab === 'audit' && effectiveCanViewAudit && (
         <section className="bg-white border border-[#E4E5E7] rounded-lg overflow-hidden">
           <div className="p-6 border-b border-[#E4E5E7] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
@@ -1495,6 +1279,7 @@ export function SettingsView({
               <option value="hikvision">Zamówienia Hikvision</option>
               <option value="fleet">Flota</option>
               <option value="packages">Paczki zagraniczne</option>
+              <option value="contracts">Umowy i Gwarancje</option>
               <option value="companies">Firmy B2B</option>
               <option value="settings">Ustawienia</option>
             </select>
@@ -1594,22 +1379,6 @@ export function SettingsView({
           )}
         </section>
       )}
-
-      {/* Confirm Delete Member Dialog */}
-      <ConfirmDialog
-        open={Boolean(deleteMemberTarget)}
-        title="Usunąć pracownika z listy uprawnionych?"
-        description={
-          deleteMemberTarget
-            ? `Czy na pewno chcesz usunąć adres „${deleteMemberTarget.email}” (${deleteMemberTarget.displayName})? Osoba ta natychmiast utraci dostęp do wspólnej bazy ADD Panel.`
-            : ''
-        }
-        confirmLabel="Usuń adres"
-        variant="danger"
-        busy={Boolean(deleteMemberTarget && busyMemberId === deleteMemberTarget.id)}
-        onConfirm={handleConfirmRemoveMember}
-        onCancel={() => !busyMemberId && setDeleteMemberTarget(null)}
-      />
 
       {/* Confirm Delete Support Client Dialog */}
       <ConfirmDialog

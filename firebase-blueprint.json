@@ -976,20 +976,26 @@
         },
         "role": {
           "type": "string",
-          "enum": ["admin", "member", "sales", "support", "service", "ops"],
-          "description": "Primary departmental access role within the shared ADD Administration workspace."
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Primary role identifier within the shared ADD Administration workspace (built-in template or custom dynamic role ID)."
         },
         "roles": {
           "type": "array",
-          "description": "Optional multi-role array combined with union semantics (V2 mixed RBAC)."
+          "description": "Multi-role array (1-5 role IDs) combined with union semantics."
         },
         "grants": {
           "type": "array",
-          "description": "Optional individual permission grants extending role defaults."
+          "description": "Individual permission grants extending role defaults."
         },
         "denies": {
           "type": "array",
-          "description": "Optional individual permission denies overriding role and grant permissions."
+          "description": "Individual permission denies overriding role and grant permissions."
+        },
+        "rbacRevisionSeen": {
+          "type": "number",
+          "description": "Optional RBAC matrix revision acknowledged by client session."
         },
         "status": {
           "type": "string",
@@ -1537,109 +1543,226 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "DynamicRoleDefinition": {
+      "title": "DynamicRoleDefinition",
+      "description": "Admin-managed dynamic RBAC role definition containing granular permission keys and optimistic version lock.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "description": { "type": "string", "maxLength": 300 },
+        "permissions": { "type": "array" },
+        "isSystemAdmin": { "type": "boolean" },
+        "isSystemTemplate": { "type": "boolean" },
+        "archived": { "type": "boolean" },
+        "version": { "type": "number" },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "updatedBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id", "name", "description", "permissions", "isSystemAdmin",
+        "isSystemTemplate", "archived", "version", "createdBy", "updatedBy",
+        "createdAt", "updatedAt"
+      ]
+    },
+    "RbacRoleMatrix": {
+      "title": "RbacRoleMatrix",
+      "description": "Compiled fail-closed permission-to-roles projection stored at rbacConfig/roleMatrix for 2-read Firestore Rules resolution.",
+      "type": "object",
+      "properties": {
+        "initialized": { "type": "boolean" },
+        "revision": { "type": "number" },
+        "maxRolesPerUser": { "type": "number" },
+        "activeRoleIds": { "type": "array" },
+        "systemAdminRoleIds": { "type": "array" },
+        "roleNames": { "type": "object" },
+        "permRoles": { "type": "object" },
+        "updatedBy": { "type": "string", "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "initialized", "revision", "maxRolesPerUser", "activeRoleIds",
+        "systemAdminRoleIds", "roleNames", "permRoles", "updatedBy", "updatedAt"
+      ]
+    },
+    "RbacAdminRegistry": {
+      "title": "RbacAdminRegistry",
+      "description": "Registry of active regular administrators preventing last-admin lockout via Firestore Rules getAfter() checks.",
+      "type": "object",
+      "properties": {
+        "activeAdminIds": { "type": "array" },
+        "minActiveAdmins": { "type": "number" },
+        "revision": { "type": "number" },
+        "updatedBy": { "type": "string", "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["activeAdminIds", "minActiveAdmins", "revision", "updatedBy", "updatedAt"]
+    },
+    "RbacAuditLogEntry": {
+      "title": "RbacAuditLogEntry",
+      "description": "Immutable append-only RBAC security audit entry.",
+      "type": "object",
+      "properties": {
+        "actorUid": { "type": "string", "maxLength": 128 },
+        "actorEmail": { "type": "string", "format": "email", "maxLength": 160 },
+        "actorName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "action": {
+          "type": "string",
+          "enum": [
+            "rbac_initialized", "role_created", "role_updated", "role_duplicated",
+            "role_archived", "role_restored", "member_created", "member_updated",
+            "member_revoked", "member_deleted", "backup_restored"
+          ]
+        },
+        "targetType": { "type": "string", "enum": ["role", "member", "system"] },
+        "targetId": { "type": "string", "maxLength": 128 },
+        "targetLabel": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "summary": { "type": "string", "minLength": 1, "maxLength": 400 },
+        "beforeSnapshot": { "type": "object" },
+        "afterSnapshot": { "type": "object" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "actorUid", "actorEmail", "actorName", "action", "targetType",
+        "targetId", "targetLabel", "summary", "createdAt"
+      ]
+    },
+    "PrivateOfferPricing": {
+      "title": "PrivateOfferPricing",
+      "description": "Phase B isolated financial subdocument under salesOffers/{offerId}/privateFinancials/pricing.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "offerId": { "type": "string", "maxLength": 128 },
+        "installationMaterialsNet": { "type": "number" },
+        "cablingWorkNet": { "type": "number" },
+        "mountingWorkNet": { "type": "number" },
+        "commissioningWorkNet": { "type": "number" },
+        "trainingNet": { "type": "number" },
+        "designDocsNet": { "type": "number" },
+        "asBuiltDocsNet": { "type": "number" },
+        "equipmentTotalNet": { "type": "number" },
+        "totalNet": { "type": "number" },
+        "purchaseCostsMap": { "type": "object" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId", "offerId", "installationMaterialsNet", "cablingWorkNet",
+        "mountingWorkNet", "commissioningWorkNet", "trainingNet", "designDocsNet",
+        "asBuiltDocsNet", "equipmentTotalNet", "totalNet", "updatedAt"
+      ]
+    },
+    "PrivateAmountDoc": {
+      "title": "PrivateAmountDoc",
+      "description": "Phase B isolated financial amount subdocument under vehicles/recurringInvoices/serviceInspections.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "parentId": { "type": "string", "maxLength": 128 },
+        "amountNetPln": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "parentId", "amountNetPln", "updatedAt"]
     }
   },
   "firestore": {
     "/authorizedMembers/{memberId}": {
-      "schema": {
-        "$ref": "#/entities/AuthorizedMember"
-      },
+      "schema": { "$ref": "#/entities/AuthorizedMember" },
       "description": "Admin-managed allowlist of corporate emails authorized to access the shared ADD Administration workspace."
     },
+    "/roles/{roleId}": {
+      "schema": { "$ref": "#/entities/DynamicRoleDefinition" },
+      "description": "Dynamic RBAC roles managed directly from ADD Panel Settings."
+    },
+    "/rbacConfig/{docId}": {
+      "schema": { "$ref": "#/entities/RbacRoleMatrix" },
+      "description": "Compiled RBAC documents (roleMatrix and adminRegistry)."
+    },
+    "/rbacAuditLogs/{logId}": {
+      "schema": { "$ref": "#/entities/RbacAuditLogEntry" },
+      "description": "Immutable append-only audit log of RBAC role, member, and backup/restore mutations."
+    },
     "/supportClients/{clientId}": {
-      "schema": {
-        "$ref": "#/entities/SupportClient"
-      },
+      "schema": { "$ref": "#/entities/SupportClient" },
       "description": "Shared list of clients configured for the Support module dropdown (default: Rockwell, Colgate)."
     },
     "/users/{userId}": {
-      "schema": {
-        "$ref": "#/entities/UserProfile"
-      },
+      "schema": { "$ref": "#/entities/UserProfile" },
       "description": "Private user profile and notification preferences isolated per owner."
     },
     "/vehicles/{vehicleId}": {
-      "schema": {
-        "$ref": "#/entities/Vehicle"
-      },
+      "schema": { "$ref": "#/entities/Vehicle" },
       "description": "Shared company fleet vehicles accessible to authorized ADD team members."
     },
     "/vehicles/{vehicleId}/serviceLogs/{logId}": {
-      "schema": {
-        "$ref": "#/entities/ServiceLog"
-      },
+      "schema": { "$ref": "#/entities/ServiceLog" },
       "description": "Shared maintenance, inspection, and insurance renewal history subcollection under each vehicle."
     },
+    "/vehicles/{vehicleId}/privateFinancials/{docId}": {
+      "schema": { "$ref": "#/entities/PrivateAmountDoc" },
+      "description": "Phase B isolated fleet cost subcollection (vehicles/{id}/privateFinancials/costs)."
+    },
     "/reminders/{reminderId}": {
-      "schema": {
-        "$ref": "#/entities/ReminderDispatch"
-      },
+      "schema": { "$ref": "#/entities/ReminderDispatch" },
       "description": "Shared append-only audit log of dispatched email and push notifications."
     },
     "/hikvisionOrders/{orderId}": {
-      "schema": {
-        "$ref": "#/entities/HikvisionOrder"
-      },
+      "schema": { "$ref": "#/entities/HikvisionOrder" },
       "description": "Shared HikOrder workflow records (Subiekt GT ZD -> Hikvision Portal -> SAP) accessible to authorized ADD team members."
     },
     "/publicOrderTrackers/{token}": {
-      "schema": {
-        "$ref": "#/entities/PublicOrderTracker"
-      },
+      "schema": { "$ref": "#/entities/PublicOrderTracker" },
       "description": "Unguessable token-gated read-only external progress trackers for Hikvision orders (no login required, list disabled)."
     },
     "/moduleSettings/{settingId}": {
-      "schema": {
-        "$ref": "#/entities/HikvisionSettings"
-      },
+      "schema": { "$ref": "#/entities/HikvisionSettings" },
       "description": "Shared module settings (moduleSettings/hikvision and moduleSettings/backgroundReminders)."
     },
     "/recurringInvoices/{invoiceId}": {
-      "schema": {
-        "$ref": "#/entities/RecurringInvoice"
-      },
+      "schema": { "$ref": "#/entities/RecurringInvoice" },
       "description": "Shared recurring periodic and semiannual service invoice schedules."
     },
+    "/recurringInvoices/{invoiceId}/privateFinancials/{docId}": {
+      "schema": { "$ref": "#/entities/PrivateAmountDoc" },
+      "description": "Phase B isolated contract amount subcollection (recurringInvoices/{id}/privateFinancials/amounts)."
+    },
     "/serviceInspections/{inspectionId}": {
-      "schema": {
-        "$ref": "#/entities/ServiceInspection"
-      },
+      "schema": { "$ref": "#/entities/ServiceInspection" },
       "description": "Shared paid and contract-included client service inspection schedules."
     },
+    "/serviceInspections/{inspectionId}/privateFinancials/{docId}": {
+      "schema": { "$ref": "#/entities/PrivateAmountDoc" },
+      "description": "Phase B isolated inspection amount subcollection (serviceInspections/{id}/privateFinancials/amounts)."
+    },
     "/supportLogs/{logId}": {
-      "schema": {
-        "$ref": "#/entities/SupportLog"
-      },
+      "schema": { "$ref": "#/entities/SupportLog" },
       "description": "Shared client technical support hours, planned meetings, call links, and request logs."
     },
     "/salesOffers/{offerId}": {
-      "schema": {
-        "$ref": "#/entities/SalesOffer"
-      },
+      "schema": { "$ref": "#/entities/SalesOffer" },
       "description": "Shared commercial quotations for clients created by ADD sales team."
     },
+    "/salesOffers/{offerId}/privateFinancials/{docId}": {
+      "schema": { "$ref": "#/entities/PrivateOfferPricing" },
+      "description": "Phase B isolated sales offer pricing and purchase cost subcollection (salesOffers/{id}/privateFinancials/pricing)."
+    },
     "/offerCatalog/{itemId}": {
-      "schema": {
-        "$ref": "#/entities/OfferCatalogItem"
-      },
+      "schema": { "$ref": "#/entities/OfferCatalogItem" },
       "description": "Shared reusable product catalog (NVRs, cameras, switches, HDDs, accessories) for building ADD offers."
     },
     "/companies/{companyId}": {
-      "schema": {
-        "$ref": "#/entities/CompanyRecord"
-      },
+      "schema": { "$ref": "#/entities/CompanyRecord" },
       "description": "RODO-safe B2B Companies and Technical Sites directory (no personal data)."
     },
     "/auditLogs/{logId}": {
-      "schema": {
-        "$ref": "#/entities/AuditLogEntry"
-      },
+      "schema": { "$ref": "#/entities/AuditLogEntry" },
       "description": "Immutable append-only audit log for admin review of critical price, offer, team, and deletion actions."
     },
     "/foreignPackages/{packageId}": {
-      "schema": {
-        "$ref": "#/entities/ForeignPackage"
-      },
+      "schema": { "$ref": "#/entities/ForeignPackage" },
       "description": "Shared registry of foreign shipment gross and net packaging weights for export/import and BDO reporting."
     }
   }

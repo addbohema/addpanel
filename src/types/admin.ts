@@ -229,10 +229,55 @@ export interface AdminUrgentTask {
 // 5. Zespół i uprawnione adresy firmowe (wspólna baza ADD)
 // ============================================================================
 
-export type AuthorizedMemberRole = 'admin' | 'member' | 'sales' | 'support' | 'service' | 'ops';
+export type BuiltInRoleId = 'admin' | 'member' | 'sales' | 'support' | 'service';
+export type LegacyRoleId = BuiltInRoleId | 'ops';
+export type AuthorizedMemberRole = string;
 export type AuthorizedMemberStatus = 'active' | 'revoked';
 
+export type ModuleKey =
+  | 'companies'
+  | 'sales'
+  | 'hikvision'
+  | 'inspections'
+  | 'support'
+  | 'invoices'
+  | 'fleet'
+  | 'packages'
+  | 'contracts';
+
+export type ModuleAction = 'view' | 'create' | 'edit' | 'delete' | 'export';
+
+export type ModuleAccessLevel = 'none' | 'read' | 'write';
+
+export type ModulePermissionKey = `${ModuleKey}.${ModuleAction}`;
+
+export type FinancialPermissionKey =
+  | 'finance.offers_pricing'
+  | 'finance.offers_margins'
+  | 'finance.contracts_services'
+  | 'finance.fleet_costs'
+  | 'finance.company_kpis';
+
+export type OperationPermissionKey =
+  | 'ops.edit_accepted_offers'
+  | 'ops.manage_catalog'
+  | 'ops.manage_support_clients'
+  | 'ops.manage_public_tracking'
+  | 'ops.edit_company_sites';
+
+export type AdminPermissionKey =
+  | 'admin.manage_team'
+  | 'admin.manage_roles'
+  | 'admin.manage_scheduler'
+  | 'admin.view_audit';
+
 export type PermissionKey =
+  | ModulePermissionKey
+  | FinancialPermissionKey
+  | OperationPermissionKey
+  | AdminPermissionKey;
+
+export type LegacyPermissionKey =
   | 'module.companies'
   | 'module.sales'
   | 'module.hikvision'
@@ -241,26 +286,106 @@ export type PermissionKey =
   | 'module.invoices'
   | 'module.fleet'
   | 'module.packages'
+  | 'module.contracts'
   | 'data.financials'
   | 'data.margins'
-  | 'ops.delete_records'
-  | 'ops.edit_accepted_offers'
-  | 'ops.manage_catalog'
-  | 'ops.manage_support_clients';
+  | 'ops.delete_records';
+
+export type AnyPermissionKey = PermissionKey | LegacyPermissionKey;
+
+export interface DynamicRoleDefinition {
+  id: string;
+  name: string;
+  description: string;
+  permissions: PermissionKey[];
+  isSystemAdmin: boolean;
+  isSystemTemplate: boolean;
+  archived: boolean;
+  version: number;
+  createdBy: string;
+  updatedBy: string;
+  createdAt?: Timestamp | string;
+  updatedAt?: Timestamp | string;
+}
+
+export interface RbacRoleMatrix {
+  initialized: boolean;
+  revision: number;
+  maxRolesPerUser: number;
+  activeRoleIds: string[];
+  systemAdminRoleIds: string[];
+  roleNames: Record<string, string>;
+  permRoles: Record<string, string[]>;
+  updatedAt?: Timestamp | string;
+  updatedBy?: string;
+}
+
+export interface RbacAdminRegistry {
+  activeAdminIds: string[];
+  minActiveAdmins: number;
+  revision: number;
+  updatedAt?: Timestamp | string;
+  updatedBy?: string;
+}
+
+export type RbacAuditAction =
+  | 'rbac_initialized'
+  | 'role_created'
+  | 'role_updated'
+  | 'role_duplicated'
+  | 'role_archived'
+  | 'role_restored'
+  | 'member_created'
+  | 'member_updated'
+  | 'member_revoked'
+  | 'member_deleted'
+  | 'backup_restored';
+
+export interface RbacAuditLogEntry {
+  id: string;
+  actorUid: string;
+  actorEmail: string;
+  actorName: string;
+  action: RbacAuditAction;
+  targetType: 'role' | 'member' | 'system';
+  targetId: string;
+  targetLabel: string;
+  summary: string;
+  beforeSnapshot?: Record<string, unknown>;
+  afterSnapshot?: Record<string, unknown>;
+  createdAt?: Timestamp | string;
+}
+
+export interface RbacBackupSnapshot {
+  schemaVersion: 3;
+  exportedAt: string;
+  exportedBy: string;
+  roleMatrix: RbacRoleMatrix | null;
+  adminRegistry: RbacAdminRegistry | null;
+  roles: Array<Omit<DynamicRoleDefinition, 'createdAt' | 'updatedAt'> & {
+    createdAt?: string | null;
+    updatedAt?: string | null;
+  }>;
+  authorizedMembers: Array<Omit<AuthorizedMember, 'createdAt' | 'updatedAt'> & {
+    createdAt?: string | null;
+    updatedAt?: string | null;
+  }>;
+}
 
 export interface AuthorizedMember {
   id: string;
   email: string;
   displayName: string;
   role: AuthorizedMemberRole;
-  /** Optional multi-role list (V2 mixed RBAC); when omitted, falls back to [role] */
+  /** Multi-role list (Etap 3 max 5 roles); when omitted, falls back to [role] */
   roles?: AuthorizedMemberRole[];
-  /** Optional individual allow overrides extending role permissions */
-  grants?: PermissionKey[];
-  /** Optional individual deny overrides taking precedence over roles and grants */
-  denies?: PermissionKey[];
+  /** Individual allow overrides extending role permissions */
+  grants?: AnyPermissionKey[];
+  /** Individual deny overrides taking precedence over roles and grants */
+  denies?: AnyPermissionKey[];
   status: AuthorizedMemberStatus;
   addedBy: string;
+  rbacRevisionSeen?: number;
   createdAt?: Timestamp;
   updatedAt?: Timestamp;
 }
@@ -270,8 +395,8 @@ export interface AuthorizedMemberFormData {
   displayName: string;
   role: AuthorizedMemberRole;
   roles?: AuthorizedMemberRole[];
-  grants?: PermissionKey[];
-  denies?: PermissionKey[];
+  grants?: AnyPermissionKey[];
+  denies?: AnyPermissionKey[];
 }
 
 export type WorkspaceAccessStatus =
@@ -436,6 +561,7 @@ export type AuditLogModule =
   | 'support'
   | 'companies'
   | 'packages'
+  | 'contracts'
   | 'settings';
 
 export type AuditLogAction =
@@ -474,6 +600,8 @@ export interface BackgroundReminderSettings {
   includeInspections: boolean;
   includeHikvision: boolean;
   includeSupportCalls: boolean;
+  includeContracts?: boolean;
+  contractReminderThresholds?: number[];
   lastDispatchedAt: string;
 }
 

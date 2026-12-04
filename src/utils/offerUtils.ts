@@ -581,7 +581,11 @@ export function parsePastedEquipmentRows(
   return parsed;
 }
 
-export function buildOfferCsvExport(offer: SalesOffer): string {
+export function buildOfferCsvExport(
+  offer: SalesOffer,
+  options?: { canViewPricing?: boolean }
+): string {
+  const showPricing = options?.canViewPricing ?? false;
   const totals = computeSalesOfferTotals(offer);
   const groups = groupOfferEquipment(offer.equipmentItems);
   const esc = (v: string | number) => `"${String(v ?? '').replace(/"/g, '""')}"`;
@@ -596,33 +600,58 @@ export function buildOfferCsvExport(offer: SalesOffer): string {
     ['System', offer.systemName].map(esc).join(';'),
     ['Opracował', offer.preparedBy].map(esc).join(';'),
     '',
-    ['L.p.', 'Wyszczególnienie', 'Wartość netto (zł)'].map(esc).join(';'),
-    ['A.', 'ŁĄCZNIE NETTO', totals.totalNet.toFixed(2).replace('.', ',')].map(esc).join(';'),
-    ['B.', 'Urządzenia', totals.equipmentTotalNet.toFixed(2).replace('.', ',')].map(esc).join(';'),
-    ['C.', 'Materiały instalacyjne', totals.installationMaterialsNet.toFixed(2).replace('.', ',')].map(esc).join(';'),
-    ['D.', 'RAZEM ROBOTY', totals.totalWorkNet.toFixed(2).replace('.', ',')].map(esc).join(';'),
-    ['', 'Ułożenie okablowania', totals.cablingWorkNet.toFixed(2).replace('.', ',')].map(esc).join(';'),
-    ['', 'Montaż urządzeń i podłączenia', totals.mountingWorkNet.toFixed(2).replace('.', ',')].map(esc).join(';'),
-    ['', 'Uruchomienie, konfigurowanie, programowanie i testowanie', totals.commissioningWorkNet.toFixed(2).replace('.', ',')].map(esc).join(';'),
-    ['E.', 'Szkolenie', totals.trainingNet.toFixed(2).replace('.', ',')].map(esc).join(';'),
-    ['F.', 'Dokumentacja projektowa i submitale', totals.designDocsNet.toFixed(2).replace('.', ',')].map(esc).join(';'),
-    ['G.', 'Dokumentacja powykonawcza i instrukcje użytkowania', totals.asBuiltDocsNet.toFixed(2).replace('.', ',')].map(esc).join(';'),
-    '',
-    ['L.p.', 'Kategoria / Opis Produktu', 'Symbol', 'Ilość', 'Cena jedn. netto (zł)', 'Wartość netto (zł)'].map(esc).join(';'),
   ];
 
+  if (showPricing) {
+    lines.push(
+      ['L.p.', 'Wyszczególnienie', 'Wartość netto (zł)'].map(esc).join(';'),
+      ['A.', 'ŁĄCZNIE NETTO', totals.totalNet.toFixed(2).replace('.', ',')].map(esc).join(';'),
+      ['B.', 'Urządzenia', totals.equipmentTotalNet.toFixed(2).replace('.', ',')].map(esc).join(';'),
+      ['C.', 'Materiały instalacyjne', totals.installationMaterialsNet.toFixed(2).replace('.', ',')].map(esc).join(';'),
+      ['D.', 'RAZEM ROBOTY', totals.totalWorkNet.toFixed(2).replace('.', ',')].map(esc).join(';'),
+      ['', 'Ułożenie okablowania', totals.cablingWorkNet.toFixed(2).replace('.', ',')].map(esc).join(';'),
+      ['', 'Montaż urządzeń i podłączenia', totals.mountingWorkNet.toFixed(2).replace('.', ',')].map(esc).join(';'),
+      ['', 'Uruchomienie, konfigurowanie, programowanie i testowanie', totals.commissioningWorkNet.toFixed(2).replace('.', ',')].map(esc).join(';'),
+      ['E.', 'Szkolenie', totals.trainingNet.toFixed(2).replace('.', ',')].map(esc).join(';'),
+      ['F.', 'Dokumentacja projektowa i submitale', totals.designDocsNet.toFixed(2).replace('.', ',')].map(esc).join(';'),
+      ['G.', 'Dokumentacja powykonawcza i instrukcje użytkowania', totals.asBuiltDocsNet.toFixed(2).replace('.', ',')].map(esc).join(';'),
+      ''
+    );
+  }
+
+  lines.push(
+    (showPricing
+      ? ['L.p.', 'Kategoria / Opis Produktu', 'Symbol', 'Ilość', 'Cena jedn. netto (zł)', 'Wartość netto (zł)']
+      : ['L.p.', 'Kategoria / Opis Produktu', 'Symbol', 'Ilość']
+    )
+      .map(esc)
+      .join(';')
+  );
+
   for (const grp of groups) {
-    lines.push([`${grp.groupIndex}.`, grp.category, '', '', '', ''].map(esc).join(';'));
+    lines.push(
+      (showPricing ? [`${grp.groupIndex}.`, grp.category, '', '', '', ''] : [`${grp.groupIndex}.`, grp.category, '', ''])
+        .map(esc)
+        .join(';')
+    );
     for (const row of grp.rows) {
       lines.push(
-        [
-          `${row.lineNumber}.`,
-          row.item.description.replace(/\r?\n/g, ' | '),
-          row.item.symbol,
-          row.item.quantity,
-          row.item.unitPriceNet.toFixed(2).replace('.', ','),
-          row.lineTotal.toFixed(2).replace('.', ','),
-        ]
+        (showPricing
+          ? [
+              `${row.lineNumber}.`,
+              row.item.description.replace(/\r?\n/g, ' | '),
+              row.item.symbol,
+              row.item.quantity,
+              row.item.unitPriceNet.toFixed(2).replace('.', ','),
+              row.lineTotal.toFixed(2).replace('.', ','),
+            ]
+          : [
+              `${row.lineNumber}.`,
+              row.item.description.replace(/\r?\n/g, ' | '),
+              row.item.symbol,
+              row.item.quantity,
+            ]
+        )
           .map(esc)
           .join(';')
       );
@@ -630,7 +659,10 @@ export function buildOfferCsvExport(offer: SalesOffer): string {
   }
 
   lines.push(
-    ['RAZEM URZĄDZENIA', '', '', totals.totalUnitsCount, '', totals.equipmentTotalNet.toFixed(2).replace('.', ',')]
+    (showPricing
+      ? ['RAZEM URZĄDZENIA', '', '', totals.totalUnitsCount, '', totals.equipmentTotalNet.toFixed(2).replace('.', ',')]
+      : ['RAZEM URZĄDZENIA', '', '', totals.totalUnitsCount]
+    )
       .map(esc)
       .join(';')
   );

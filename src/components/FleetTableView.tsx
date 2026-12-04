@@ -27,6 +27,10 @@ import {
 interface FleetTableViewProps {
   vehicles: Vehicle[];
   loading: boolean;
+  canCreateFleet?: boolean;
+  canEditFleet?: boolean;
+  canExportFleet?: boolean;
+  canViewFleetCosts?: boolean;
   onSelectVehicle: (vehicle: Vehicle) => void;
   onEditVehicle: (vehicle: Vehicle) => void;
   onAddVehicle: () => void;
@@ -42,6 +46,10 @@ type FleetSortKey =
 export function FleetTableView({
   vehicles,
   loading,
+  canCreateFleet = true,
+  canEditFleet = true,
+  canExportFleet = true,
+  canViewFleetCosts = true,
   onSelectVehicle,
   onEditVehicle,
   onAddVehicle,
@@ -158,15 +166,17 @@ export function FleetTableView({
             </>
           }
           right={
-            <button
-              type="button"
-              onClick={() => exportFleetToCsv(filtered)}
-              disabled={filtered.length === 0}
-              className="inline-flex items-center gap-1.5 h-9 px-3.5 text-xs font-medium text-[#333333] bg-white border border-[#D4D6DA] hover:bg-[#F6F6F7] disabled:opacity-40 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              <Download className="w-3.5 h-3.5" aria-hidden="true" />
-              Eksportuj CSV
-            </button>
+            canExportFleet ? (
+              <button
+                type="button"
+                onClick={() => exportFleetToCsv(filtered, { canViewFleetCosts })}
+                disabled={filtered.length === 0}
+                className="inline-flex items-center gap-1.5 h-9 px-3.5 text-xs font-medium text-[#333333] bg-white border border-[#D4D6DA] hover:bg-[#F6F6F7] disabled:opacity-40 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5" aria-hidden="true" />
+                Eksportuj CSV
+              </button>
+            ) : undefined
           }
           bottom={
             <PageTabs
@@ -212,13 +222,15 @@ export function FleetTableView({
                     Wyczyść filtry
                   </button>
                 )}
-                <button
-                  type="button"
-                  onClick={onAddVehicle}
-                  className="h-9 px-4 text-xs font-semibold text-[#1D1E20] bg-white border border-[#D4D6DA] hover:bg-[#F6F6F7] rounded-md cursor-pointer"
-                >
-                  Dodaj pojazd
-                </button>
+                {canCreateFleet && (
+                  <button
+                    type="button"
+                    onClick={onAddVehicle}
+                    className="h-9 px-4 text-xs font-semibold text-[#1D1E20] bg-white border border-[#D4D6DA] hover:bg-[#F6F6F7] rounded-md cursor-pointer"
+                  >
+                    Dodaj pojazd
+                  </button>
+                )}
               </>
             }
           />
@@ -396,18 +408,20 @@ export function FleetTableView({
                               <ExternalLink className="w-3.5 h-3.5" />
                             </button>
 
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                onEditVehicle(vehicle);
-                              }}
-                              title="Edytuj"
-                              aria-label={`Edytuj pojazd ${vehicle.plateNumber}`}
-                              className="w-8 h-8 inline-flex items-center justify-center rounded-md border border-[#D4D6DA] bg-white text-[#374151] hover:text-[#1D1E20] hover:border-[#1D1E20]/50 hover:bg-[#F3F4F6] transition-colors cursor-pointer"
-                            >
-                              <Edit3 className="w-3.5 h-3.5" />
-                            </button>
+                            {canEditFleet && (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  onEditVehicle(vehicle);
+                                }}
+                                title="Edytuj"
+                                aria-label={`Edytuj pojazd ${vehicle.plateNumber}`}
+                                className="w-8 h-8 inline-flex items-center justify-center rounded-md border border-[#D4D6DA] bg-white text-[#374151] hover:text-[#1D1E20] hover:border-[#1D1E20]/50 hover:bg-[#F3F4F6] transition-colors cursor-pointer"
+                              >
+                                <Edit3 className="w-3.5 h-3.5" />
+                              </button>
+                            )}
                           </div>
                         </td>
                       </tr>
@@ -456,17 +470,19 @@ export function FleetTableView({
                           </p>
                         </div>
                       </div>
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onEditVehicle(vehicle);
-                        }}
-                        aria-label={`Edytuj pojazd ${vehicle.plateNumber}`}
-                        className="w-8 h-8 inline-flex items-center justify-center rounded-md border border-[#D4D6DA] bg-white text-[#374151] shrink-0 cursor-pointer"
-                      >
-                        <Edit3 className="w-3.5 h-3.5" />
-                      </button>
+                      {canEditFleet && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onEditVehicle(vehicle);
+                          }}
+                          aria-label={`Edytuj pojazd ${vehicle.plateNumber}`}
+                          className="w-8 h-8 inline-flex items-center justify-center rounded-md border border-[#D4D6DA] bg-white text-[#374151] shrink-0 cursor-pointer"
+                        >
+                          <Edit3 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
                     </div>
 
                     <div className="grid grid-cols-3 gap-2 pt-2 border-t border-[#F0F1F3] text-[11px]">

@@ -15,6 +15,8 @@ import { AddBrandLogo } from './ui';
 interface DashboardViewProps {
   vehicles: Vehicle[];
   loading: boolean;
+  canCreateFleet?: boolean;
+  canViewFleetCosts?: boolean;
   onSelectVehicle: (vehicle: Vehicle) => void;
   onAddVehicle: () => void;
   onSeedSampleFleet: () => Promise<void>;
@@ -50,6 +52,8 @@ function getFleetStatusDotClass(urgency: UrgencyLevel): string {
 export function DashboardView({
   vehicles,
   loading,
+  canCreateFleet = true,
+  canViewFleetCosts = true,
   onSelectVehicle,
   onAddVehicle,
   onSeedSampleFleet,
@@ -96,25 +100,31 @@ export function DashboardView({
           Dodaj pierwszy samochód firmowy, aby śledzić wymiany oleju, przeglądy techniczne i polisy
           OC/AC z przypomnieniami e-mail i push — lub załaduj gotową flotę przykładową.
         </p>
-        <div className="mt-7 flex flex-wrap items-center justify-center gap-3">
-          <button
-            type="button"
-            onClick={onAddVehicle}
-            className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-semibold add-btn-primary rounded-md transition-colors cursor-pointer"
-          >
-            <Plus className="w-4 h-4" />
-            Dodaj pierwszy pojazd
-          </button>
-          <button
-            type="button"
-            disabled={seeding}
-            onClick={onSeedSampleFleet}
-            className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-semibold add-btn-secondary disabled:opacity-50 rounded-md transition-colors cursor-pointer"
-          >
-            <Database className="w-4 h-4" />
-            {seeding ? 'Ładowanie floty...' : 'Załaduj przykładową flotę ADD (6 aut)'}
-          </button>
-        </div>
+        {canCreateFleet ? (
+          <div className="mt-7 flex flex-wrap items-center justify-center gap-3">
+            <button
+              type="button"
+              onClick={onAddVehicle}
+              className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-semibold add-btn-primary rounded-md transition-colors cursor-pointer"
+            >
+              <Plus className="w-4 h-4" />
+              Dodaj pierwszy pojazd
+            </button>
+            <button
+              type="button"
+              disabled={seeding}
+              onClick={onSeedSampleFleet}
+              className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-semibold add-btn-secondary disabled:opacity-50 rounded-md transition-colors cursor-pointer"
+            >
+              <Database className="w-4 h-4" />
+              {seeding ? 'Ładowanie floty...' : 'Załaduj przykładową flotę ADD (6 aut)'}
+            </button>
+          </div>
+        ) : (
+          <p className="text-xs text-[#6B7280] mt-5">
+            Brak pojazdów w rejestrze. Twoja rola ma dostęp wyłącznie do odczytu.
+          </p>
+        )}
       </div>
     );
   }
@@ -189,17 +199,34 @@ export function DashboardView({
           </p>
         </article>
 
-        <article className="bg-white border border-[#E4E5E7] rounded-lg p-5">
-          <p className="text-[13px] font-semibold text-[#374151] leading-snug">
-            Roczne koszty polis OC/AC
-          </p>
-          <p className="font-display text-[26px] sm:text-[28px] leading-none font-bold text-[#1D1E20] font-mono tabular-nums mt-2.5 whitespace-nowrap">
-            {formatPln(annualInsuranceTotal)}
-          </p>
-          <p className="text-xs font-medium text-[#4B5563] mt-2">
-            Łączna składka aktywnej floty
-          </p>
-        </article>
+        {canViewFleetCosts ? (
+          <article className="bg-white border border-[#E4E5E7] rounded-lg p-5">
+            <p className="text-[13px] font-semibold text-[#374151] leading-snug">
+              Roczne koszty polis OC/AC
+            </p>
+            <p className="font-display text-[26px] sm:text-[28px] leading-none font-bold text-[#1D1E20] font-mono tabular-nums mt-2.5 whitespace-nowrap">
+              {formatPln(annualInsuranceTotal)}
+            </p>
+            <p className="text-xs font-medium text-[#4B5563] mt-2">
+              Łączna składka aktywnej floty
+            </p>
+          </article>
+        ) : (
+          <article className="bg-white border border-[#E4E5E7] rounded-lg p-5">
+            <p className="text-[13px] font-semibold text-[#374151] leading-snug">
+              Aktywne powiadomienia
+            </p>
+            <p className="font-display text-[26px] sm:text-[28px] leading-none font-bold text-[#1D1E20] font-mono tabular-nums mt-2.5 whitespace-nowrap">
+              {formatNumberPl(
+                activeVehicles.filter((v) => v.emailReminderEnabled || v.pushReminderEnabled)
+                  .length
+              )}
+            </p>
+            <p className="text-xs font-medium text-[#4B5563] mt-2">
+              Pojazdy z włączonymi alertami
+            </p>
+          </article>
+        )}
       </section>
 
       {/* Main 2-column Dashboard Workspace */}

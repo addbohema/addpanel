@@ -24,6 +24,7 @@ interface VehicleModalProps {
   onSave: (data: VehicleFormData) => Promise<void>;
   initialVehicle?: Vehicle | null;
   defaultEmail: string;
+  canViewFleetCosts?: boolean;
 }
 
 type ModalTab = 'general' | 'deadlines' | 'reminders';
@@ -34,6 +35,7 @@ export function VehicleModal({
   onSave,
   initialVehicle,
   defaultEmail,
+  canViewFleetCosts = true,
 }: VehicleModalProps) {
   const [tab, setTab] = useState<ModalTab>('general');
   const [form, setForm] = useState<VehicleFormData>(() => createEmptyVehicleForm(defaultEmail));
@@ -590,17 +592,19 @@ export function VehicleModal({
                         className={`${inputClass} font-mono`}
                       />
                     </div>
-                    <div>
-                      <label className={labelClass}>Składka roczna (PLN)</label>
-                      <input
-                        type="number"
-                        min={0}
-                        max={500000}
-                        value={form.insuranceCostPln}
-                        onChange={(e) => updateField('insuranceCostPln', Number(e.target.value))}
-                        className={`${inputClass} font-mono tabular-nums`}
-                      />
-                    </div>
+                    {canViewFleetCosts && (
+                      <div>
+                        <label className={labelClass}>Składka roczna (PLN)</label>
+                        <input
+                          type="number"
+                          min={0}
+                          max={500000}
+                          value={form.insuranceCostPln}
+                          onChange={(e) => updateField('insuranceCostPln', Number(e.target.value))}
+                          className={`${inputClass} font-mono tabular-nums`}
+                        />
+                      </div>
+                    )}
                   </div>
                 </div>
               </div>

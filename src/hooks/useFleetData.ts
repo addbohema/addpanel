@@ -39,13 +39,23 @@ import {
   DEFAULT_ADMIN_DISPLAY_NAME,
   normalizeLegacyTestEmail,
 } from '../utils/adminUtils';
+import type { EffectivePermissions } from '../utils/rbac';
 
 export function useFleetData(
   user: User | null,
   authReady: boolean,
   canAccessWorkspace: boolean,
-  canAccessFleet = true
+  effectivePermissions?: EffectivePermissions
 ) {
+  const canAccessFleet = effectivePermissions ? effectivePermissions.modules.fleet.view : true;
+  const canCreateFleet = effectivePermissions ? effectivePermissions.modules.fleet.create : true;
+  const canEditFleet = effectivePermissions ? effectivePermissions.modules.fleet.edit : true;
+  const canDeleteFleet = effectivePermissions ? effectivePermissions.modules.fleet.delete : true;
+  const canWriteFleetCosts = effectivePermissions
+    ? effectivePermissions.modules.fleet.view &&
+      (effectivePermissions.modules.fleet.create || effectivePermissions.modules.fleet.edit) &&
+      effectivePermissions.canViewFleetCosts
+    : false;
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [vehicles, setVehicles] = useState<Vehicle[]>([]);
   const [reminders, setReminders] = useState<ReminderDispatch[]>([]);
@@ -179,9 +189,27 @@ export function useFleetData(
     setRemindersLimit((prev) => Math.min(1000, prev + 100));
   }, []);
 
+  const syncVehiclePrivateCosts = useCallback(
+    async (vehicleId: string, ownerUid: string, insuranceCostPln: number) => {
+      if (!canWriteFleetCosts) return;
+      try {
+        await setDoc(doc(db, 'vehicles', vehicleId, 'privateFinancials', 'costs'), {
+          ownerId: ownerUid,
+          parentId: vehicleId,
+          amountNetPln: Math.min(500000, Math.max(0, Math.round(insuranceCostPln))),
+          updatedAt: serverTimestamp(),
+        });
+      } catch (err) {
+        console.warn('Phase B dual-write vehicles/privateFinancials skipped:', err);
+      }
+    },
+    [canWriteFleetCosts]
+  );
+
   const createVehicle = useCallback(
     async (rawForm: VehicleFormData): Promise<string> => {
       if (!user) throw new Error('Wymagane logowanie.');
+      if (!canCreateFleet) throw new Error('Brak uprawnień do dodawania pojazdów we flocie.');
       const clean = sanitizeVehicleForm(rawForm);
       try {
         const ref = await addDoc(collection(db, 'vehicles'), {
@@ -190,6 +218,7 @@ export function useFleetData(
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
+        await syncVehiclePrivateCosts(ref.id, user.uid, clean.insuranceCostPln);
         recordAuditEvent(user, {
           module: 'fleet',
           action: 'create',
@@ -202,13 +231,19 @@ export function useFleetData(
         handleFirestoreError(err, OperationType.CREATE, 'vehicles');
       }
     },
-    [user]
+    [user, canCreateFleet, syncVehiclePrivateCosts]
   );
 
   const updateVehicle = useCallback(
     async (vehicleId: string, rawForm: VehicleFormData): Promise<void> => {
       if (!user) throw new Error('Wymagane logowanie.');
+      if (!canEditFleet) throw new Error('Brak uprawnień do edycji pojazdów we flocie.');
+      const existingVeh = vehicles.find((v) => v.id === vehicleId);
       const clean = sanitizeVehicleForm(rawForm);
+      // Preserve existing policy cost if editor lacks finance.fleet_costs permission
+      if (!effectivePermissions?.canViewFleetCosts && existingVeh) {
+        clean.insuranceCostPln = existingVeh.insuranceCostPln;
+      }
       const rodoClean =
         clean.status === 'archived'
           ? {
@@ -225,6 +260,11 @@ export function useFleetData(
           ...rodoClean,
           updatedAt: serverTimestamp(),
         });
+        await syncVehiclePrivateCosts(
+          vehicleId,
+          existingVeh?.ownerId || user.uid,
+          rodoClean.insuranceCostPln
+        );
         recordAuditEvent(user, {
           module: 'fleet',
           action: clean.status === 'archived' ? 'archive' : 'update',
@@ -239,12 +279,13 @@ export function useFleetData(
         handleFirestoreError(err, OperationType.UPDATE, `vehicles/${vehicleId}`);
       }
     },
-    [user]
+    [user, canEditFleet, vehicles, effectivePermissions?.canViewFleetCosts, syncVehiclePrivateCosts]
   );
 
   const updateOdometer = useCallback(
     async (vehicleId: string, mileage: number): Promise<void> => {
       if (!user) throw new Error('Wymagane logowanie.');
+      if (!canEditFleet) throw new Error('Brak uprawnień do aktualizacji przebiegu.');
       const safeMileage = Math.min(2000000, Math.max(0, Math.round(mileage)));
       try {
         await updateDoc(doc(db, 'vehicles', vehicleId), {
@@ -255,7 +296,7 @@ export function useFleetData(
         handleFirestoreError(err, OperationType.UPDATE, `vehicles/${vehicleId}`);
       }
     },
-    [user]
+    [user, canEditFleet]
   );
 
   const updateVehicleReminderSettings = useCallback(
@@ -271,6 +312,7 @@ export function useFleetData(
       }
     ): Promise<void> => {
       if (!user) throw new Error('Wymagane logowanie.');
+      if (!canEditFleet) throw new Error('Brak uprawnień do zmiany ustawień przypomnień floty.');
       const cleanDriverEmail = patch.driverEmail.trim().slice(0, 160);
       const cleanAdditionalEmail = patch.additionalNotifyEmail.trim().slice(0, 160);
       if (cleanDriverEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanDriverEmail)) {
@@ -293,7 +335,7 @@ export function useFleetData(
         handleFirestoreError(err, OperationType.UPDATE, `vehicles/${vehicleId}`);
       }
     },
-    [user]
+    [user, canEditFleet]
   );
 
   const bulkUpdateVehicleReminders = useCallback(
@@ -306,6 +348,7 @@ export function useFleetData(
       pushReminderEnabled?: boolean;
     }): Promise<number> => {
       if (!user) throw new Error('Wymagane logowanie.');
+      if (!canEditFleet) throw new Error('Brak uprawnień do zbiorczej edycji pojazdów.');
       const targetVehicles = vehicles.filter((v) => v.status !== 'archived');
       if (targetVehicles.length === 0) return 0;
 
@@ -394,6 +437,7 @@ export function useFleetData(
       policyNumber?: string;
     }): Promise<void> => {
       if (!user) throw new Error('Wymagane logowanie.');
+      if (!canEditFleet) throw new Error('Brak uprawnień do rejestrowania zdarzeń serwisowych.');
       const { vehicle, category, date, mileage, costPln, provider, description, nextDate, policyNumber } = params;
       const safeDate = /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(date) ? date : formatIsoDate(new Date());
       const safeNextDate =
@@ -401,7 +445,11 @@ export function useFleetData(
           ? nextDate
           : addMonthsToIso(safeDate, 12);
       const safeMileage = Math.min(2000000, Math.max(0, Math.round(mileage)));
-      const safeCost = Math.min(500000, Math.max(0, Math.round(costPln)));
+      const safeCost = effectivePermissions?.canViewFleetCosts
+        ? Math.min(500000, Math.max(0, Math.round(costPln)))
+        : category === 'insurance'
+          ? vehicle.insuranceCostPln
+          : 0;
 
       try {
         const vehRef = doc(db, 'vehicles', vehicle.id);
@@ -433,6 +481,7 @@ export function useFleetData(
             insuranceCostPln: safeCost,
             updatedAt: serverTimestamp(),
           });
+          await syncVehiclePrivateCosts(vehicle.id, vehicle.ownerId || user.uid, safeCost);
         }
 
         await addDoc(collection(db, 'vehicles', vehicle.id, 'serviceLogs'), {
@@ -450,12 +499,13 @@ export function useFleetData(
         handleFirestoreError(err, OperationType.WRITE, `vehicles/${vehicle.id}/serviceLogs`);
       }
     },
-    [user]
+    [user, canEditFleet, effectivePermissions?.canViewFleetCosts, syncVehiclePrivateCosts]
   );
 
   const deleteVehicle = useCallback(
     async (vehicleId: string): Promise<void> => {
       if (!user) throw new Error('Wymagane logowanie.');
+      if (!canDeleteFleet) throw new Error('Brak uprawnień do usuwania pojazdów.');
       const existingVeh = vehicles.find((v) => v.id === vehicleId);
       try {
         const logsSnap = await getDocs(collection(db, 'vehicles', vehicleId, 'serviceLogs'));
@@ -463,6 +513,7 @@ export function useFleetData(
         logsSnap.docs.forEach((logDoc) => batch.delete(logDoc.ref));
         batch.delete(doc(db, 'vehicles', vehicleId));
         await batch.commit();
+        await deleteDoc(doc(db, 'vehicles', vehicleId, 'privateFinancials', 'costs')).catch(() => {});
         recordAuditEvent(user, {
           module: 'fleet',
           action: 'delete',
@@ -476,7 +527,7 @@ export function useFleetData(
         handleFirestoreError(err, OperationType.DELETE, `vehicles/${vehicleId}`);
       }
     },
-    [user, vehicles]
+    [user, canDeleteFleet, vehicles]
   );
 
   const logReminderDispatch = useCallback(
@@ -491,6 +542,7 @@ export function useFleetData(
       deliveryStatus: DeliveryStatus;
     }): Promise<void> => {
       if (!user) throw new Error('Wymagane logowanie.');
+      if (!canAccessFleet) throw new Error('Brak dostępu do modułu Flota.');
       try {
         await addDoc(collection(db, 'reminders'), {
           ownerId: user.uid,
@@ -510,19 +562,20 @@ export function useFleetData(
         handleFirestoreError(err, OperationType.CREATE, 'reminders');
       }
     },
-    [user]
+    [user, canAccessFleet]
   );
 
   const deleteReminderLog = useCallback(
     async (reminderId: string): Promise<void> => {
       if (!user) throw new Error('Wymagane logowanie.');
+      if (!canDeleteFleet) throw new Error('Brak uprawnień do usuwania historii powiadomień.');
       try {
         await deleteDoc(doc(db, 'reminders', reminderId));
       } catch (err) {
         handleFirestoreError(err, OperationType.DELETE, `reminders/${reminderId}`);
       }
     },
-    [user]
+    [user, canDeleteFleet]
   );
 
   const updateUserPreferences = useCallback(
@@ -556,6 +609,7 @@ export function useFleetData(
 
   const seedSampleFleet = useCallback(async (): Promise<number> => {
     if (!user) throw new Error('Wymagane logowanie.');
+    if (!canCreateFleet) throw new Error('Brak uprawnień do dodawania pojazdów we flocie.');
     const existingPlates = new Set(vehicles.map((v) => v.plateNumber.toUpperCase()));
     const sampleVehicles = buildSampleAddFleet(
       normalizeLegacyTestEmail(profile?.defaultReminderEmail || user.email) || 'inna.mukha@add.pl'
@@ -582,7 +636,7 @@ export function useFleetData(
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, 'vehicles');
     }
-  }, [user, profile, vehicles]);
+  }, [user, canCreateFleet, profile, vehicles]);
 
   return {
     profile,
@@ -606,13 +660,18 @@ export function useFleetData(
   };
 }
 
-export function useVehicleServiceLogs(vehicleId: string | null, userId: string | null) {
+export function useVehicleServiceLogs(
+  vehicleId: string | null,
+  userId: string | null,
+  canAccessFleet = true
+) {
   const [logs, setLogs] = useState<ServiceLog[]>([]);
   const [loading, setLoading] = useState(false);
 
   useEffect(() => {
-    if (!vehicleId || !userId) {
+    if (!vehicleId || !userId || !canAccessFleet) {
       setLogs([]);
+      setLoading(false);
       return;
     }
     setLoading(true);
@@ -633,7 +692,7 @@ export function useVehicleServiceLogs(vehicleId: string | null, userId: string |
       }
     );
     return () => unsub();
-  }, [vehicleId, userId]);
+  }, [vehicleId, userId, canAccessFleet]);
 
   return { logs, loading };
 }

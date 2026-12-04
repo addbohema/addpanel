@@ -11,9 +11,11 @@ import {
   Package,
   Scale,
   Search,
+  ShieldCheck,
   X,
 } from 'lucide-react';
 import type { RoleModulePermissions } from '../hooks/useTeamAccess';
+import type { EffectivePermissions } from '../utils/rbac';
 import type {
   CompanyRecord,
   ForeignPackage,
@@ -24,6 +26,7 @@ import type {
   ServiceInspection,
   SupportLog,
 } from '../types/admin';
+import type { ServiceContract, Warranty } from '../types/contracts';
 import type { Vehicle } from '../types/fleet';
 import {
   formatHours,
@@ -44,7 +47,8 @@ export type GlobalSearchModuleGroup =
   | 'Dokumenty okresowe'
   | 'Przeglądy serwisowe'
   | 'Wsparcie techniczne'
-  | 'Paczki zagraniczne';
+  | 'Paczki zagraniczne'
+  | 'Umowy i gwarancje';
 
 export interface GlobalSearchResultItem {
   id: string;
@@ -60,7 +64,7 @@ export interface GlobalSearchResultItem {
 interface GlobalSearchModalProps {
   open: boolean;
   onClose: () => void;
-  permissions: RoleModulePermissions;
+  permissions: RoleModulePermissions | EffectivePermissions;
   vehicles: Vehicle[];
   hikvisionOrders: HikvisionOrder[];
   salesOffers: SalesOffer[];
@@ -70,6 +74,8 @@ interface GlobalSearchModalProps {
   serviceInspections: ServiceInspection[];
   supportLogs: SupportLog[];
   foreignPackages: ForeignPackage[];
+  serviceContracts?: ServiceContract[];
+  warranties?: Warranty[];
   onNavigate: (tab: AdminNavigationTarget) => void;
   onSelectVehicle: (vehicle: Vehicle) => void;
 }
@@ -113,6 +119,8 @@ export function GlobalSearchModal({
   serviceInspections,
   supportLogs,
   foreignPackages,
+  serviceContracts = [],
+  warranties = [],
   onNavigate,
   onSelectVehicle,
 }: GlobalSearchModalProps) {
@@ -160,8 +168,19 @@ export function GlobalSearchModal({
     if (permissions.canAccessPackages) {
       list.push({ id: 'Paczki zagraniczne', label: 'Paczki' });
     }
+    if (permissions.canAccessContracts) {
+      list.push({ id: 'Umowy i gwarancje', label: 'Umowy i Gwarancje' });
+    }
     return list;
   }, [permissions]);
+
+  const hasEffectivePerms = 'canViewOffersPricing' in permissions;
+  const canViewOffersPricing = hasEffectivePerms
+    ? permissions.canViewOffersPricing
+    : permissions.canViewFinancials;
+  const canViewContractsFinance = hasEffectivePerms
+    ? permissions.canViewContractsFinance
+    : permissions.canViewFinancials;
 
   const allMatches = useMemo<GlobalSearchResultItem[]>(() => {
     const q = query.trim().toLowerCase();
@@ -180,7 +199,13 @@ export function GlobalSearchModal({
             subtitle: [offer.siteName, offer.systemName, offer.preparedBy]
               .filter(Boolean)
               .join(' · '),
-            meta: formatOfferPln(offer.totalNet, false),
+            meta: canViewOffersPricing
+              ? formatOfferPln(offer.totalNet, false)
+              : offer.status === 'accepted'
+                ? 'Zaakceptowana'
+                : offer.status === 'sent'
+                  ? 'Wysłana'
+                  : 'Robocza',
             icon: Briefcase,
             targetTab:
               offer.status === 'accepted'
@@ -201,7 +226,7 @@ export function GlobalSearchModal({
             group: 'Katalog urządzeń',
             title: item.symbol || item.category,
             subtitle: `${item.category}${item.manufacturer ? ` · ${item.manufacturer}` : ''}`,
-            meta: formatOfferPln(item.unitPriceNet, false),
+            meta: canViewOffersPricing ? formatOfferPln(item.unitPriceNet, false) : item.category,
             icon: Cpu,
             targetTab: 'sales-catalog',
           });
@@ -282,7 +307,7 @@ export function GlobalSearchModal({
             subtitle: [inv.contractNumber, `Termin: ${formatPlDate(inv.nextDueDate)}`]
               .filter(Boolean)
               .join(' · '),
-            meta: permissions.canViewFinancials
+            meta: canViewContractsFinance
               ? formatPln(inv.netAmountPln)
               : formatPlDate(inv.nextDueDate),
             icon: FileText,
@@ -358,11 +383,44 @@ export function GlobalSearchModal({
       }
     }
 
+    if (permissions.canAccessContracts) {
+      for (const cnt of serviceContracts) {
+        const hay = `${cnt.contractNumber} ${cnt.title} ${cnt.clientName} ${(cnt.siteNames || []).join(' ')} ${cnt.systemScope.join(' ')}`.toLowerCase();
+        if (!q || hay.includes(q)) {
+          list.push({
+            id: `cnt-${cnt.id}`,
+            group: 'Umowy i gwarancje',
+            title: `${cnt.contractNumber} — ${cnt.clientName}`,
+            subtitle: [cnt.title, (cnt.siteNames || []).slice(0, 2).join(', ')].filter(Boolean).join(' · '),
+            meta: `do ${formatPlDate(cnt.validTo)}`,
+            icon: ShieldCheck,
+            targetTab: 'service-contracts',
+          });
+        }
+      }
+      for (const war of warranties) {
+        const hay = `${war.warrantyNumber} ${war.title} ${war.clientName} ${war.providerName} ${war.installationScope || ''} ${war.deviceName || ''} ${war.serialNumber || ''}`.toLowerCase();
+        if (!q || hay.includes(q)) {
+          list.push({
+            id: `war-${war.id}`,
+            group: 'Umowy i gwarancje',
+            title: `${war.warrantyNumber} — ${war.clientName}`,
+            subtitle: [war.installationScope || war.deviceName || war.title, war.providerName].filter(Boolean).join(' · '),
+            meta: `do ${formatPlDate(war.validTo)}`,
+            icon: ShieldCheck,
+            targetTab: 'service-contracts',
+          });
+        }
+      }
+    }
+
     return list;
   }, [
     query,
     moduleFilter,
     permissions,
+    canViewOffersPricing,
+    canViewContractsFinance,
     salesOffers,
     offerCatalog,
     companies,
@@ -372,6 +430,8 @@ export function GlobalSearchModal({
     serviceInspections,
     supportLogs,
     foreignPackages,
+    serviceContracts,
+    warranties,
   ]);
 
   const results = useMemo(() => {

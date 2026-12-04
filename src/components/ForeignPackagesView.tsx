@@ -69,6 +69,7 @@ interface ForeignPackagesViewProps {
   onDeletePackage: (id: string) => Promise<void>;
   onSeedSamples: () => Promise<void>;
   seeding: boolean;
+  canDeleteRecords?: boolean;
   openCreateTrigger?: number;
 }
 
@@ -165,6 +166,7 @@ export function ForeignPackagesView({
   onDeletePackage,
   onSeedSamples,
   seeding,
+  canDeleteRecords = true,
   openCreateTrigger,
 }: ForeignPackagesViewProps) {
   const [filter, setFilter] = useState<PackageTabFilter>(externalFilter || 'all');
@@ -975,15 +977,17 @@ export function ForeignPackagesView({
                                 <Archive className="w-3.5 h-3.5" />
                               </button>
                             )}
-                            <button
-                              type="button"
-                              title="Usuń wpis"
-                              aria-label={`Usuń paczkę ${pkg.trackingNumber}`}
-                              onClick={() => setDeleteTarget(pkg)}
-                              className="p-1.5 text-[#6B7280] hover:text-[#E22322] hover:bg-[#FEF2F2] rounded-md cursor-pointer"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
+                            {canDeleteRecords && (
+                              <button
+                                type="button"
+                                title="Usuń wpis"
+                                aria-label={`Usuń paczkę ${pkg.trackingNumber}`}
+                                onClick={() => setDeleteTarget(pkg)}
+                                className="p-1.5 text-[#6B7280] hover:text-[#E22322] hover:bg-[#FEF2F2] rounded-md cursor-pointer"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            )}
                           </div>
                         </td>
                       </tr>
@@ -1073,14 +1077,16 @@ export function ForeignPackagesView({
                         >
                           <Edit3 className="w-4 h-4" />
                         </button>
-                        <button
-                          type="button"
-                          onClick={() => setDeleteTarget(pkg)}
-                          className="p-1.5 text-[#6B7280] hover:text-[#E22322] rounded-md cursor-pointer"
-                          aria-label="Usuń"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
+                        {canDeleteRecords && (
+                          <button
+                            type="button"
+                            onClick={() => setDeleteTarget(pkg)}
+                            className="p-1.5 text-[#6B7280] hover:text-[#E22322] rounded-md cursor-pointer"
+                            aria-label="Usuń"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        )}
                       </div>
                     </div>
                   </div>

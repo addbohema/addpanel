@@ -157,9 +157,13 @@ export function addMonthsToIso(isoDate: string, months: number): string {
   return formatIsoDate(parsed);
 }
 
-export function parseIsoDate(isoDate: string): Date {
-  const [y, m, d] = isoDate.split('-').map(Number);
-  return new Date(y, (m || 1) - 1, d || 1);
+export function parseIsoDate(isoDate?: string): Date {
+  if (!isoDate || typeof isoDate !== 'string') return new Date();
+  const parts = isoDate.split('-');
+  const y = Number(parts[0]) || new Date().getFullYear();
+  const m = Number(parts[1]) || 1;
+  const d = Number(parts[2]) || 1;
+  return new Date(y, m - 1, d);
 }
 
 export function getDaysUntil(isoDate: string): number {
@@ -685,7 +689,11 @@ export function buildSampleAddFleet(userEmail: string): VehicleFormData[] {
   ];
 }
 
-export function exportFleetToCsv(vehicles: Vehicle[]): void {
+export function exportFleetToCsv(
+  vehicles: Vehicle[],
+  options?: { canViewFleetCosts?: boolean }
+): void {
+  const showCosts = Boolean(options?.canViewFleetCosts);
   const headers = [
     'Nr rejestracyjny',
     'Marka',
@@ -701,7 +709,7 @@ export function exportFleetToCsv(vehicles: Vehicle[]): void {
     'Ubezpieczyciel',
     'Nr polisy',
     'Koniec ubezpieczenia',
-    'Koszt polisy (PLN)',
+    ...(showCosts ? ['Koszt polisy (PLN)'] : []),
     'Alerty e-mail',
     'Alerty push',
   ];
@@ -726,7 +734,7 @@ export function exportFleetToCsv(vehicles: Vehicle[]): void {
     v.insuranceProvider,
     v.insurancePolicyNumber,
     v.insuranceNextDate,
-    v.insuranceCostPln,
+    ...(showCosts ? [v.insuranceCostPln] : []),
     v.emailReminderEnabled ? 'TAK' : 'NIE',
     v.pushReminderEnabled ? 'TAK' : 'NIE',
   ]);

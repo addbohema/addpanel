@@ -82,6 +82,8 @@ export function getAuditModuleLabel(module: AuditLogModule): string {
       return 'Firmy i Obiekty B2B';
     case 'packages':
       return 'Paczki zagraniczne';
+    case 'contracts':
+      return 'Umowy i Gwarancje';
     case 'team':
       return 'Zespół i uprawnienia';
     case 'settings':

@@ -63,6 +63,9 @@ export type SalesSubView = 'all' | 'draft' | 'sent' | 'accepted' | 'catalog';
 
 interface SalesOffersViewProps {
   canViewMargins?: boolean;
+  canEditAcceptedOffers?: boolean;
+  canManageCatalog?: boolean;
+  canDeleteRecords?: boolean;
   isAdmin?: boolean;
   currentUserUid?: string;
   offers: SalesOffer[];
@@ -135,6 +138,9 @@ function formatCompanyB2BDetails(company: CompanyRecord): string {
 
 export function SalesOffersView({
   canViewMargins = true,
+  canEditAcceptedOffers,
+  canManageCatalog = true,
+  canDeleteRecords = true,
   isAdmin = false,
   currentUserUid = '',
   offers,
@@ -268,12 +274,14 @@ export function SalesOffersView({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [externalCreateTrigger]);
 
+  const allowEditAccepted = canEditAcceptedOffers ?? isAdmin;
+
   useEffect(() => {
-    if (externalCatalogCreateTrigger > 0) {
+    if (externalCatalogCreateTrigger > 0 && canManageCatalog) {
       openNewCatalogModal();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [externalCatalogCreateTrigger]);
+  }, [externalCatalogCreateTrigger, canManageCatalog]);
 
   useEffect(() => {
     if (!viewingCatalogItem) return;
@@ -356,7 +364,7 @@ export function SalesOffersView({
     [editingOfferId, offers]
   );
   const isAcceptedLocked = Boolean(
-    editingOfferObj && editingOfferObj.status === 'accepted' && !isAdmin
+    editingOfferObj && editingOfferObj.status === 'accepted' && !allowEditAccepted
   );
 
   const editorTotals = useMemo(() => computeSalesOfferTotals(form), [form]);
@@ -1684,7 +1692,7 @@ export function SalesOffersView({
               disabled={saving || isAcceptedLocked}
               title={
                 isAcceptedLocked
-                  ? 'Zaakceptowaną ofertę może edytować wyłącznie Administrator — utwórz nową rewizję'
+                  ? 'Brak uprawnień do edycji zaakceptowanej oferty — utwórz nową rewizję'
                   : undefined
               }
               onClick={() => handleSaveOffer(false)}
@@ -2205,15 +2213,17 @@ export function SalesOffersView({
 
                   <div className="flex flex-wrap items-center justify-between gap-3">
                     <div className="flex flex-wrap items-center gap-4">
-                      <label className="inline-flex items-center gap-2 text-xs text-[#374151] cursor-pointer select-none">
-                        <input
-                          type="checkbox"
-                          checked={quickRowAlsoSaveCatalog}
-                          onChange={(e) => setQuickRowAlsoSaveCatalog(e.target.checked)}
-                          className="rounded border-[#D4D6DA] accent-[#E22322]"
-                        />
-                        <span>Zapisz nowe urządzenia również w katalogu ADD</span>
-                      </label>
+                      {canManageCatalog && (
+                        <label className="inline-flex items-center gap-2 text-xs text-[#374151] cursor-pointer select-none">
+                          <input
+                            type="checkbox"
+                            checked={quickRowAlsoSaveCatalog}
+                            onChange={(e) => setQuickRowAlsoSaveCatalog(e.target.checked)}
+                            className="rounded border-[#D4D6DA] accent-[#E22322]"
+                          />
+                          <span>Zapisz nowe urządzenia również w katalogu ADD</span>
+                        </label>
+                      )}
                       <button
                         type="button"
                         onClick={() =>
@@ -3053,6 +3063,7 @@ export function SalesOffersView({
         </div>
 
         {/* Single-Field Loose Device Adder for Katalog urządzeń */}
+        {canManageCatalog ? (
         <section className="bg-white border border-[#E4E5E7] rounded-lg p-5 space-y-4">
           <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-2">
             <div>
@@ -3280,6 +3291,11 @@ export function SalesOffersView({
             </div>
           )}
         </section>
+        ) : (
+          <div className="bg-[#FAFAFB] border border-[#E4E5E7] rounded-lg px-4 py-3 text-xs text-[#4B5563]">
+            Katalog w trybie tylko do odczytu — edycja pozycji i cen bazowych jest wyłączona w Twoich uprawnieniach, nadal możesz używać pozycji podczas tworzenia ofert.
+          </div>
+        )}
 
         <section className="bg-white border border-[#E4E5E7] rounded-lg overflow-hidden">
           <div className="px-5 py-3.5 border-b border-[#E4E5E7] flex flex-wrap items-center justify-between gap-3">
@@ -3348,47 +3364,51 @@ export function SalesOffersView({
                     >
                       Specyfikacja
                     </button>
-                    <button
-                      type="button"
-                      onClick={() => openEditCatalogModal(item)}
-                      className="p-1.5 text-[#525866] hover:text-[#1D1E20] border border-[#E4E5E7] rounded cursor-pointer"
-                      title="Edytuj pozycję"
-                    >
-                      <Edit3 className="w-3.5 h-3.5" />
-                    </button>
-                    {confirmDeleteCatalogId === item.id ? (
-                      <div className="flex items-center gap-1">
-                        <button
-                          type="button"
-                          onClick={async () => {
-                            await onDeleteCatalogItem(item.id);
-                            if (viewingCatalogItem?.id === item.id) {
-                              setViewingCatalogItem(null);
-                            }
-                            setConfirmDeleteCatalogId(null);
-                            onToast(`Usunięto ${item.symbol} z katalogu.`);
-                          }}
-                          className="px-2 py-1 text-xs font-semibold text-white bg-[#E22322] rounded cursor-pointer"
-                        >
-                          Usuń
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setConfirmDeleteCatalogId(null)}
-                          className="px-2 py-1 text-xs text-[#525866] cursor-pointer"
-                        >
-                          Anuluj
-                        </button>
-                      </div>
-                    ) : (
+                    {canManageCatalog && (
                       <button
                         type="button"
-                        onClick={() => setConfirmDeleteCatalogId(item.id)}
-                        className="p-1.5 text-[#525866] hover:text-[#E22322] border border-[#E4E5E7] rounded cursor-pointer"
-                        title="Usuń z katalogu"
+                        onClick={() => openEditCatalogModal(item)}
+                        className="p-1.5 text-[#525866] hover:text-[#1D1E20] border border-[#E4E5E7] rounded cursor-pointer"
+                        title="Edytuj pozycję"
                       >
-                        <Trash2 className="w-3.5 h-3.5" />
+                        <Edit3 className="w-3.5 h-3.5" />
                       </button>
+                    )}
+                    {canManageCatalog && canDeleteRecords && (
+                      confirmDeleteCatalogId === item.id ? (
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              await onDeleteCatalogItem(item.id);
+                              if (viewingCatalogItem?.id === item.id) {
+                                setViewingCatalogItem(null);
+                              }
+                              setConfirmDeleteCatalogId(null);
+                              onToast(`Usunięto ${item.symbol} z katalogu.`);
+                            }}
+                            className="px-2 py-1 text-xs font-semibold text-white bg-[#E22322] rounded cursor-pointer"
+                          >
+                            Usuń
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteCatalogId(null)}
+                            className="px-2 py-1 text-xs text-[#525866] cursor-pointer"
+                          >
+                            Anuluj
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteCatalogId(item.id)}
+                          className="p-1.5 text-[#525866] hover:text-[#E22322] border border-[#E4E5E7] rounded cursor-pointer"
+                          title="Usuń z katalogu"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )
                     )}
                   </div>
                 </div>
@@ -3484,20 +3504,22 @@ export function SalesOffersView({
                   </button>
                 </div>
 
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const target = viewingCatalogItem;
-                      setViewingCatalogItem(null);
-                      openEditCatalogModal(target);
-                    }}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-white bg-[#1D1E20] hover:bg-[#333333] rounded-md cursor-pointer"
-                  >
-                    <Edit3 className="w-3.5 h-3.5" />
-                    Edytuj
-                  </button>
-                </div>
+                {canManageCatalog && (
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const target = viewingCatalogItem;
+                        setViewingCatalogItem(null);
+                        openEditCatalogModal(target);
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-white bg-[#1D1E20] hover:bg-[#333333] rounded-md cursor-pointer"
+                    >
+                      <Edit3 className="w-3.5 h-3.5" />
+                      Edytuj
+                    </button>
+                  </div>
+                )}
               </div>
             </div>
           </div>
@@ -4002,7 +4024,7 @@ export function SalesOffersView({
                     onClick={() =>
                       openEditOfferEditor(
                         offer,
-                        offer.status === 'accepted' && !isAdmin ? 'preview' : 'form'
+                        offer.status === 'accepted' && !allowEditAccepted ? 'preview' : 'form'
                       )
                     }
                   >
@@ -4049,10 +4071,10 @@ export function SalesOffersView({
 
                     <select
                       aria-label={`Zmień status oferty ${offer.refNumber}`}
-                      disabled={offer.status === 'accepted' && !isAdmin}
+                      disabled={offer.status === 'accepted' && !allowEditAccepted}
                       title={
-                        offer.status === 'accepted' && !isAdmin
-                          ? 'Zaakceptowaną ofertę może zmienić wyłącznie Administrator'
+                        offer.status === 'accepted' && !allowEditAccepted
+                          ? 'Brak uprawnień do zmiany statusu zaakceptowanej oferty'
                           : undefined
                       }
                       value={offer.status}
@@ -4075,9 +4097,17 @@ export function SalesOffersView({
                     <SalesOfferRowMenu
                       offer={offer}
                       busy={isBusy}
-                      canEdit={!(offer.status === 'accepted' && !isAdmin)}
-                      canDelete={isAdmin || (Boolean(currentUserUid) && offer.ownerId === currentUserUid)}
-                      onEdit={(o) => openEditOfferEditor(o, o.status === 'accepted' && !isAdmin ? 'preview' : 'form')}
+                      canEdit={!(offer.status === 'accepted' && !allowEditAccepted)}
+                      canDelete={
+                        canDeleteRecords &&
+                        (isAdmin || (Boolean(currentUserUid) && offer.ownerId === currentUserUid))
+                      }
+                      onEdit={(o) =>
+                        openEditOfferEditor(
+                          o,
+                          o.status === 'accepted' && !allowEditAccepted ? 'preview' : 'form'
+                        )
+                      }
                       onPreviewPdf={(o) => setPreviewOffer(o)}
                       onDuplicateRevision={(o) => handleCreateRevisionFromOffer(o)}
                       onSendEmail={(o) => onSendOfferEmail(o)}

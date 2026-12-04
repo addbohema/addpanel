@@ -21,6 +21,7 @@ import {
   Scale,
   Search,
   Settings,
+  ShieldCheck,
   Video,
   X,
 } from 'lucide-react';
@@ -51,6 +52,7 @@ import {
   type InvoiceCategoryFilter,
 } from './components/RecurringInvoicesView';
 import { SalesOffersView, type SalesSubView } from './components/SalesOffersView';
+import { ServiceContractsAndWarrantiesView } from './components/ServiceContractsAndWarrantiesView';
 import {
   ServiceInspectionsView,
   type InspectionBillingFilter,
@@ -61,15 +63,21 @@ import { TimelineView } from './components/TimelineView';
 import { VehicleDetailDrawer } from './components/VehicleDetailDrawer';
 import { VehicleModal } from './components/VehicleModal';
 import { AddBrandLogo, ADD_LOGO_SRC } from './components/ui';
+import { useDialogA11y } from './components/ui/useDialogA11y';
 import { useAdminModulesData } from './hooks/useAdminModulesData';
 import { useAuditLogs } from './hooks/useAuditLogs';
 import { useAuthSession } from './hooks/useAuthSession';
+import { useContractsData } from './hooks/useContractsData';
 import { useFleetData } from './hooks/useFleetData';
+import { useRolesRegistry } from './hooks/useRolesRegistry';
 import {
-  getRoleModulePermissions,
+  formatRolesSummaryTag,
+  getEffectivePermissions,
   getRoleShortTag,
   useTeamAccess,
+  type EffectivePermissions,
 } from './hooks/useTeamAccess';
+import { SELECTABLE_ROLES } from './utils/rbac';
 import {
   buildBackgroundDigestItems,
   fetchBackgroundReminderStatus,
@@ -102,6 +110,7 @@ import type {
   Vehicle,
   VehicleFormData,
 } from './types/fleet';
+import { calculateExpiryStatus } from './types/contracts';
 import {
   evaluateDateUrgency,
   formatHours,
@@ -117,6 +126,7 @@ import {
   normalizeLegacyTestEmail,
   playCallAlertChime,
   resolveProfileDisplayName,
+  UNAUTHORIZED_ACCESS_MESSAGE,
 } from './utils/adminUtils';
 import {
   collectFleetDeadlines,
@@ -153,6 +163,7 @@ const VALID_NAV_TABS: readonly NavTab[] = [
   'sales-accepted',
   'sales-catalog',
   'companies',
+  'service-contracts',
   'invoices-all',
   'invoices-urgent',
   'invoices-service',
@@ -248,18 +259,19 @@ function AuthenticatedApp() {
     connectGmailAccount,
     disconnectGmailAccount,
     signInWithEmail,
-    registerWithEmail,
     sendPasswordReset,
     resendVerificationEmail,
     refreshAuthUser,
+    terminateUnauthorizedSession,
     logout,
   } = useAuthSession();
 
   const {
     accessStatus,
-    memberRole,
+    memberRoles,
+    roleMatrix: teamRoleMatrix,
     isAdmin,
-    rolePermissions,
+    effectivePermissions: activeMemberPermissions,
     members,
     loadingMembers,
     addAuthorizedMember,
@@ -267,15 +279,75 @@ function AuthenticatedApp() {
     removeAuthorizedMember,
   } = useTeamAccess(user, authReady, authTick);
 
-  // Admin-only team view preview switcher (lets Management inspect every team's exact workspace)
-  const [previewRole, setPreviewRole] = useState<AuthorizedMemberRole | null>(null);
-  const effectiveRole: AuthorizedMemberRole = isAdmin && previewRole ? previewRole : memberRole;
-  const effectivePermissions = useMemo(
-    () => getRoleModulePermissions(effectiveRole),
-    [effectiveRole]
-  );
-
   const canAccessWorkspace = accessStatus === 'authorized';
+
+  const rolesRegistry = useRolesRegistry({
+    user,
+    isAuthorized: canAccessWorkspace,
+    canManageRoles: activeMemberPermissions.canManageRoles,
+    canManageTeam: activeMemberPermissions.canManageTeam,
+    canViewAudit: activeMemberPermissions.canViewAudit,
+    members,
+  });
+
+  const resolvedRoleMatrix = rolesRegistry.roleMatrix ?? teamRoleMatrix;
+
+  // Team view preview switcher (lets team/role managers inspect dynamic roles or any team member's exact permissions)
+  const [previewTarget, setPreviewTarget] = useState<string | null>(null);
+  const canUsePreview =
+    activeMemberPermissions.canManageTeam || activeMemberPermissions.canManageRoles || isAdmin;
+  const isPreviewing = Boolean(canUsePreview && previewTarget);
+
+  const previewMember = useMemo(() => {
+    if (!isPreviewing || !previewTarget?.startsWith('member:')) return null;
+    const memberId = previewTarget.slice('member:'.length);
+    return members.find((m) => m.id === memberId) || null;
+  }, [isPreviewing, previewTarget, members]);
+
+  const effectivePermissions: EffectivePermissions = useMemo(() => {
+    if (!isPreviewing || !previewTarget) return activeMemberPermissions;
+    if (previewTarget.startsWith('member:')) {
+      if (previewMember) {
+        return getEffectivePermissions({
+          role: previewMember.role,
+          roles: previewMember.roles,
+          grants: previewMember.grants,
+          denies: previewMember.denies,
+          isBootstrappedAdmin: false,
+          roleMatrix: resolvedRoleMatrix,
+        });
+      }
+      return activeMemberPermissions;
+    }
+    return getEffectivePermissions({
+      role: previewTarget as AuthorizedMemberRole,
+      roles: [previewTarget as AuthorizedMemberRole],
+      roleMatrix: resolvedRoleMatrix,
+    });
+  }, [isPreviewing, previewTarget, previewMember, activeMemberPermissions, resolvedRoleMatrix]);
+
+  const effectiveRoleLabel = useMemo(() => {
+    if (!isPreviewing || !previewTarget) {
+      return formatRolesSummaryTag(memberRoles, resolvedRoleMatrix?.roleNames);
+    }
+    if (previewMember) {
+      return `${previewMember.displayName} (${formatRolesSummaryTag(
+        effectivePermissions.roles,
+        resolvedRoleMatrix?.roleNames
+      )})`;
+    }
+    return getRoleShortTag(
+      previewTarget as AuthorizedMemberRole,
+      resolvedRoleMatrix?.roleNames
+    );
+  }, [
+    isPreviewing,
+    previewTarget,
+    previewMember,
+    memberRoles,
+    effectivePermissions.roles,
+    resolvedRoleMatrix?.roleNames,
+  ]);
 
   const {
     profile,
@@ -296,7 +368,7 @@ function AuthenticatedApp() {
     deleteReminderLog,
     updateUserPreferences,
     seedSampleFleet,
-  } = useFleetData(user, authReady, canAccessWorkspace, rolePermissions.canAccessFleet);
+  } = useFleetData(user, authReady, canAccessWorkspace, effectivePermissions);
 
   const defaultEmployeeName = useMemo(
     () =>
@@ -381,8 +453,30 @@ function AuthenticatedApp() {
     authReady,
     canAccessWorkspace,
     defaultEmployeeName,
-    rolePermissions,
-    isAdmin
+    effectivePermissions
+  );
+
+  const {
+    contracts: serviceContracts,
+    warranties,
+    loadingContracts,
+    loadingWarranties,
+    contractFinancialsMap,
+    fetchContractFinancials,
+    saveContractFinancials,
+    createServiceContract,
+    updateServiceContract,
+    addContractAnnex,
+    deleteServiceContract,
+    createWarranty,
+    updateWarranty,
+    deleteWarranty,
+    markReminderMilestoneSent,
+  } = useContractsData(
+    user,
+    canAccessWorkspace && effectivePermissions.canAccessContracts,
+    effectivePermissions,
+    companies
   );
 
   const [activeTab, setActiveTab] = useState<NavTab>(() => readNavTabFromHash());
@@ -391,7 +485,12 @@ function AuthenticatedApp() {
     loadingAuditLogs,
     hasMoreAuditLogs,
     loadMoreAuditLogs,
-  } = useAuditLogs(canAccessWorkspace && isAdmin && !previewRole && activeTab === 'settings');
+  } = useAuditLogs(
+    canAccessWorkspace &&
+      activeMemberPermissions.canViewAudit &&
+      !isPreviewing &&
+      activeTab === 'settings'
+  );
 
   const [backgroundStatus, setBackgroundStatus] =
     useState<BackgroundReminderServerStatus | null>(null);
@@ -405,6 +504,9 @@ function AuthenticatedApp() {
         recurringInvoices,
         serviceInspections,
         supportLogs,
+        serviceContracts,
+        warranties,
+        canAccessContracts: effectivePermissions.canAccessContracts,
       }),
     [
       backgroundReminderSettings,
@@ -413,11 +515,21 @@ function AuthenticatedApp() {
       recurringInvoices,
       serviceInspections,
       supportLogs,
+      serviceContracts,
+      warranties,
+      effectivePermissions.canAccessContracts,
     ]
   );
 
   useEffect(() => {
-    if (!canAccessWorkspace || !isAdmin || activeTab !== 'settings') return;
+    if (
+      !canAccessWorkspace ||
+      !activeMemberPermissions.canManageScheduler ||
+      isPreviewing ||
+      activeTab !== 'settings'
+    ) {
+      return;
+    }
     fetchBackgroundReminderStatus()
       .then((status) => {
         if (status) setBackgroundStatus(status);
@@ -425,12 +537,13 @@ function AuthenticatedApp() {
       .catch(() => {
         // Optional background status fetch
       });
-  }, [canAccessWorkspace, isAdmin, activeTab]);
+  }, [canAccessWorkspace, activeMemberPermissions.canManageScheduler, isPreviewing, activeTab]);
 
   useEffect(() => {
     if (
       !canAccessWorkspace ||
-      !isAdmin ||
+      !activeMemberPermissions.canManageScheduler ||
+      isPreviewing ||
       !backgroundReminderSettings.enabled ||
       !backgroundReminderSettings.recipientEmail.trim()
     ) {
@@ -446,7 +559,13 @@ function AuthenticatedApp() {
         });
     }, 900);
     return () => window.clearTimeout(timer);
-  }, [canAccessWorkspace, isAdmin, backgroundReminderSettings, backgroundDigestItems]);
+  }, [
+    canAccessWorkspace,
+    activeMemberPermissions.canManageScheduler,
+    isPreviewing,
+    backgroundReminderSettings,
+    backgroundDigestItems,
+  ]);
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
     return window.localStorage.getItem('add_panel_sidebar_collapsed') === '1';
@@ -461,9 +580,16 @@ function AuthenticatedApp() {
     });
   };
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const mobileDrawerRef = useRef<HTMLDivElement | null>(null);
   const [quickCreateOpen, setQuickCreateOpen] = useState(false);
   const [globalSearchOpen, setGlobalSearchOpen] = useState(false);
   const quickCreateRef = useRef<HTMLDivElement | null>(null);
+
+  useDialogA11y({
+    open: mobileMenuOpen,
+    containerRef: mobileDrawerRef,
+    onClose: () => setMobileMenuOpen(false),
+  });
 
   useEffect(() => {
     const handleGlobalShortcut = (event: KeyboardEvent) => {
@@ -509,6 +635,7 @@ function AuthenticatedApp() {
   const [companiesCreateTrigger, setCompaniesCreateTrigger] = useState(0);
   const [invoiceCreateTrigger, setInvoiceCreateTrigger] = useState(0);
   const [inspectionCreateTrigger, setInspectionCreateTrigger] = useState(0);
+  const [contractsCreateTrigger, setContractsCreateTrigger] = useState(0);
   const [supportFocusAddTrigger, setSupportFocusAddTrigger] = useState(0);
   const [packagesCreateTrigger, setPackagesCreateTrigger] = useState(0);
 
@@ -574,13 +701,48 @@ function AuthenticatedApp() {
   }, []);
 
   useEffect(() => {
-    if (!user) return;
+    if (!canAccessWorkspace || !user) {
+      setServerConfig(null);
+      return;
+    }
     fetchNotificationConfig()
       .then(setServerConfig)
       .catch(() => {
         // Server config is optional when using Gmail API
       });
-  }, [user]);
+  }, [canAccessWorkspace, user]);
+
+  // Clear transient workspace state whenever user loses authorization
+  useEffect(() => {
+    if (canAccessWorkspace) return;
+    setSelectedVehicleId(null);
+    setSelectedCompany360Id(null);
+    setVehicleModalOpen(false);
+    setEditingVehicle(null);
+    setPrefillOfferFromCompany(null);
+    setPreviewTarget(null);
+    setActiveCallAlerts([]);
+    setEmailModalOpen(false);
+    setSingleEmailDraft(null);
+    setSingleEmailContext(null);
+    setPendingBatchItems([]);
+    setEmailPreview({
+      open: false,
+      recipient: '',
+      subject: '',
+      deliveryStatus: 'preview_logged',
+    });
+    setBackgroundStatus(null);
+    setGlobalSearchOpen(false);
+    setQuickCreateOpen(false);
+  }, [canAccessWorkspace]);
+
+  // Immediately terminate Firebase session if authenticated user is not an active authorizedMember
+  useEffect(() => {
+    if (authReady && user && accessStatus === 'unauthorized') {
+      void terminateUnauthorizedSession(UNAUTHORIZED_ACCESS_MESSAGE);
+    }
+  }, [authReady, user, accessStatus, terminateUnauthorizedSession]);
 
   // Global 10-minute pre-call alert watcher
   useEffect(() => {
@@ -709,6 +871,20 @@ function AuthenticatedApp() {
     [serviceInspections]
   );
 
+  const urgentContractsAndWarrantiesCount = useMemo(() => {
+    const expContracts = serviceContracts.filter((c) => {
+      if (c.status !== 'active') return false;
+      const exp = calculateExpiryStatus(c.validTo, c.status);
+      return exp.isExpired || exp.daysRemaining <= 30;
+    }).length;
+    const expWarranties = warranties.filter((w) => {
+      if (w.status !== 'active') return false;
+      const exp = calculateExpiryStatus(w.validTo, w.status);
+      return exp.isExpired || exp.daysRemaining <= 30;
+    }).length;
+    return expContracts + expWarranties;
+  }, [serviceContracts, warranties]);
+
   const currentMonthSupportHours = useMemo(() => {
     const month = getCurrentMonthKey();
     return supportLogs
@@ -794,6 +970,23 @@ function AuthenticatedApp() {
         key: 'operations',
         title: 'Operacje',
         items: [
+          ...(effectivePermissions.canAccessContracts
+            ? [
+                {
+                  id: 'service-contracts' as NavTab,
+                  label: 'Umowy i Gwarancje',
+                  icon: ShieldCheck,
+                  isActive: activeTab === 'service-contracts',
+                  badgeText:
+                    urgentContractsAndWarrantiesCount > 0
+                      ? urgentContractsAndWarrantiesCount
+                      : serviceContracts.length + warranties.length > 0
+                        ? serviceContracts.length + warranties.length
+                        : undefined,
+                  badgeUrgent: urgentContractsAndWarrantiesCount > 0,
+                },
+              ]
+            : []),
           ...(effectivePermissions.canAccessInspections
             ? [
                 {
@@ -884,6 +1077,9 @@ function AuthenticatedApp() {
     salesOffers.length,
     watchHikOrdersCount,
     activeHikOrdersCount,
+    urgentContractsAndWarrantiesCount,
+    serviceContracts.length,
+    warranties.length,
     urgentInspectionsCount,
     plannedSupportCount,
     currentMonthSupportHours,
@@ -1129,12 +1325,15 @@ function AuthenticatedApp() {
   const handleOpenInvoiceEmail = (inv: RecurringInvoice) => {
     const ev = evaluateDateUrgency(inv.nextDueDate, inv.reminderDaysBefore);
     const dueFormatted = formatPlDate(inv.nextDueDate);
+    const canViewFinance = effectivePermissions.canViewContractsFinance;
     setEmailModalMode('single');
     setSingleEmailContext(null);
     setSingleEmailDraft({
       to: defaultEmail,
       subject: `[ADD Panel · Dokumenty okresowe] ${inv.clientName} — termin ${dueFormatted}`,
-      message: `Przypomnienie o wystawieniu dokumentu (${getInvoiceCategoryLabel(inv.invoiceCategory)}) dla klienta ${inv.clientName}.\n\nTytuł: ${inv.title}\nCykl: ${getBillingCycleLabel(inv.billingCycle)}\nKwota netto: ${formatPln(inv.netAmountPln)}\nPlanowany termin wystawienia: ${dueFormatted} (${ev.summaryText}).`,
+      message: `Przypomnienie o wystawieniu dokumentu (${getInvoiceCategoryLabel(inv.invoiceCategory)}) dla klienta ${inv.clientName}.\n\nTytuł: ${inv.title}\nCykl: ${getBillingCycleLabel(inv.billingCycle)}${
+        canViewFinance ? `\nKwota netto: ${formatPln(inv.netAmountPln)}` : ''
+      }\nPlanowany termin wystawienia: ${dueFormatted} (${ev.summaryText}).`,
       moduleLabel: 'Dokumenty okresowe',
       urgencyLabel:
         ev.urgency === 'overdue'
@@ -1146,7 +1345,9 @@ function AuthenticatedApp() {
       details: [
         { label: 'Typ dokumentu', value: getInvoiceCategoryLabel(inv.invoiceCategory) },
         { label: 'Cykl rozliczeniowy', value: getBillingCycleLabel(inv.billingCycle) },
-        { label: 'Kwota netto', value: formatPln(inv.netAmountPln) },
+        ...(canViewFinance
+          ? [{ label: 'Kwota netto', value: formatPln(inv.netAmountPln) }]
+          : []),
         { label: 'Termin wystawienia', value: dueFormatted, accent: ev.urgency !== 'ok' },
       ],
     });
@@ -1209,19 +1410,24 @@ function AuthenticatedApp() {
 
   const handleOpenSalesOfferEmail = (offer: SalesOffer) => {
     const totals = computeSalesOfferTotals(offer);
+    const canViewPricing = effectivePermissions.canViewOffersPricing;
     setEmailModalMode('single');
     setSingleEmailContext(null);
     setSingleEmailDraft({
       to: offer.clientEmail || '',
       subject: `Oferta handlowa ADD ${offer.refNumber}${offer.siteName ? ` — ${offer.siteName}` : ''}`,
-      message: `Dzień dobry,\n\nprzesyłamy podsumowanie oferty handlowej nr ${offer.refNumber} dla ${offer.clientName}${offer.siteName ? ` (obiekt: ${offer.siteName})` : ''}.\n\nCałkowita wartość oferty netto: ${formatOfferPln(totals.totalNet)}\nWartość brutto (23% VAT): ${formatOfferPln(totals.totalGross)}\n\nW tym:\n• B. Urządzenia: ${formatOfferPln(totals.equipmentTotalNet)}\n• C. Materiały instalacyjne: ${formatOfferPln(totals.installationMaterialsNet)}\n• D. Razem roboty: ${formatOfferPln(totals.totalWorkNet)}\n\nSzczegółową ofertę PDF (2 strony A4) można dołączyć jako załącznik lub wydrukować bezpośrednio z generatora ofert ADD.\n\nPozdrawiamy,\n${offer.preparedBy}\nADD · ul. Ząbkowska 18 paw. U11, Warszawa · tel. +48 222 668 648`,
+      message: canViewPricing
+        ? `Dzień dobry,\n\nprzesyłamy podsumowanie oferty handlowej nr ${offer.refNumber} dla ${offer.clientName}${offer.siteName ? ` (obiekt: ${offer.siteName})` : ''}.\n\nCałkowita wartość oferty netto: ${formatOfferPln(totals.totalNet)}\nWartość brutto (23% VAT): ${formatOfferPln(totals.totalGross)}\n\nW tym:\n• B. Urządzenia: ${formatOfferPln(totals.equipmentTotalNet)}\n• C. Materiały instalacyjne: ${formatOfferPln(totals.installationMaterialsNet)}\n• D. Razem roboty: ${formatOfferPln(totals.totalWorkNet)}\n\nSzczegółową ofertę PDF (2 strony A4) można dołączyć jako załącznik lub wydrukować bezpośrednio z generatora ofert ADD.\n\nPozdrawiamy,\n${offer.preparedBy}\nADD · ul. Ząbkowska 18 paw. U11, Warszawa · tel. +48 222 668 648`
+        : `Dzień dobry,\n\nprzesyłamy podsumowanie oferty handlowej nr ${offer.refNumber} dla ${offer.clientName}${offer.siteName ? ` (obiekt: ${offer.siteName})` : ''}.\n\nSzczegóły techniczne zakresu oferty są dostępne w systemie ADD Panel.\n\nPozdrawiamy,\n${offer.preparedBy}\nADD · ul. Ząbkowska 18 paw. U11, Warszawa · tel. +48 222 668 648`,
       moduleLabel: 'Oferty handlowe',
       urgencyLabel: `OFERTA ${offer.refNumber}`,
       headline: `${offer.clientName}${offer.siteName ? ` — ${offer.siteName}` : ''}`,
       details: [
         { label: 'Numer referencyjny', value: offer.refNumber },
         { label: 'Instalacja / System', value: `${offer.installationType || '—'} / ${offer.systemName || '—'}` },
-        { label: 'Wartość netto (Sekcja A)', value: formatOfferPln(totals.totalNet), accent: true },
+        ...(canViewPricing
+          ? [{ label: 'Wartość netto (Sekcja A)', value: formatOfferPln(totals.totalNet), accent: true }]
+          : []),
         { label: 'Ważność oferty', value: `${offer.validDays || 14} dni od ${offer.documentDate}` },
       ],
     });
@@ -1459,6 +1665,7 @@ function AuthenticatedApp() {
       if (group === 'support') return effectivePermissions.canAccessSupport;
       if (group === 'packages') return effectivePermissions.canAccessPackages;
       if (tab === 'companies') return effectivePermissions.canAccessCompanies;
+      if (tab === 'service-contracts') return effectivePermissions.canAccessContracts;
       return true;
     },
     [effectivePermissions]
@@ -1514,16 +1721,6 @@ function AuthenticatedApp() {
     }
   }, [canAccessWorkspace, activeTab]);
 
-  // Close mobile drawer on Escape
-  useEffect(() => {
-    if (!mobileMenuOpen) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setMobileMenuOpen(false);
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [mobileMenuOpen]);
-
   if (!authReady || accessStatus === 'loading') {
     return (
       <div className="min-h-screen bg-[var(--color-add-canvas)] flex items-center justify-center">
@@ -1540,7 +1737,6 @@ function AuthenticatedApp() {
       <LoginScreen
         onSignInGoogle={signInWithGoogle}
         onSignInEmail={signInWithEmail}
-        onRegisterEmail={registerWithEmail}
         onResetPassword={sendPasswordReset}
         onClearError={clearAuthError}
         error={authError}
@@ -1566,6 +1762,8 @@ function AuthenticatedApp() {
         return { title: 'Pulpit' };
       case 'companies':
         return { title: 'Firmy i Obiekty (B2B)' };
+      case 'service-contracts':
+        return { title: 'Umowy i Gwarancje' };
       case 'settings':
         return { title: 'Ustawienia' };
       case 'fleet-dashboard':
@@ -1640,7 +1838,7 @@ function AuthenticatedApp() {
   })();
 
   const homeQuickCreateOptions = [
-    ...(effectivePermissions.canAccessCompanies
+    ...(effectivePermissions.modules.companies.create
       ? [
           {
             id: 'company',
@@ -1653,7 +1851,7 @@ function AuthenticatedApp() {
           },
         ]
       : []),
-    ...(effectivePermissions.canAccessSales
+    ...(effectivePermissions.modules.sales.create
       ? [
           {
             id: 'offer',
@@ -1666,7 +1864,7 @@ function AuthenticatedApp() {
           },
         ]
       : []),
-    ...(effectivePermissions.canAccessHikvision
+    ...(effectivePermissions.modules.hikvision.create
       ? [
           {
             id: 'hikvision',
@@ -1679,7 +1877,20 @@ function AuthenticatedApp() {
           },
         ]
       : []),
-    ...(effectivePermissions.canAccessInspections
+    ...(effectivePermissions.modules.contracts.create
+      ? [
+          {
+            id: 'service-contract',
+            label: 'Umowa serwisowa SLA',
+            icon: ShieldCheck,
+            onClick: () => {
+              navigateTo('service-contracts');
+              setContractsCreateTrigger((c) => c + 1);
+            },
+          },
+        ]
+      : []),
+    ...(effectivePermissions.modules.inspections.create
       ? [
           {
             id: 'inspection',
@@ -1692,7 +1903,7 @@ function AuthenticatedApp() {
           },
         ]
       : []),
-    ...(effectivePermissions.canAccessInvoices
+    ...(effectivePermissions.modules.invoices.create
       ? [
           {
             id: 'invoice',
@@ -1705,7 +1916,7 @@ function AuthenticatedApp() {
           },
         ]
       : []),
-    ...(effectivePermissions.canAccessPackages
+    ...(effectivePermissions.modules.packages.create
       ? [
           {
             id: 'foreign-package',
@@ -1718,7 +1929,7 @@ function AuthenticatedApp() {
           },
         ]
       : []),
-    ...(effectivePermissions.canAccessFleet
+    ...(effectivePermissions.modules.fleet.create
       ? [
           {
             id: 'vehicle',
@@ -1741,47 +1952,56 @@ function AuthenticatedApp() {
         : null
       : activeTab === 'settings'
         ? null
-        : activeTab === 'companies' && effectivePermissions.canAccessCompanies
+        : activeTab === 'companies' && effectivePermissions.modules.companies.create
           ? {
               label: 'Dodaj firmę B2B',
               onClick: () => setCompaniesCreateTrigger((c) => c + 1),
             }
-          : activeGroupKey === 'fleet' && effectivePermissions.canAccessFleet
+          : activeTab === 'service-contracts' && effectivePermissions.modules.contracts.create
+            ? {
+                label: 'Dodaj umowę SLA',
+                onClick: () => setContractsCreateTrigger((c) => c + 1),
+              }
+            : activeGroupKey === 'fleet' && effectivePermissions.modules.fleet.create
             ? {
                 label: 'Dodaj pojazd',
                 onClick: handleOpenAddModal,
               }
-            : activeGroupKey === 'hikvision' && effectivePermissions.canAccessHikvision
+            : activeGroupKey === 'hikvision' && effectivePermissions.modules.hikvision.create
               ? {
                   label: 'Dodaj ZD',
                   onClick: () => setHikvisionCreateTrigger((c) => c + 1),
                 }
-              : activeTab === 'sales-catalog' && effectivePermissions.canAccessSales
-                ? {
-                    label: 'Dodaj urządzenie',
-                    onClick: () => setSalesCatalogCreateTrigger((c) => c + 1),
-                  }
-                : activeGroupKey === 'sales' && effectivePermissions.canAccessSales
+              : activeTab === 'sales-catalog' && effectivePermissions.modules.sales.view
+                ? effectivePermissions.canManageCatalog
+                  ? {
+                      label: 'Dodaj urządzenie',
+                      onClick: () => setSalesCatalogCreateTrigger((c) => c + 1),
+                    }
+                  : null
+                : activeGroupKey === 'sales' && effectivePermissions.modules.sales.create
                   ? {
                       label: 'Nowa oferta',
                       onClick: () => setSalesOfferCreateTrigger((c) => c + 1),
                     }
-                  : activeGroupKey === 'invoices' && effectivePermissions.canAccessInvoices
+                  : activeGroupKey === 'invoices' && effectivePermissions.modules.invoices.create
                     ? {
                         label: 'Dodaj fakturę',
                         onClick: () => setInvoiceCreateTrigger((c) => c + 1),
                       }
-                    : activeGroupKey === 'inspections' && effectivePermissions.canAccessInspections
+                    : activeGroupKey === 'inspections' &&
+                        effectivePermissions.modules.inspections.create
                       ? {
                           label: 'Dodaj przegląd',
                           onClick: () => setInspectionCreateTrigger((c) => c + 1),
                         }
-                      : activeGroupKey === 'support' && effectivePermissions.canAccessSupport
+                      : activeGroupKey === 'support' && effectivePermissions.modules.support.create
                         ? {
                             label: 'Dodaj wpis',
                             onClick: () => setSupportFocusAddTrigger((c) => c + 1),
                           }
-                        : activeGroupKey === 'packages' && effectivePermissions.canAccessPackages
+                        : activeGroupKey === 'packages' &&
+                            effectivePermissions.modules.packages.create
                           ? {
                               label: 'Dodaj paczkę',
                               onClick: () => setPackagesCreateTrigger((c) => c + 1),
@@ -1833,11 +2053,11 @@ function AuthenticatedApp() {
   };
 
   const renderSidebar = (collapsed: boolean) => (
-    <div className="flex flex-col h-full bg-[var(--color-add-graphite)] text-white">
-      {/* Brand Header on crisp white plate to preserve original #333333 + #E22322 logo contrast */}
+    <div className="flex flex-col h-full bg-[var(--color-add-sidebar)] text-white select-none">
+      {/* Seamless Integrated Brand Header on ADD Dark Graphite rail */}
       <div
-        className={`h-16 bg-white border-b border-[var(--color-add-border)] flex items-center shrink-0 ${
-          collapsed ? 'justify-center px-2' : 'justify-between gap-2 px-4'
+        className={`h-16 border-b border-white/[0.08] flex items-center shrink-0 ${
+          collapsed ? 'justify-center px-2' : 'justify-between gap-3 px-4'
         }`}
       >
         {collapsed ? (
@@ -1846,18 +2066,26 @@ function AuthenticatedApp() {
             onClick={() => navigateTo('home')}
             aria-label="ADD Panel — Pulpit"
             title="ADD Panel — Pulpit"
-            className="w-full h-11 flex items-center justify-center rounded-md hover:bg-[var(--color-add-canvas)] transition-colors cursor-pointer"
+            className="w-10 h-10 flex items-center justify-center rounded-md hover:bg-white/[0.08] transition-colors cursor-pointer"
           >
-            <AddBrandLogo variant="compact" />
+            <AddBrandLogo variant="plate" sizeClassName="h-4" className="px-1.5 py-1 shadow-sm" />
           </button>
         ) : (
           <button
             type="button"
             onClick={() => navigateTo('home')}
             aria-label="ADD Panel"
-            className="flex items-center whitespace-nowrap shrink-0 cursor-pointer rounded-md py-1"
+            className="flex items-center gap-2.5 whitespace-nowrap shrink-0 cursor-pointer text-left group rounded-md py-1"
           >
-            <AddBrandLogo variant="lockup" />
+            <AddBrandLogo variant="plate" sizeClassName="h-5" className="px-2 py-1 shadow-sm" />
+            <div className="flex flex-col min-w-0">
+              <span className="font-display text-[15px] font-bold tracking-tight text-white leading-none group-hover:text-white/90">
+                ADD Panel
+              </span>
+              <span className="text-[11px] font-medium text-[#9CA3AF] leading-none mt-1 truncate">
+                B2B & Operacje
+              </span>
+            </div>
           </button>
         )}
 
@@ -1865,9 +2093,9 @@ function AuthenticatedApp() {
           <button
             type="button"
             onClick={toggleSidebarCollapsed}
-            className="hidden lg:inline-flex items-center justify-center w-8 h-8 text-[var(--color-add-text-secondary)] hover:text-[var(--color-add-graphite)] hover:bg-[var(--color-add-canvas)] rounded-md transition-colors cursor-pointer shrink-0"
-            title="Zwiń menu do ikon"
-            aria-label="Zwiń menu do ikon"
+            className="hidden lg:inline-flex items-center justify-center w-7 h-7 text-white/50 hover:text-white hover:bg-white/[0.10] rounded-md transition-colors cursor-pointer shrink-0"
+            title="Zwiń pasek boczny"
+            aria-label="Zwiń pasek boczny"
             aria-expanded={true}
           >
             <PanelLeftClose className="w-4 h-4" />
@@ -1877,7 +2105,7 @@ function AuthenticatedApp() {
         <button
           type="button"
           onClick={() => setMobileMenuOpen(false)}
-          className="lg:hidden p-1.5 text-[var(--color-add-text-secondary)] hover:text-[var(--color-add-graphite)] cursor-pointer shrink-0"
+          className="lg:hidden p-1.5 text-white/70 hover:text-white cursor-pointer shrink-0"
           aria-label="Zamknij menu"
         >
           <X className="w-5 h-5" />
@@ -1885,13 +2113,13 @@ function AuthenticatedApp() {
       </div>
 
       {collapsed && (
-        <div className="hidden lg:flex justify-center px-2 pt-2.5 pb-1.5 border-b border-white/10 shrink-0">
+        <div className="hidden lg:flex justify-center px-2 py-2 border-b border-white/[0.08] shrink-0">
           <button
             type="button"
             onClick={toggleSidebarCollapsed}
-            className="inline-flex items-center justify-center w-10 h-8 text-white/75 hover:text-white hover:bg-white/[0.10] rounded-md transition-colors cursor-pointer"
-            title="Rozwiń menu boczne"
-            aria-label="Rozwiń menu boczne"
+            className="inline-flex items-center justify-center w-8 h-8 text-white/60 hover:text-white hover:bg-white/[0.10] rounded-md transition-colors cursor-pointer"
+            title="Rozwiń pasek boczny"
+            aria-label="Rozwiń pasek boczny"
             aria-expanded={false}
           >
             <PanelLeftOpen className="w-4 h-4" />
@@ -1901,22 +2129,22 @@ function AuthenticatedApp() {
 
       {/* Flat Navigation inside ADD Graphite rail */}
       <nav
-        className={`flex-1 overflow-y-auto ${collapsed ? 'px-2 py-2.5 space-y-2.5' : 'px-3 py-3.5 space-y-4'}`}
+        className={`flex-1 overflow-y-auto ${collapsed ? 'px-2 py-2.5 space-y-2' : 'px-3 py-3 space-y-3.5'}`}
         aria-label="Nawigacja główna"
       >
         {sidebarSections.map((section, sectionIdx) => (
           <div key={section.key}>
             {collapsed ? (
-              sectionIdx > 0 && <div className="my-2 border-t border-white/10" />
+              sectionIdx > 0 && <div className="my-2 border-t border-white/[0.08]" />
             ) : (
               <div className="px-2.5 pb-1.5">
-                <span className="text-[11px] font-bold uppercase tracking-[0.07em] text-[#9CA3AF]">
+                <span className="text-[11px] font-semibold uppercase tracking-[0.08em] text-[#8C93A0]">
                   {section.title}
                 </span>
               </div>
             )}
 
-            <div className="space-y-0.5">
+            <div className="space-y-1">
               {section.items.map((item) => {
                 const ItemIcon = item.icon;
                 return (
@@ -1934,17 +2162,17 @@ function AuthenticatedApp() {
                     className={`relative w-full flex items-center rounded-md transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40 ${
                       collapsed
                         ? 'justify-center h-10 px-0'
-                        : 'justify-between gap-2 pl-3 pr-2.5 py-2 text-[13px] text-left'
+                        : 'justify-between gap-2 pl-3 pr-2.5 h-9 min-h-[36px] text-[13.5px] text-left'
                     } ${
                       item.isActive
-                        ? 'bg-white/[0.12] text-white font-semibold before:absolute before:left-0 before:top-1.5 before:bottom-1.5 before:w-[3px] before:rounded-r-full before:bg-[var(--color-add-red)]'
-                        : 'text-white/80 font-medium hover:bg-white/[0.08] hover:text-white'
+                        ? 'bg-white/[0.12] text-white font-semibold before:absolute before:left-0 before:top-1.5 before:bottom-1.5 before:w-[3px] before:rounded-r before:bg-[var(--color-add-red)] shadow-sm'
+                        : 'text-white/75 font-medium hover:bg-white/[0.07] hover:text-white'
                     }`}
                   >
                     <span className="flex items-center gap-2.5 min-w-0">
                       <ItemIcon
                         className={`w-4 h-4 shrink-0 ${
-                          item.isActive ? 'text-white' : 'text-white/65'
+                          item.isActive ? 'text-white' : 'text-white/60'
                         }`}
                         aria-hidden="true"
                       />
@@ -1957,12 +2185,12 @@ function AuthenticatedApp() {
 
                     {!collapsed && item.badgeText !== undefined && (
                       <span
-                        className={`inline-flex items-center justify-center min-w-[20px] px-1.5 py-0.5 rounded font-mono tabular-nums text-[11px] font-semibold leading-none shrink-0 ${
+                        className={`inline-flex items-center justify-center min-w-[20px] px-2 py-0.5 rounded-full tabular-nums text-[11px] font-semibold leading-none shrink-0 ${
                           item.badgeUrgent
                             ? 'bg-[var(--color-add-red)] text-white'
                             : item.isActive
-                              ? 'bg-white/20 text-white border border-white/20'
-                              : 'bg-white/10 text-white/85 border border-white/15'
+                              ? 'bg-white/20 text-white'
+                              : 'bg-white/10 text-white/80'
                         }`}
                       >
                         {item.badgeText}
@@ -1994,7 +2222,7 @@ function AuthenticatedApp() {
             <button
               type="button"
               onClick={() => navigateTo('settings')}
-              title={`${defaultEmployeeName} (${getRoleShortTag(effectiveRole)}) — Ustawienia`}
+              title={`${defaultEmployeeName} (${effectiveRoleLabel}) — Ustawienia`}
               aria-label="Ustawienia konta"
               className="w-9 h-9 rounded-md bg-white/10 border border-white/15 hover:border-white/35 hover:bg-white/15 flex items-center justify-center text-xs font-bold text-white cursor-pointer transition-colors"
             >
@@ -2033,12 +2261,12 @@ function AuthenticatedApp() {
                     {defaultEmployeeName}
                   </p>
                   <p className="text-xs font-medium text-[#D1D5DB] leading-snug truncate">
-                    {getRoleShortTag(effectiveRole)}
+                    {effectiveRoleLabel}
                   </p>
                 </div>
               </button>
 
-              {isAdmin && (
+              {canUsePreview && (
                 <div className="bg-[var(--color-add-graphite-hover)] border border-white/12 rounded-md p-2 space-y-1">
                   <label
                     htmlFor="admin-team-view-switcher"
@@ -2048,10 +2276,10 @@ function AuthenticatedApp() {
                   </label>
                   <select
                     id="admin-team-view-switcher"
-                    value={previewRole || ''}
+                    value={previewTarget || ''}
                     onChange={(e) => {
-                      const next = (e.target.value || null) as AuthorizedMemberRole | null;
-                      setPreviewRole(next);
+                      const next = e.target.value || null;
+                      setPreviewTarget(next);
                       setActiveTab('home');
                       if (typeof window !== 'undefined') {
                         window.history.replaceState(null, '', '#/home');
@@ -2059,10 +2287,46 @@ function AuthenticatedApp() {
                     }}
                     className="w-full h-8 px-2 text-xs font-medium bg-[var(--color-add-graphite)] border border-white/20 rounded-md text-white focus:outline-none focus:border-white/50"
                   >
-                    <option value="">Management (Wszystko)</option>
-                    <option value="sales">Handel (Oferty)</option>
-                    <option value="support">Projektanci / Support</option>
-                    <option value="service">Serwisanci (Serwisy)</option>
+                    <option value="">Twój własny profil (domyślny)</option>
+                    <optgroup label="Role systemowe i własne">
+                      {rolesRegistry.roles.filter((r) => !r.archived).length > 0
+                        ? rolesRegistry.roles
+                            .filter((r) => !r.archived)
+                            .map((r) => (
+                              <option key={r.id} value={r.id}>
+                                {r.name}
+                              </option>
+                            ))
+                        : SELECTABLE_ROLES.map((item) => (
+                            <option key={item.role} value={item.role}>
+                              {item.label}
+                            </option>
+                          ))}
+                    </optgroup>
+                    {members.filter((m) => m.status === 'active').length > 0 && (
+                      <optgroup label="Konkretni pracownicy">
+                        {members
+                          .filter((m) => m.status === 'active')
+                          .map((m) => {
+                            const tag = formatRolesSummaryTag(
+                              m.roles && m.roles.length > 0 ? m.roles : [m.role],
+                              resolvedRoleMatrix?.roleNames
+                            );
+                            const gCount = m.grants?.length || 0;
+                            const dCount = m.denies?.length || 0;
+                            const exc =
+                              gCount || dCount
+                                ? ` (${gCount ? `+${gCount}` : ''}${gCount && dCount ? '/' : ''}${dCount ? `-${dCount}` : ''})`
+                                : '';
+                            return (
+                              <option key={m.id} value={`member:${m.id}`}>
+                                {m.displayName} — {tag}
+                                {exc}
+                              </option>
+                            );
+                          })}
+                      </optgroup>
+                    )}
                   </select>
                 </div>
               )}
@@ -2087,10 +2351,11 @@ function AuthenticatedApp() {
 
   return (
     <div className="min-h-screen bg-[var(--color-add-canvas)] flex print:block print:bg-white">
-      {/* Desktop Fixed Flat Sidebar — collapsible between 264px and 64px (w-16) */}
+      {/* Desktop Fixed Flat Sidebar — collapsible between 248px and 64px (w-16) */}
       <aside
+        aria-label="Pasek boczny ADD Panel"
         className={`no-print hidden lg:block shrink-0 border-r border-[#262626] fixed inset-y-0 left-0 z-20 transition-[width] duration-200 ${
-          sidebarCollapsed ? 'w-16' : 'w-[264px]'
+          sidebarCollapsed ? 'w-16' : 'w-[248px]'
         }`}
       >
         {renderSidebar(sidebarCollapsed)}
@@ -2098,13 +2363,15 @@ function AuthenticatedApp() {
 
       {/* Mobile Slide-Over Sidebar (<1024px) */}
       {mobileMenuOpen && (
-        <div
-          className="no-print fixed inset-0 z-40 lg:hidden flex"
-          role="dialog"
-          aria-modal="true"
-          aria-label="Menu nawigacji ADD Panel"
-        >
-          <div className="w-[264px] max-w-[85vw] h-full border-r border-[#262626] relative z-10 shadow-xl">
+        <div className="no-print fixed inset-0 z-40 lg:hidden flex">
+          <div
+            ref={mobileDrawerRef}
+            role="dialog"
+            aria-modal="true"
+            aria-label="Menu nawigacji ADD Panel"
+            tabIndex={-1}
+            className="w-[248px] max-w-[85vw] h-full border-r border-[#262626] relative z-10 shadow-[var(--shadow-overlay)] outline-none"
+          >
             {renderSidebar(false)}
           </div>
           <div
@@ -2118,10 +2385,10 @@ function AuthenticatedApp() {
       {/* Main Viewport */}
       <div
         className={`flex-1 print:pl-0 min-w-0 flex flex-col min-h-screen transition-[padding] duration-200 ${
-          sidebarCollapsed ? 'lg:pl-16' : 'lg:pl-[264px]'
+          sidebarCollapsed ? 'lg:pl-16' : 'lg:pl-[248px]'
         }`}
       >
-        {/* Top Bar: Non-repetitive breadcrumb left, quiet Search (Ctrl+K) + single contextual CTA right */}
+        {/* Compact Top Bar: Breadcrumb left, Ctrl+K Search + single contextual CTA right */}
         <header className="no-print sticky top-0 z-10 h-16 bg-white border-b border-[var(--color-add-border)] px-4 sm:px-6 xl:px-8 flex items-center justify-between gap-4">
           <div className="flex items-center gap-3 min-w-0">
             <button
@@ -2143,7 +2410,7 @@ function AuthenticatedApp() {
                     ·
                   </span>
                   <span className="text-xs font-medium text-[var(--color-add-text-secondary)] hidden sm:inline">
-                    {getRoleShortTag(effectiveRole)}
+                    {effectiveRoleLabel}
                   </span>
                 </>
               ) : (
@@ -2278,7 +2545,7 @@ function AuthenticatedApp() {
                         Dołącz do calla
                       </a>
                     )}
-                    {!isTest && (
+                    {!isTest && effectivePermissions.modules.support.edit && !isPreviewing && (
                       <button
                         type="button"
                         onClick={async () => {
@@ -2312,17 +2579,17 @@ function AuthenticatedApp() {
           <div className="no-print px-4 sm:px-8 pt-4">
             <div
               role="status"
-              className={`px-4 py-2.5 rounded-md border text-xs font-medium flex items-center justify-between gap-3 ${
+              className={`px-4 py-2.5 rounded-md border text-[13px] font-medium flex items-center justify-between gap-3 shadow-[var(--shadow-subtle)] ${
                 toast.tone === 'error'
-                  ? 'bg-red-50 border-red-200 text-red-800'
-                  : 'bg-white border-[#D4D6DA] text-[#1D1E20]'
+                  ? 'bg-[#FEF2F2] border-[#FECACA] text-[#991B1B]'
+                  : 'bg-white border-[var(--color-add-border)] text-[var(--color-add-graphite)]'
               }`}
             >
               <span>{toast.text}</span>
               <button
                 type="button"
                 onClick={() => setToast(null)}
-                className="text-[#6B7280] hover:text-[#1D1E20] cursor-pointer"
+                className="text-[var(--color-add-text-secondary)] hover:text-[var(--color-add-graphite)] cursor-pointer"
                 aria-label="Zamknij komunikat"
               >
                 <X className="w-3.5 h-3.5" />
@@ -2332,37 +2599,38 @@ function AuthenticatedApp() {
         )}
 
         {/* Admin Preview Banner */}
-        {isAdmin && previewRole && (
+        {isPreviewing && (
           <div className="no-print px-4 sm:px-8 pt-4">
-            <div className="bg-[#1D1E20] text-white rounded-md px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs">
+            <div className="bg-[var(--color-add-graphite)] text-white rounded-md px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs">
               <span>
-                Podgląd widoku zespołu:{' '}
-                <strong className="text-white">{getRoleShortTag(previewRole)}</strong> — widzisz
-                dokładnie te moduły i dane, które widzi ten dział.
+                Podgląd uprawnień:{' '}
+                <strong className="text-white">{effectiveRoleLabel}</strong> — widzisz
+                dokładnie te moduły, dane i operacje, które wynikają z przypisanych ról oraz wyjątków.
               </span>
               <button
                 type="button"
                 onClick={() => {
-                  setPreviewRole(null);
+                  setPreviewTarget(null);
                   setActiveTab('home');
                   if (typeof window !== 'undefined') {
                     window.history.replaceState(null, '', '#/home');
                   }
                 }}
-                className="px-2.5 py-1 text-xs font-semibold text-[#1D1E20] bg-white hover:bg-[#F6F6F7] rounded cursor-pointer whitespace-nowrap"
+                className="px-2.5 py-1 text-xs font-semibold text-[var(--color-add-graphite)] bg-white hover:bg-[var(--color-add-canvas)] rounded cursor-pointer whitespace-nowrap"
               >
-                Wróć do Management
+                Wyjdź z podglądu
               </button>
             </div>
           </div>
         )}
 
-        {/* Active View Content — full width with generous 24–32px horizontal padding */}
-        <main className="flex-1 p-4 sm:p-6 xl:px-8 xl:py-7 print:p-0 max-w-none w-full">
+        {/* Active View Content — full width with generous breathing room for 1440px and 1920px */}
+        <main className="flex-1 p-5 sm:p-7 xl:p-8 2xl:px-10 print:p-0 max-w-[1720px] w-full mx-auto">
           {activeTab === 'home' && (
             <AdminHomeView
               rolePermissions={effectivePermissions}
-              teamRoleLabel={getRoleShortTag(effectiveRole)}
+              effectivePermissions={effectivePermissions}
+              teamRoleLabel={effectiveRoleLabel}
               resolvedDisplayName={defaultEmployeeName}
               vehicles={vehicles}
               hikvisionOrders={hikvisionOrders}
@@ -2372,6 +2640,8 @@ function AuthenticatedApp() {
               salesOffers={salesOffers}
               companies={companies}
               foreignPackages={foreignPackages}
+              serviceContracts={serviceContracts}
+              warranties={warranties}
               loading={
                 loadingVehicles ||
                 loadingHikvision ||
@@ -2380,7 +2650,9 @@ function AuthenticatedApp() {
                 loadingSupport ||
                 loadingSalesOffers ||
                 loadingCompanies ||
-                loadingPackages
+                loadingPackages ||
+                loadingContracts ||
+                loadingWarranties
               }
               profile={profile}
               userEmail={user.email || ''}
@@ -2404,16 +2676,16 @@ function AuthenticatedApp() {
             <div className="space-y-6">
               <div className="space-y-4">
                 <div>
-                  <h1 className="font-display text-2xl font-bold tracking-tight text-[#1D1E20] leading-tight">
+                  <h1 className="font-display text-2xl sm:text-[28px] font-bold tracking-tight text-[var(--color-add-graphite)] leading-tight">
                     Flota
                   </h1>
-                  <p className="text-sm text-[#4B5563] mt-1">
+                  <p className="text-xs sm:text-sm text-[var(--color-add-text-secondary)] mt-1">
                     Pojazdy służbowe, serwis olejowy, badania techniczne i polisy OC/AC.
                   </p>
                 </div>
 
                 <div
-                  className="flex flex-wrap items-center gap-1.5 border-b border-[#E4E5E7]"
+                  className="flex flex-wrap items-center gap-1.5 border-b border-[var(--color-add-border)]"
                   role="tablist"
                   aria-label="Zakładki modułu Flota"
                 >
@@ -2451,15 +2723,15 @@ function AuthenticatedApp() {
                         role="tab"
                         aria-selected={active}
                         onClick={() => navigateTo(tab.id)}
-                        className={`px-3.5 py-2.5 -mb-px text-sm inline-flex items-center gap-2 rounded-t-md border-b-2 transition-colors whitespace-nowrap cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1D1E20]/30 ${
+                        className={`px-3.5 py-2.5 -mb-px text-[13px] sm:text-sm inline-flex items-center gap-2 rounded-t-md border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-add-graphite)]/30 ${
                           active
-                            ? 'bg-white border-[#E22322] text-[#1D1E20] font-bold shadow-2xs'
-                            : 'border-transparent text-[#4B5563] font-medium hover:text-[#1D1E20] hover:bg-[#ECEEF1]/60'
+                            ? 'bg-white border-[var(--color-add-red)] text-[var(--color-add-graphite)] font-semibold'
+                            : 'border-transparent text-[var(--color-add-text-secondary)] font-medium hover:text-[var(--color-add-graphite)] hover:bg-[var(--color-add-canvas)]'
                         }`}
                       >
                         <TabIcon
                           className={`w-4 h-4 shrink-0 ${
-                            active ? 'text-[#B91C1C]' : 'text-[#4B5563]'
+                            active ? 'text-[var(--color-add-red)]' : 'text-[var(--color-add-text-secondary)]'
                           }`}
                           aria-hidden="true"
                         />
@@ -2468,10 +2740,10 @@ function AuthenticatedApp() {
                           <span
                             className={`inline-flex items-center justify-center min-w-[20px] px-1.5 py-0.5 rounded font-mono tabular-nums text-[11px] font-semibold leading-none ${
                               tab.urgent
-                                ? 'bg-[#FEF2F2] text-[#B91C1C] border border-[#FECACA]'
+                                ? 'bg-[#FEF2F2] text-[var(--color-add-danger)] border border-[#FECACA]'
                                 : active
-                                  ? 'bg-[#F3F4F6] text-[#1D1E20] border border-[#D4D6DA]'
-                                  : 'bg-[#F3F4F6] text-[#374151] border border-[#E5E7EB]'
+                                  ? 'bg-[var(--color-add-canvas)] text-[var(--color-add-graphite)] border border-[var(--color-add-border-input)]'
+                                  : 'bg-[var(--color-add-canvas)] text-[var(--color-add-text-muted)] border border-[var(--color-add-border)]'
                             }`}
                           >
                             {formatNumberPl(tab.count)}
@@ -2487,6 +2759,8 @@ function AuthenticatedApp() {
                 <DashboardView
                   vehicles={vehicles}
                   loading={loadingVehicles}
+                  canCreateFleet={effectivePermissions.modules.fleet.create}
+                  canViewFleetCosts={effectivePermissions.canViewFleetCosts}
                   onSelectVehicle={(v) => setSelectedVehicleId(v.id)}
                   onAddVehicle={handleOpenAddModal}
                   onSeedSampleFleet={handleSeedFleet}
@@ -2502,6 +2776,10 @@ function AuthenticatedApp() {
                 <FleetTableView
                   vehicles={vehicles}
                   loading={loadingVehicles}
+                  canCreateFleet={effectivePermissions.modules.fleet.create}
+                  canEditFleet={effectivePermissions.modules.fleet.edit}
+                  canExportFleet={effectivePermissions.modules.fleet.export}
+                  canViewFleetCosts={effectivePermissions.canViewFleetCosts}
                   onSelectVehicle={(v) => setSelectedVehicleId(v.id)}
                   onEditVehicle={handleOpenEditModal}
                   onAddVehicle={handleOpenAddModal}
@@ -2533,6 +2811,8 @@ function AuthenticatedApp() {
                   onEnablePush={handleEnablePush}
                   onSendBatchUrgent={handleSendBatchUrgent}
                   sendingBatch={sendingBatch}
+                  canEditFleet={effectivePermissions.modules.fleet.edit}
+                  canDeleteFleet={effectivePermissions.modules.fleet.delete}
                   onToggleVehicleChannel={handleToggleVehicleChannel}
                   onBulkUpdateVehicles={handleBulkUpdateFleetReminders}
                   onDeleteReminder={deleteReminderLog}
@@ -2558,6 +2838,7 @@ function AuthenticatedApp() {
               orders={hikvisionOrders}
               companies={companies}
               settings={hikvisionSettings}
+              canDeleteRecords={effectivePermissions.modules.hikvision.delete}
               loading={loadingHikvision}
               externalFilter={hikvisionFilterMap[activeTab] || 'active'}
               onFilterChange={(nextFilter) => {
@@ -2613,8 +2894,11 @@ function AuthenticatedApp() {
               offers={salesOffers}
               catalog={offerCatalog}
               companies={companies}
+              canDeleteRecords={effectivePermissions.modules.sales.delete}
               canViewMargins={effectivePermissions.canViewMargins}
-              isAdmin={isAdmin && !previewRole}
+              canEditAcceptedOffers={effectivePermissions.canEditAcceptedOffers}
+              canManageCatalog={effectivePermissions.canManageCatalog}
+              isAdmin={effectivePermissions.isEffectiveAdmin}
               currentUserUid={user?.uid || ''}
               loading={loadingSalesOffers}
               loadingCatalog={loadingOfferCatalog}
@@ -2646,7 +2930,7 @@ function AuthenticatedApp() {
               onOpenCompaniesDirectory={() => navigateTo('companies')}
               onSendOfferEmail={handleOpenSalesOfferEmail}
               onConvertToHikvisionOrder={
-                effectivePermissions.canAccessHikvision
+                effectivePermissions.modules.hikvision.create
                   ? handleConvertOfferToHikvisionOrder
                   : undefined
               }
@@ -2662,13 +2946,19 @@ function AuthenticatedApp() {
               serviceInspections={serviceInspections}
               supportLogs={supportLogs}
               recurringInvoices={recurringInvoices}
-              canViewFinancials={effectivePermissions.canViewFinancials}
+              serviceContracts={serviceContracts}
+              warranties={warranties}
+              canViewFinancials={effectivePermissions.canViewContractsFinance}
+              canViewOffersPricing={effectivePermissions.canViewOffersPricing}
+              canViewCompanyKpis={effectivePermissions.canViewCompanyKpis}
+              canDeleteRecords={effectivePermissions.modules.companies.delete}
               canAccessSales={effectivePermissions.canAccessSales}
               canAccessInvoices={effectivePermissions.canAccessInvoices}
               canAccessInspections={effectivePermissions.canAccessInspections}
               canAccessSupport={effectivePermissions.canAccessSupport}
               canAccessHikvision={effectivePermissions.canAccessHikvision}
-              isAdmin={isAdmin && !previewRole}
+              canAccessContracts={effectivePermissions.canAccessContracts}
+              isAdmin={effectivePermissions.isEffectiveAdmin}
               currentUserUid={user?.uid || ''}
               loading={loadingCompanies}
               externalCreateTrigger={companiesCreateTrigger}
@@ -2680,7 +2970,7 @@ function AuthenticatedApp() {
               onDeleteCompany={deleteCompanyRecord}
               onSeedSamples={seedSampleCompanies}
               onStartOfferForSite={(company, site) => {
-                if (!effectivePermissions.canAccessSales) {
+                if (!effectivePermissions.modules.sales.create) {
                   showToast('Brak uprawnień do tworzenia ofert handlowych dla Twojej roli.', 'error');
                   return;
                 }
@@ -2695,10 +2985,42 @@ function AuthenticatedApp() {
             />
           )}
 
+          {activeTab === 'service-contracts' && effectivePermissions.canAccessContracts && (
+            <ServiceContractsAndWarrantiesView
+              contracts={serviceContracts}
+              warranties={warranties}
+              companies={companies}
+              salesOffers={salesOffers}
+              serviceInspections={serviceInspections}
+              recurringInvoices={recurringInvoices}
+              supportLogs={effectivePermissions.canAccessSupport ? supportLogs : []}
+              canAccessSupport={effectivePermissions.canAccessSupport}
+              loading={loadingContracts || loadingWarranties}
+              canCreateContracts={effectivePermissions.modules.contracts.create}
+              canEditContracts={effectivePermissions.modules.contracts.edit}
+              canDeleteContracts={effectivePermissions.modules.contracts.delete}
+              canViewContractsFinance={effectivePermissions.canViewContractsFinance}
+              contractFinancialsMap={contractFinancialsMap}
+              onFetchFinancials={fetchContractFinancials}
+              onCreateContract={createServiceContract}
+              onUpdateContract={updateServiceContract}
+              onAddAnnex={addContractAnnex}
+              onDeleteContract={deleteServiceContract}
+              onCreateWarranty={createWarranty}
+              onUpdateWarranty={updateWarranty}
+              onDeleteWarranty={deleteWarranty}
+              onMarkReminderSent={markReminderMilestoneSent}
+              onSelectCompany={handleOpenCompany360}
+              openCreateTrigger={contractsCreateTrigger}
+              onToast={showToast}
+            />
+          )}
+
           {activeGroupKey === 'invoices' && effectivePermissions.canAccessInvoices && (
             <RecurringInvoicesView
               invoices={recurringInvoices}
               companies={companies}
+              canDeleteRecords={effectivePermissions.modules.invoices.delete}
               loading={loadingInvoices}
               externalFilter={invoiceFilterMap[activeTab] || 'all'}
               onFilterChange={(nextFilter) => {
@@ -2740,7 +3062,8 @@ function AuthenticatedApp() {
             <ServiceInspectionsView
               inspections={serviceInspections}
               companies={companies}
-              canViewFinancials={effectivePermissions.canViewFinancials}
+              canViewFinancials={effectivePermissions.canViewContractsFinance}
+              canDeleteRecords={effectivePermissions.modules.inspections.delete}
               loading={loadingInspections}
               externalFilter={inspectionFilterMap[activeTab] || 'all'}
               onFilterChange={(nextFilter) => {
@@ -2784,6 +3107,7 @@ function AuthenticatedApp() {
               logs={supportLogs}
               supportClients={supportClients}
               companies={companies}
+              canDeleteRecords={effectivePermissions.modules.support.delete}
               loading={loadingSupport}
               defaultEmployeeName={defaultEmployeeName}
               activeSubView={supportSubViewMap[activeTab] || 'list'}
@@ -2845,6 +3169,7 @@ function AuthenticatedApp() {
             <ForeignPackagesView
               packages={foreignPackages}
               companies={companies}
+              canDeleteRecords={effectivePermissions.modules.packages.delete}
               loading={loadingPackages}
               defaultEmployeeName={defaultEmployeeName}
               externalFilter={packageFilterMap[activeTab] || 'all'}
@@ -2889,12 +3214,34 @@ function AuthenticatedApp() {
           {activeTab === 'settings' && (
             <SettingsView
               profile={profile}
+              userUid={user.uid}
               userEmail={user.email || ''}
-              isAdmin={isAdmin && !previewRole}
+              isAdmin={effectivePermissions.isEffectiveAdmin && !isPreviewing}
+              canManageTeam={activeMemberPermissions.canManageTeam && !isPreviewing}
+              canManageRoles={activeMemberPermissions.canManageRoles && !isPreviewing}
+              canViewAudit={activeMemberPermissions.canViewAudit && !isPreviewing}
+              canManageScheduler={activeMemberPermissions.canManageScheduler && !isPreviewing}
               canAccessSupport={effectivePermissions.canAccessSupport}
+              canManageSupportClients={effectivePermissions.canManageSupportClients}
+              canDeleteSupportClients={effectivePermissions.modules.support.delete}
+              canDeleteRecords={effectivePermissions.canDeleteRecords}
               canAccessFleet={effectivePermissions.canAccessFleet}
+              canCreateFleet={effectivePermissions.modules.fleet.create}
               members={members}
               loadingMembers={loadingMembers}
+              roles={rolesRegistry.roles}
+              roleMatrix={resolvedRoleMatrix}
+              adminRegistry={rolesRegistry.adminRegistry}
+              rbacAuditLogs={rolesRegistry.rbacAuditLogs}
+              loadingRoles={rolesRegistry.loadingRoles}
+              isDynamicRbacInitialized={rolesRegistry.isDynamicRbacInitialized}
+              onInitializeDynamicRbac={rolesRegistry.initializeDynamicRbac}
+              onCreateRole={rolesRegistry.createRole}
+              onUpdateRole={rolesRegistry.updateRole}
+              onDuplicateRole={rolesRegistry.duplicateRole}
+              onArchiveRole={rolesRegistry.archiveRole}
+              onRestoreRole={rolesRegistry.restoreRole}
+              onRestoreFromBackup={rolesRegistry.restoreFromBackup}
               supportClients={supportClients}
               loadingSupportClients={loadingSupportClients}
               serverConfig={serverConfig}
@@ -2945,6 +3292,9 @@ function AuthenticatedApp() {
                   recurringInvoices,
                   serviceInspections,
                   supportLogs,
+                  serviceContracts,
+                  warranties,
+                  canAccessContracts: activeMemberPermissions.canAccessContracts,
                 });
                 const updatedStatus = await syncBackgroundReminderSchedule(next, nextItems);
                 if (updatedStatus) setBackgroundStatus(updatedStatus);
@@ -2962,6 +3312,9 @@ function AuthenticatedApp() {
                   recurringInvoices,
                   serviceInspections,
                   supportLogs,
+                  serviceContracts,
+                  warranties,
+                  canAccessContracts: activeMemberPermissions.canAccessContracts,
                 });
                 const recipientToSync =
                   backgroundReminderSettings.recipientEmail.trim() || defaultEmail;
@@ -3006,6 +3359,7 @@ function AuthenticatedApp() {
               loadingAuditLogs={loadingAuditLogs}
               hasMoreAuditLogs={hasMoreAuditLogs}
               onLoadMoreAuditLogs={loadMoreAuditLogs}
+              onToast={showToast}
             />
           )}
         </main>
@@ -3018,6 +3372,7 @@ function AuthenticatedApp() {
         onSave={handleSaveVehicle}
         initialVehicle={editingVehicle}
         defaultEmail={defaultEmail}
+        canViewFleetCosts={effectivePermissions.canViewFleetCosts}
       />
 
       {/* Vehicle Detail Slide-Over Drawer */}
@@ -3025,6 +3380,10 @@ function AuthenticatedApp() {
         vehicle={selectedVehicle}
         userId={user.uid}
         userEmail={user.email || ''}
+        canEditFleet={effectivePermissions.modules.fleet.edit}
+        canDeleteRecords={effectivePermissions.modules.fleet.delete}
+        canViewFleetCosts={effectivePermissions.canViewFleetCosts}
+        canManageArchived={effectivePermissions.modules.fleet.delete}
         onClose={() => setSelectedVehicleId(null)}
         onEdit={(v) => handleOpenEditModal(v)}
         onDelete={async (id) => {
@@ -3062,6 +3421,8 @@ function AuthenticatedApp() {
         serviceInspections={serviceInspections}
         supportLogs={supportLogs}
         foreignPackages={foreignPackages}
+        serviceContracts={serviceContracts}
+        warranties={warranties}
         onNavigate={(tab) => navigateTo(tab)}
         onSelectVehicle={(v) => setSelectedVehicleId(v.id)}
       />

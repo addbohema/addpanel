@@ -9,7 +9,7 @@ service cloud.firestore {
     }
 
     // =========================================================================
-    // Primitive Helpers
+    // Primitive Identity & Document Helpers
     // =========================================================================
 
     function isSignedIn() {
@@ -31,8 +31,24 @@ service cloud.firestore {
       return emailToId(request.auth.token.email);
     }
 
-    function isBootstrappedAdmin() {
-      return isVerified() && request.auth.token.email.lower() in ['add.bohema@gmail.com', 'inna.didenko46@gmail.com'];
+    function isBootstrapEmailRaw() {
+      return request.auth.token.email.lower() in ['add.bohema@gmail.com', 'inna.didenko46@gmail.com'];
+    }
+
+    function isBootstrapEmail() {
+      return isVerified() && isBootstrapEmailRaw();
+    }
+
+    // TEMPORARY GOOGLE LOGIN LOCKDOWN (do odwołania):
+    // Non-bootstrapped users authenticating via Google (google.com) are denied until lifted.
+    function isGoogleRestrictedBlocked() {
+      return ('firebase' in request.auth.token) &&
+        ('sign_in_provider' in request.auth.token.firebase) &&
+        request.auth.token.firebase.sign_in_provider == 'google.com';
+    }
+
+    function isAllowedAuthProvider() {
+      return isBootstrapEmailRaw() || !isGoogleRestrictedBlocked();
     }
 
     function memberDocPath() {
@@ -43,94 +59,474 @@ service cloud.firestore {
       return get(memberDocPath()).data;
     }
 
-    function isActiveMemberDoc() {
-      return isVerified() &&
+    function hasBootstrapOverrideRaw() {
+      return isBootstrapEmailRaw() &&
+        (!exists(memberDocPath()) || !('status' in memberData()) || memberData().status != 'revoked');
+    }
+
+    // Bootstrapped admins keep emergency access ONLY when not explicitly revoked in authorizedMembers.
+    function isBootstrappedAdmin() {
+      return isVerified() && hasBootstrapOverrideRaw();
+    }
+
+    function isActiveMemberDocRaw() {
+      return isAllowedAuthProvider() &&
         exists(memberDocPath()) &&
         memberData().status == 'active';
     }
 
-    function memberHasRole(r) {
-      return isActiveMemberDoc() && (
-        memberData().role == r ||
-        ('roles' in memberData() && memberData().roles is list && memberData().roles.hasAny([r]))
-      );
+    function isActiveMemberDoc() {
+      return isVerified() && isActiveMemberDocRaw();
     }
 
-    function memberHasGrant(perm) {
-      return isActiveMemberDoc() &&
-        'grants' in memberData() &&
-        memberData().grants is list &&
-        memberData().grants.hasAny([perm]);
+    function roleMatrixPath() {
+      return /databases/$(database)/documents/rbacConfig/roleMatrix;
     }
 
-    function memberHasDeny(perm) {
-      return isActiveMemberDoc() &&
-        'denies' in memberData() &&
-        memberData().denies is list &&
-        memberData().denies.hasAny([perm]);
+    function adminRegistryPath() {
+      return /databases/$(database)/documents/rbacConfig/adminRegistry;
     }
 
-    function isAdmin() {
-      return isBootstrappedAdmin() || memberHasRole('admin');
+    function isDynamicRbacInitialized() {
+      return exists(roleMatrixPath()) && get(roleMatrixPath()).data.initialized == true;
+    }
+
+    function isDynamicRbacInitializedAfter() {
+      return existsAfter(roleMatrixPath()) && getAfter(roleMatrixPath()).data.initialized == true;
+    }
+
+    function roleMatrixData() {
+      return get(roleMatrixPath()).data;
+    }
+
+    function memberRolesFromDoc(m) {
+      return ('roles' in m && m.roles is list && m.roles.size() > 0) ? m.roles : [m.role];
+    }
+
+    function memberRolesList() {
+      return memberRolesFromDoc(memberData());
     }
 
     function isTeamMember() {
-      return isBootstrappedAdmin() || (
-        isActiveMemberDoc() && (
-          memberData().role in ['admin', 'member', 'sales', 'support', 'service', 'ops'] ||
-          ('roles' in memberData() && memberData().roles is list &&
-            memberData().roles.hasAny(['admin', 'member', 'sales', 'support', 'service', 'ops']))
+      return isVerified() && (
+        hasBootstrapOverrideRaw() || (
+          isActiveMemberDocRaw() &&
+          memberRolesList().size() >= 1 &&
+          memberRolesList().size() <= 5
         )
       );
     }
 
-    function canAccessFleet() {
-      return isAdmin() || (!memberHasDeny('module.fleet') && (memberHasRole('member') || memberHasGrant('module.fleet')));
+    // =========================================================================
+    // Etap 3 Dynamic Multi-Role RBAC Resolver (Low-AST Specialized Evaluators)
+    // =========================================================================
+
+    function dynamicRolesMatchPerm(roles, perm, rm) {
+      return 'permRoles' in rm &&
+        perm in rm.permRoles &&
+        rm.permRoles[perm] is list &&
+        roles.hasAny(rm.permRoles[perm]);
     }
 
-    function canAccessHikvision() {
-      return isAdmin() || (!memberHasDeny('module.hikvision') && (memberHasRole('member') || memberHasGrant('module.hikvision')));
+    function docHoldsModViewCtx(m, roles, init, rm, mod, legacyModRoles) {
+      let viewKey = mod + '.view';
+      let legKey = 'module.' + mod;
+      let hasDenies = 'denies' in m && m.denies is list;
+      let hasGrants = 'grants' in m && m.grants is list;
+      return !(hasDenies && m.denies.hasAny([viewKey, legKey])) && (
+        (init ? dynamicRolesMatchPerm(roles, viewKey, rm) : roles.hasAny(legacyModRoles)) ||
+        (hasGrants && m.grants.hasAny([viewKey, legKey]))
+      );
     }
 
-    function canAccessSales() {
-      return isAdmin() || (!memberHasDeny('module.sales') && (memberHasRole('member') || memberHasRole('sales') || memberHasGrant('module.sales')));
+    function evalModViewCaller(mod, legacyModRoles) {
+      let m = memberData();
+      let roles = memberRolesFromDoc(m);
+      let init = isDynamicRbacInitialized();
+      let rm = init ? roleMatrixData() : {};
+      return docHoldsModViewCtx(m, roles, init, rm, mod, legacyModRoles);
     }
 
-    function canAccessInvoices() {
-      return isAdmin() || (!memberHasDeny('module.invoices') && (memberHasRole('member') || memberHasGrant('module.invoices')));
+    function evalModActionCaller(mod, action, legacyModRoles) {
+      let m = memberData();
+      let roles = memberRolesFromDoc(m);
+      let init = isDynamicRbacInitialized();
+      let rm = init ? roleMatrixData() : {};
+      let viewKey = mod + '.view';
+      let actKey = mod + '.' + action;
+      let legKey = 'module.' + mod;
+      let isDel = (action == 'delete');
+      let hasDenies = 'denies' in m && m.denies is list;
+      let hasGrants = 'grants' in m && m.grants is list;
+      return !(hasDenies && (m.denies.hasAny([viewKey, actKey, legKey]) || (isDel && 'ops.delete_records' in m.denies))) && (
+        init
+          ? (
+              (dynamicRolesMatchPerm(roles, viewKey, rm) || (hasGrants && m.grants.hasAny([viewKey, legKey]))) &&
+              (dynamicRolesMatchPerm(roles, actKey, rm) || (hasGrants && (m.grants.hasAny([actKey, legKey]) || (isDel && 'ops.delete_records' in m.grants))))
+            )
+          : (
+              roles.hasAny(legacyModRoles) ||
+              (hasGrants && m.grants.hasAny([viewKey, legKey]) && (m.grants.hasAny([actKey, legKey]) || (isDel && 'ops.delete_records' in m.grants)))
+            )
+      );
     }
 
-    function canAccessInspections() {
-      return isAdmin() || (!memberHasDeny('module.inspections') && (memberHasRole('member') || memberHasRole('service') || memberHasRole('ops') || memberHasGrant('module.inspections')));
+    function evalModOpCaller(mod, perm, legacyModRoles, legacyOpRoles) {
+      let m = memberData();
+      let roles = memberRolesFromDoc(m);
+      let init = isDynamicRbacInitialized();
+      let rm = init ? roleMatrixData() : {};
+      let viewKey = mod + '.view';
+      let legKey = 'module.' + mod;
+      let hasDenies = 'denies' in m && m.denies is list;
+      let hasGrants = 'grants' in m && m.grants is list;
+      return !(hasDenies && m.denies.hasAny([viewKey, legKey, perm])) &&
+        ((init ? dynamicRolesMatchPerm(roles, viewKey, rm) : roles.hasAny(legacyModRoles)) || (hasGrants && m.grants.hasAny([viewKey, legKey]))) &&
+        ((init ? dynamicRolesMatchPerm(roles, perm, rm) : roles.hasAny(legacyOpRoles)) || (hasGrants && (perm in m.grants || legKey in m.grants)));
     }
 
-    function canAccessSupport() {
-      return isAdmin() || (!memberHasDeny('module.support') && (memberHasRole('member') || memberHasRole('support') || memberHasGrant('module.support')));
+    function docHasFinPerm(m, roles, init, rm, perm, legacyAlias, legacyFinRoles) {
+      let hasDenies = 'denies' in m && m.denies is list;
+      let hasGrants = 'grants' in m && m.grants is list;
+      return !(hasDenies && m.denies.hasAny([perm, legacyAlias])) && (
+        (init ? dynamicRolesMatchPerm(roles, perm, rm) : roles.hasAny(legacyFinRoles)) ||
+        (hasGrants && m.grants.hasAny([perm, legacyAlias]))
+      );
     }
 
-    function canAccessCompanies() {
-      return isAdmin() || (!memberHasDeny('module.companies') && (memberHasRole('member') || memberHasRole('sales') || memberHasRole('service') || memberHasRole('ops') || memberHasGrant('module.companies')));
+    function docHasAdminPerm(m, perm, init, rm) {
+      let roles = memberRolesFromDoc(m);
+      let hasDenies = 'denies' in m && m.denies is list;
+      let hasGrants = 'grants' in m && m.grants is list;
+      return !(hasDenies && perm in m.denies) && (
+        (hasGrants && perm in m.grants) ||
+        (init ? dynamicRolesMatchPerm(roles, perm, rm) : ('admin' in roles))
+      );
     }
 
-    function canAccessPackages() {
-      return isAdmin() || (!memberHasDeny('module.packages') && (memberHasRole('member') || memberHasGrant('module.packages')));
+    function checkModView(mod, legacyRoles) {
+      return isVerified() && (hasBootstrapOverrideRaw() || (isActiveMemberDocRaw() && evalModViewCaller(mod, legacyRoles)));
     }
 
-    function canDeleteOwnRecord() {
-      return isAdmin() || (!memberHasDeny('ops.delete_records') && (isTeamMember() || memberHasGrant('ops.delete_records')));
+    function checkModAction(mod, action, legacyRoles) {
+      return isVerified() && (hasBootstrapOverrideRaw() || (isActiveMemberDocRaw() && evalModActionCaller(mod, action, legacyRoles)));
     }
 
-    function canEditAcceptedOffers() {
-      return isAdmin() || (canAccessSales() && !memberHasDeny('ops.edit_accepted_offers') && memberHasGrant('ops.edit_accepted_offers'));
+    function checkModOp(mod, perm, legacyModRoles, legacyOpRoles) {
+      return isVerified() && (hasBootstrapOverrideRaw() || (isActiveMemberDocRaw() && evalModOpCaller(mod, perm, legacyModRoles, legacyOpRoles)));
     }
 
-    function canManageCatalog() {
-      return isAdmin() || (canAccessSales() && !memberHasDeny('ops.manage_catalog') && (memberHasRole('member') || memberHasRole('sales') || memberHasGrant('ops.manage_catalog')));
+    // =========================================================================
+    // Granular Module, Financial & Admin Access Helpers
+    // (Note: admin.* permissions do NOT grant access to business/finance data!)
+    // =========================================================================
+
+    function canViewFleet() { return checkModView('fleet', ['admin', 'member']); }
+    function canCreateFleet() { return checkModAction('fleet', 'create', ['admin', 'member']); }
+    function canEditFleet() { return checkModAction('fleet', 'edit', ['admin', 'member']); }
+    function canDeleteFleet() { return checkModAction('fleet', 'delete', ['admin', 'member']); }
+    function evalFleetCostsViewCaller() {
+      let m = memberData();
+      let roles = memberRolesFromDoc(m);
+      let init = isDynamicRbacInitialized();
+      let rm = init ? roleMatrixData() : {};
+      return docHoldsModViewCtx(m, roles, init, rm, 'fleet', ['admin', 'member']) && (
+        docHasFinPerm(m, roles, init, rm, 'finance.fleet_costs', 'data.financials', ['admin', 'member']) ||
+        docHasFinPerm(m, roles, init, rm, 'finance.company_kpis', 'data.financials', ['admin', 'member'])
+      );
+    }
+    function evalFleetCostsWriteCaller() {
+      let m = memberData();
+      let roles = memberRolesFromDoc(m);
+      let init = isDynamicRbacInitialized();
+      let rm = init ? roleMatrixData() : {};
+      let hasDenies = 'denies' in m && m.denies is list;
+      let hasGrants = 'grants' in m && m.grants is list;
+      return docHoldsModViewCtx(m, roles, init, rm, 'fleet', ['admin', 'member']) &&
+        docHasFinPerm(m, roles, init, rm, 'finance.fleet_costs', 'data.financials', ['admin', 'member']) &&
+        !(hasDenies && m.denies.hasAny(['fleet.view', 'module.fleet'])) && (
+          init
+            ? (dynamicRolesMatchPerm(roles, 'fleet.create', rm) || dynamicRolesMatchPerm(roles, 'fleet.edit', rm) || (hasGrants && m.grants.hasAny(['fleet.create', 'fleet.edit', 'module.fleet'])))
+            : (roles.hasAny(['admin', 'member']) || (hasGrants && m.grants.hasAny(['fleet.create', 'fleet.edit', 'module.fleet'])))
+        ) &&
+        !(hasDenies && 'fleet.create' in m.denies && 'fleet.edit' in m.denies);
+    }
+    function evalFleetCostsDeleteCaller() {
+      let m = memberData();
+      let roles = memberRolesFromDoc(m);
+      let init = isDynamicRbacInitialized();
+      let rm = init ? roleMatrixData() : {};
+      let hasDenies = 'denies' in m && m.denies is list;
+      let hasGrants = 'grants' in m && m.grants is list;
+      return docHoldsModViewCtx(m, roles, init, rm, 'fleet', ['admin', 'member']) &&
+        !(hasDenies && m.denies.hasAny(['fleet.delete', 'module.fleet', 'ops.delete_records'])) &&
+        ((init ? dynamicRolesMatchPerm(roles, 'fleet.delete', rm) : roles.hasAny(['admin', 'member'])) || (hasGrants && m.grants.hasAny(['fleet.delete', 'module.fleet', 'ops.delete_records']))) &&
+        docHasFinPerm(m, roles, init, rm, 'finance.fleet_costs', 'data.financials', ['admin', 'member']) && (
+          init
+            ? (dynamicRolesMatchPerm(roles, 'fleet.create', rm) || dynamicRolesMatchPerm(roles, 'fleet.edit', rm) || (hasGrants && m.grants.hasAny(['fleet.create', 'fleet.edit', 'module.fleet'])))
+            : (roles.hasAny(['admin', 'member']) || (hasGrants && m.grants.hasAny(['fleet.create', 'fleet.edit', 'module.fleet'])))
+        );
+    }
+    function canViewFleetCosts() { return isVerified() && (hasBootstrapOverrideRaw() || (isActiveMemberDocRaw() && evalFleetCostsViewCaller())); }
+    function canWriteFleetCosts() { return isVerified() && (hasBootstrapOverrideRaw() || (isActiveMemberDocRaw() && evalFleetCostsWriteCaller())); }
+    function canDeleteFleetCosts() { return isVerified() && (hasBootstrapOverrideRaw() || (isActiveMemberDocRaw() && evalFleetCostsDeleteCaller())); }
+
+    function canViewHikvision() { return checkModView('hikvision', ['admin', 'member']); }
+    function canCreateHikvision() { return checkModAction('hikvision', 'create', ['admin', 'member']); }
+    function canEditHikvision() { return checkModAction('hikvision', 'edit', ['admin', 'member']); }
+    function canDeleteHikvision() { return checkModAction('hikvision', 'delete', ['admin', 'member']); }
+    function canManagePublicTracking() { return checkModOp('hikvision', 'ops.manage_public_tracking', ['admin', 'member'], ['admin', 'member']); }
+
+    function canViewSales() { return checkModView('sales', ['admin', 'member', 'sales']); }
+    function canCreateSales() { return checkModAction('sales', 'create', ['admin', 'member', 'sales']); }
+    function canEditSales() { return checkModAction('sales', 'edit', ['admin', 'member', 'sales']); }
+    function canDeleteSales() { return checkModAction('sales', 'delete', ['admin', 'member', 'sales']); }
+    function canEditAcceptedOffers() { return checkModOp('sales', 'ops.edit_accepted_offers', ['admin', 'member', 'sales'], ['admin']); }
+    function canManageCatalog() { return checkModOp('sales', 'ops.manage_catalog', ['admin', 'member', 'sales'], ['admin', 'member', 'sales']); }
+    function evalOfferFinancialsViewCaller() {
+      let m = memberData();
+      let roles = memberRolesFromDoc(m);
+      let init = isDynamicRbacInitialized();
+      let rm = init ? roleMatrixData() : {};
+      return docHoldsModViewCtx(m, roles, init, rm, 'sales', ['admin', 'member', 'sales']) && (
+        docHasFinPerm(m, roles, init, rm, 'finance.offers_pricing', 'data.financials', ['admin', 'member', 'sales']) ||
+        docHasFinPerm(m, roles, init, rm, 'finance.offers_margins', 'data.margins', ['admin', 'member', 'sales'])
+      );
+    }
+    function evalOfferFinancialsWriteCaller() {
+      let m = memberData();
+      let roles = memberRolesFromDoc(m);
+      let init = isDynamicRbacInitialized();
+      let rm = init ? roleMatrixData() : {};
+      let hasGrants = 'grants' in m && m.grants is list;
+      return docHoldsModViewCtx(m, roles, init, rm, 'sales', ['admin', 'member', 'sales']) && (
+        init
+          ? (dynamicRolesMatchPerm(roles, 'sales.create', rm) || dynamicRolesMatchPerm(roles, 'sales.edit', rm) || (hasGrants && m.grants.hasAny(['sales.create', 'sales.edit', 'module.sales'])))
+          : (roles.hasAny(['admin', 'member', 'sales']) || (hasGrants && m.grants.hasAny(['sales.create', 'sales.edit', 'module.sales'])))
+      ) && (
+        docHasFinPerm(m, roles, init, rm, 'finance.offers_pricing', 'data.financials', ['admin', 'member', 'sales']) ||
+        docHasFinPerm(m, roles, init, rm, 'finance.offers_margins', 'data.margins', ['admin', 'member', 'sales'])
+      );
+    }
+    function evalOfferFinancialsDeleteCaller() {
+      let m = memberData();
+      let roles = memberRolesFromDoc(m);
+      let init = isDynamicRbacInitialized();
+      let rm = init ? roleMatrixData() : {};
+      let hasDenies = 'denies' in m && m.denies is list;
+      let hasGrants = 'grants' in m && m.grants is list;
+      return docHoldsModViewCtx(m, roles, init, rm, 'sales', ['admin', 'member', 'sales']) &&
+        !(hasDenies && m.denies.hasAny(['sales.delete', 'module.sales', 'ops.delete_records'])) &&
+        ((init ? dynamicRolesMatchPerm(roles, 'sales.delete', rm) : roles.hasAny(['admin', 'member', 'sales'])) || (hasGrants && m.grants.hasAny(['sales.delete', 'module.sales', 'ops.delete_records']))) && (
+          docHasFinPerm(m, roles, init, rm, 'finance.offers_pricing', 'data.financials', ['admin', 'member', 'sales']) ||
+          docHasFinPerm(m, roles, init, rm, 'finance.offers_margins', 'data.margins', ['admin', 'member', 'sales'])
+        );
+    }
+    function canViewOfferFinancials() { return isVerified() && (hasBootstrapOverrideRaw() || (isActiveMemberDocRaw() && evalOfferFinancialsViewCaller())); }
+    function canWriteOfferFinancials() { return isVerified() && (hasBootstrapOverrideRaw() || (isActiveMemberDocRaw() && evalOfferFinancialsWriteCaller())); }
+    function canDeleteOfferFinancials() { return isVerified() && (hasBootstrapOverrideRaw() || (isActiveMemberDocRaw() && evalOfferFinancialsDeleteCaller())); }
+
+    function canViewInvoices() { return checkModView('invoices', ['admin', 'member']); }
+    function canCreateInvoices() { return checkModAction('invoices', 'create', ['admin', 'member']); }
+    function canEditInvoices() { return checkModAction('invoices', 'edit', ['admin', 'member']); }
+    function canDeleteInvoices() { return checkModAction('invoices', 'delete', ['admin', 'member']); }
+    function evalModuleContractFinanceView(mod, legacyModRoles) {
+      let m = memberData();
+      let roles = memberRolesFromDoc(m);
+      let init = isDynamicRbacInitialized();
+      let rm = init ? roleMatrixData() : {};
+      return docHoldsModViewCtx(m, roles, init, rm, mod, legacyModRoles) && (
+        docHasFinPerm(m, roles, init, rm, 'finance.contracts_services', 'data.financials', ['admin', 'member']) ||
+        docHasFinPerm(m, roles, init, rm, 'finance.company_kpis', 'data.financials', ['admin', 'member'])
+      );
+    }
+    function evalModuleContractFinanceWrite(mod, legacyModRoles) {
+      let m = memberData();
+      let roles = memberRolesFromDoc(m);
+      let init = isDynamicRbacInitialized();
+      let rm = init ? roleMatrixData() : {};
+      let hasDenies = 'denies' in m && m.denies is list;
+      let hasGrants = 'grants' in m && m.grants is list;
+      let actCreate = mod + '.create';
+      let actEdit = mod + '.edit';
+      let legKey = 'module.' + mod;
+      return docHoldsModViewCtx(m, roles, init, rm, mod, legacyModRoles) &&
+        docHasFinPerm(m, roles, init, rm, 'finance.contracts_services', 'data.financials', ['admin', 'member']) && (
+          init
+            ? (dynamicRolesMatchPerm(roles, actCreate, rm) || dynamicRolesMatchPerm(roles, actEdit, rm) || (hasGrants && m.grants.hasAny([actCreate, actEdit, legKey])))
+            : (roles.hasAny(legacyModRoles) || (hasGrants && m.grants.hasAny([actCreate, actEdit, legKey])))
+        ) && !(hasDenies && actCreate in m.denies && actEdit in m.denies);
+    }
+    function evalModuleContractFinanceDelete(mod, legacyModRoles) {
+      let m = memberData();
+      let roles = memberRolesFromDoc(m);
+      let init = isDynamicRbacInitialized();
+      let rm = init ? roleMatrixData() : {};
+      let hasDenies = 'denies' in m && m.denies is list;
+      let hasGrants = 'grants' in m && m.grants is list;
+      let actDel = mod + '.delete';
+      let legKey = 'module.' + mod;
+      return docHoldsModViewCtx(m, roles, init, rm, mod, legacyModRoles) &&
+        !(hasDenies && m.denies.hasAny([actDel, legKey, 'ops.delete_records'])) &&
+        ((init ? dynamicRolesMatchPerm(roles, actDel, rm) : roles.hasAny(legacyModRoles)) || (hasGrants && m.grants.hasAny([actDel, legKey, 'ops.delete_records']))) &&
+        docHasFinPerm(m, roles, init, rm, 'finance.contracts_services', 'data.financials', ['admin', 'member']);
+    }
+    function canViewModuleContractFinance(mod, legacyModRoles) { return isVerified() && (hasBootstrapOverrideRaw() || (isActiveMemberDocRaw() && evalModuleContractFinanceView(mod, legacyModRoles))); }
+    function canWriteModuleContractFinance(mod, legacyModRoles) { return isVerified() && (hasBootstrapOverrideRaw() || (isActiveMemberDocRaw() && evalModuleContractFinanceWrite(mod, legacyModRoles))); }
+    function canDeleteModuleContractFinance(mod, legacyModRoles) { return isVerified() && (hasBootstrapOverrideRaw() || (isActiveMemberDocRaw() && evalModuleContractFinanceDelete(mod, legacyModRoles))); }
+    function evalStrictContractsFinanceView(mod, legacyModRoles) {
+      let m = memberData();
+      let roles = memberRolesFromDoc(m);
+      let init = isDynamicRbacInitialized();
+      let rm = init ? roleMatrixData() : {};
+      return docHoldsModViewCtx(m, roles, init, rm, mod, legacyModRoles) &&
+        docHasFinPerm(m, roles, init, rm, 'finance.contracts_services', 'data.financials', ['admin', 'member']);
+    }
+    function canViewStrictContractsFinance(mod, legacyModRoles) {
+      return isVerified() && (hasBootstrapOverrideRaw() || (isActiveMemberDocRaw() && evalStrictContractsFinanceView(mod, legacyModRoles)));
     }
 
-    function canManageSupportClients() {
-      return isAdmin() || (canAccessSupport() && !memberHasDeny('ops.manage_support_clients') && (memberHasRole('member') || memberHasRole('support') || memberHasGrant('ops.manage_support_clients')));
+    function canViewInspections() { return checkModView('inspections', ['admin', 'member', 'service', 'ops']); }
+    function canCreateInspections() { return checkModAction('inspections', 'create', ['admin', 'member', 'service', 'ops']); }
+    function canEditInspections() { return checkModAction('inspections', 'edit', ['admin', 'member', 'service', 'ops']); }
+    function canDeleteInspections() { return checkModAction('inspections', 'delete', ['admin', 'member', 'service', 'ops']); }
+
+    function canViewSupport() { return checkModView('support', ['admin', 'member', 'support']); }
+    function canCreateSupport() { return checkModAction('support', 'create', ['admin', 'member', 'support']); }
+    function canEditSupport() { return checkModAction('support', 'edit', ['admin', 'member', 'support']); }
+    function canDeleteSupport() { return checkModAction('support', 'delete', ['admin', 'member', 'support']); }
+    function canManageSupportClients() { return checkModOp('support', 'ops.manage_support_clients', ['admin', 'member', 'support'], ['admin', 'member', 'support']); }
+
+    function canViewCompanies() { return checkModView('companies', ['admin', 'member', 'sales', 'service', 'ops']); }
+    function canCreateCompanies() { return checkModAction('companies', 'create', ['admin', 'member', 'sales', 'service', 'ops']); }
+    function canEditCompanies() { return checkModAction('companies', 'edit', ['admin', 'member', 'sales', 'service', 'ops']); }
+    function canDeleteCompanies() { return checkModAction('companies', 'delete', ['admin', 'member', 'sales', 'service', 'ops']); }
+    function canEditCompanySites() { return checkModOp('companies', 'ops.edit_company_sites', ['admin', 'member', 'sales', 'service', 'ops'], ['admin', 'member', 'sales', 'service', 'ops']); }
+
+    function canViewPackages() { return checkModView('packages', ['admin', 'member']); }
+    function canCreatePackages() { return checkModAction('packages', 'create', ['admin', 'member']); }
+    function canEditPackages() { return checkModAction('packages', 'edit', ['admin', 'member']); }
+    function canDeletePackages() { return checkModAction('packages', 'delete', ['admin', 'member']); }
+
+    function canViewContracts() { return checkModView('contracts', ['admin', 'member', 'service', 'ops']); }
+    function canCreateContracts() { return checkModAction('contracts', 'create', ['admin', 'member', 'service', 'ops']); }
+    function canEditContracts() { return checkModAction('contracts', 'edit', ['admin', 'member', 'service', 'ops']); }
+    function canDeleteContracts() { return checkModAction('contracts', 'delete', ['admin', 'member', 'service', 'ops']); }
+
+    function evalAdminPermCaller(perm) {
+      let init = isDynamicRbacInitialized();
+      let rm = init ? roleMatrixData() : {};
+      return docHasAdminPerm(memberData(), perm, init, rm);
     }
+    function checkAdminPerm(perm) {
+      return isVerified() && (hasBootstrapOverrideRaw() || (isActiveMemberDocRaw() && evalAdminPermCaller(perm)));
+    }
+    function canManageTeam() { return checkAdminPerm('admin.manage_team'); }
+    function canManageRoles() { return checkAdminPerm('admin.manage_roles'); }
+    function evalAdminTeamOrRolesCaller() {
+      let m = memberData();
+      let init = isDynamicRbacInitialized();
+      let rm = init ? roleMatrixData() : {};
+      return docHasAdminPerm(m, 'admin.manage_team', init, rm) ||
+        docHasAdminPerm(m, 'admin.manage_roles', init, rm);
+    }
+    function canManageTeamOrRoles() {
+      return isVerified() && (hasBootstrapOverrideRaw() || (isActiveMemberDocRaw() && evalAdminTeamOrRolesCaller()));
+    }
+    function canManageScheduler() { return checkAdminPerm('admin.manage_scheduler'); }
+    function canViewAudit() { return checkAdminPerm('admin.view_audit'); }
+    function evalAnyAuditCaller() {
+      let m = memberData();
+      let init = isDynamicRbacInitialized();
+      let rm = init ? roleMatrixData() : {};
+      return docHasAdminPerm(m, 'admin.view_audit', init, rm) ||
+        docHasAdminPerm(m, 'admin.manage_team', init, rm) ||
+        docHasAdminPerm(m, 'admin.manage_roles', init, rm);
+    }
+    function canViewAnyAudit() {
+      return isVerified() && (hasBootstrapOverrideRaw() || (isActiveMemberDocRaw() && evalAnyAuditCaller()));
+    }
+
+    // =========================================================================
+    // Last-Admin Invariant (Pre-Init & Post-Init Direct Write Protection)
+    // =========================================================================
+
+    function docIsEffectiveRegularAdmin(m, init, rm) {
+      return m.status == 'active' && (
+        docHasAdminPerm(m, 'admin.manage_team', init, rm) ||
+        docHasAdminPerm(m, 'admin.manage_roles', init, rm)
+      );
+    }
+
+    function checkFirstAdminDocAfter(firstId, init, rm) {
+      let firstPath = /databases/$(database)/documents/authorizedMembers/$(firstId);
+      return existsAfter(firstPath) && docIsEffectiveRegularAdmin(getAfter(firstPath).data, init, rm);
+    }
+
+    function firstActiveAdminIsStillValidAdmin(reg) {
+      let init = isDynamicRbacInitializedAfter();
+      let rm = init ? getAfter(roleMatrixPath()).data : {};
+      return reg.activeAdminIds is list &&
+        reg.activeAdminIds.size() >= 1 &&
+        checkFirstAdminDocAfter(reg.activeAdminIds[0], init, rm);
+    }
+
+    function checkRegistryWithMemberWriteAfter(memberId, init, rm) {
+      let reg = getAfter(adminRegistryPath()).data;
+      let incIsAdmin = docIsEffectiveRegularAdmin(incoming(), init, rm);
+      return reg.activeAdminIds is list &&
+        reg.activeAdminIds.size() >= 1 &&
+        (reg.activeAdminIds[0] == memberId ? incIsAdmin : checkFirstAdminDocAfter(reg.activeAdminIds[0], init, rm)) &&
+        (!(memberId in reg.activeAdminIds) || incIsAdmin);
+    }
+
+    function keepsLastAdminOnMemberCreate() {
+      return !existsAfter(adminRegistryPath()) ||
+        firstActiveAdminIsStillValidAdmin(getAfter(adminRegistryPath()).data);
+    }
+
+    function keepsLastAdminOnMemberUpdatePreInit() {
+      let beforeInit = isDynamicRbacInitialized();
+      let beforeRm = beforeInit ? roleMatrixData() : {};
+      let afterInit = isDynamicRbacInitializedAfter();
+      let afterRm = afterInit ? getAfter(roleMatrixPath()).data : {};
+      return !docIsEffectiveRegularAdmin(existing(), beforeInit, beforeRm) ||
+        docIsEffectiveRegularAdmin(incoming(), afterInit, afterRm);
+    }
+
+    function keepsLastAdminOnMemberUpdatePostInit(memberId) {
+      let afterInit = isDynamicRbacInitializedAfter();
+      let afterRm = afterInit ? getAfter(roleMatrixPath()).data : {};
+      return checkRegistryWithMemberWriteAfter(memberId, afterInit, afterRm);
+    }
+
+    function keepsLastAdminOnMemberUpdate(memberId) {
+      return existsAfter(adminRegistryPath())
+        ? keepsLastAdminOnMemberUpdatePostInit(memberId)
+        : keepsLastAdminOnMemberUpdatePreInit();
+    }
+
+    function keepsLastAdminDeleteWhenRegistryAfter(memberId) {
+      let reg = getAfter(adminRegistryPath()).data;
+      return !(memberId in reg.activeAdminIds) && firstActiveAdminIsStillValidAdmin(reg);
+    }
+
+    function keepsLastAdminOnMemberDelete(memberId) {
+      let beforeInit = isDynamicRbacInitialized();
+      let beforeRm = beforeInit ? roleMatrixData() : {};
+      return existsAfter(adminRegistryPath())
+        ? keepsLastAdminDeleteWhenRegistryAfter(memberId)
+        : !docIsEffectiveRegularAdmin(existing(), beforeInit, beforeRm);
+    }
+
+    function keepsAtLeastOneRegularAdminAfterWrite() {
+      return existsAfter(adminRegistryPath()) &&
+        firstActiveAdminIsStillValidAdmin(getAfter(adminRegistryPath()).data);
+    }
+
+    // =========================================================================
+    // Field & Type Primitives
+    // =========================================================================
 
     function isValidId(id) {
       return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
@@ -186,13 +582,33 @@ service cloud.firestore {
 
     function isValidPermissionList(arr) {
       return arr is list &&
-        arr.size() <= 20 &&
+        arr.size() <= 70 &&
         arr.hasOnly([
+          'companies.view', 'companies.create', 'companies.edit', 'companies.delete', 'companies.export',
+          'sales.view', 'sales.create', 'sales.edit', 'sales.delete', 'sales.export',
+          'hikvision.view', 'hikvision.create', 'hikvision.edit', 'hikvision.delete', 'hikvision.export',
+          'inspections.view', 'inspections.create', 'inspections.edit', 'inspections.delete', 'inspections.export',
+          'support.view', 'support.create', 'support.edit', 'support.delete', 'support.export',
+          'invoices.view', 'invoices.create', 'invoices.edit', 'invoices.delete', 'invoices.export',
+          'fleet.view', 'fleet.create', 'fleet.edit', 'fleet.delete', 'fleet.export',
+          'packages.view', 'packages.create', 'packages.edit', 'packages.delete', 'packages.export',
+          'contracts.view', 'contracts.create', 'contracts.edit', 'contracts.delete', 'contracts.export',
+          'finance.offers_pricing', 'finance.offers_margins', 'finance.contracts_services',
+          'finance.fleet_costs', 'finance.company_kpis',
+          'ops.edit_accepted_offers', 'ops.manage_catalog', 'ops.manage_support_clients',
+          'ops.manage_public_tracking', 'ops.edit_company_sites',
+          'admin.manage_team', 'admin.manage_roles', 'admin.manage_scheduler', 'admin.view_audit',
           'module.companies', 'module.sales', 'module.hikvision', 'module.inspections',
-          'module.support', 'module.invoices', 'module.fleet', 'module.packages',
-          'data.financials', 'data.margins',
-          'ops.delete_records', 'ops.edit_accepted_offers', 'ops.manage_catalog', 'ops.manage_support_clients'
+          'module.support', 'module.invoices', 'module.fleet', 'module.packages', 'module.contracts',
+          'data.financials', 'data.margins', 'ops.delete_records'
         ]);
+    }
+
+    function isValidRoleIdList(arr) {
+      return arr is list &&
+        arr.size() >= 1 &&
+        arr.size() <= 5 &&
+        (!isDynamicRbacInitialized() || arr.hasOnly(roleMatrixData().activeRoleIds));
     }
 
     function isValidAuthorizedMember(data, memberId) {
@@ -201,26 +617,114 @@ service cloud.firestore {
         ]) &&
         data.keys().hasOnly([
           'email', 'displayName', 'role', 'roles', 'grants', 'denies',
-          'status', 'addedBy', 'createdAt', 'updatedAt'
+          'status', 'addedBy', 'rbacRevisionSeen', 'createdAt', 'updatedAt'
         ]) &&
         isNonEmptyEmail(data.email) &&
         data.email.size() <= 120 &&
         data.email == data.email.lower() &&
         memberId == emailToId(data.email) &&
         data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100 &&
-        data.role in ['admin', 'member', 'sales', 'support', 'service', 'ops'] &&
-        (!('roles' in data) || (
-          data.roles is list &&
-          data.roles.size() >= 1 &&
-          data.roles.size() <= 6 &&
-          data.roles.hasOnly(['admin', 'member', 'sales', 'support', 'service', 'ops'])
-        )) &&
+        isValidId(data.role) &&
+        (!('roles' in data) || isValidRoleIdList(data.roles)) &&
         (!('grants' in data) || isValidPermissionList(data.grants)) &&
         (!('denies' in data) || isValidPermissionList(data.denies)) &&
+        (!('rbacRevisionSeen' in data) || (data.rbacRevisionSeen is number && data.rbacRevisionSeen >= 0)) &&
         data.status in ['active', 'revoked'] &&
         isValidId(data.addedBy) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
+    }
+
+    function isValidDynamicRole(data, roleId) {
+      return data.keys().hasAll([
+          'id', 'name', 'description', 'permissions', 'isSystemAdmin',
+          'isSystemTemplate', 'archived', 'version', 'createdBy', 'updatedBy',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'name', 'description', 'permissions', 'isSystemAdmin',
+          'isSystemTemplate', 'archived', 'version', 'createdBy', 'updatedBy',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.id == roleId &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
+        data.description is string && data.description.size() <= 300 &&
+        isValidPermissionList(data.permissions) &&
+        data.isSystemAdmin is bool &&
+        data.isSystemTemplate is bool &&
+        data.archived is bool &&
+        (!data.isSystemAdmin || (
+          !data.archived &&
+          data.permissions.hasAll(['admin.manage_roles', 'admin.manage_team'])
+        )) &&
+        data.version is number && data.version >= 1 &&
+        isValidId(data.createdBy) &&
+        isValidId(data.updatedBy) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidRoleMatrix(data) {
+      return data.keys().hasAll([
+          'initialized', 'revision', 'maxRolesPerUser', 'activeRoleIds',
+          'systemAdminRoleIds', 'roleNames', 'permRoles', 'updatedAt', 'updatedBy'
+        ]) &&
+        data.keys().hasOnly([
+          'initialized', 'revision', 'maxRolesPerUser', 'activeRoleIds',
+          'systemAdminRoleIds', 'roleNames', 'permRoles', 'updatedAt', 'updatedBy'
+        ]) &&
+        data.initialized is bool &&
+        data.revision is number && data.revision >= 1 &&
+        data.maxRolesPerUser is number && data.maxRolesPerUser == 5 &&
+        data.activeRoleIds is list && data.activeRoleIds.size() >= 1 && data.activeRoleIds.size() <= 40 &&
+        data.systemAdminRoleIds is list && data.systemAdminRoleIds.size() <= 10 &&
+        data.roleNames is map &&
+        data.permRoles is map &&
+        isValidId(data.updatedBy) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAdminRegistry(data) {
+      return data.keys().hasAll([
+          'activeAdminIds', 'minActiveAdmins', 'revision', 'updatedAt', 'updatedBy'
+        ]) &&
+        data.keys().hasOnly([
+          'activeAdminIds', 'minActiveAdmins', 'revision', 'updatedAt', 'updatedBy'
+        ]) &&
+        data.activeAdminIds is list &&
+        data.activeAdminIds.size() >= 1 &&
+        data.activeAdminIds.size() <= 50 &&
+        data.minActiveAdmins is number && data.minActiveAdmins >= 1 &&
+        data.revision is number && data.revision >= 1 &&
+        isValidId(data.updatedBy) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidRbacAuditLog(data) {
+      return data.keys().hasAll([
+          'actorUid', 'actorEmail', 'actorName', 'action', 'targetType',
+          'targetId', 'targetLabel', 'summary', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'actorUid', 'actorEmail', 'actorName', 'action', 'targetType',
+          'targetId', 'targetLabel', 'summary', 'beforeSnapshot', 'afterSnapshot', 'createdAt'
+        ]) &&
+        isValidId(data.actorUid) &&
+        isNonEmptyEmail(data.actorEmail) &&
+        data.actorEmail == data.actorEmail.lower() &&
+        data.actorName is string && data.actorName.size() >= 1 && data.actorName.size() <= 120 &&
+        data.action in [
+          'rbac_initialized', 'role_created', 'role_updated', 'role_duplicated',
+          'role_archived', 'role_restored', 'member_created', 'member_updated',
+          'member_revoked', 'member_deleted', 'backup_restored'
+        ] &&
+        data.targetType in ['role', 'member', 'system'] &&
+        isValidId(data.targetId) &&
+        data.targetLabel is string && data.targetLabel.size() >= 1 && data.targetLabel.size() <= 160 &&
+        data.summary is string && data.summary.size() >= 1 && data.summary.size() <= 400 &&
+        (!('beforeSnapshot' in data) || data.beforeSnapshot is map) &&
+        (!('afterSnapshot' in data) || data.afterSnapshot is map) &&
+        data.createdAt is timestamp;
     }
 
     function isValidSupportClient(data) {
@@ -249,7 +753,7 @@ service cloud.firestore {
           'defaultDaysBefore', 'emailEnabled', 'pushEnabled', 'createdAt', 'updatedAt'
         ]) &&
         isValidId(data.ownerId) &&
-        (data.ownerId == request.auth.uid || isAdmin()) &&
+        (data.ownerId == request.auth.uid || canManageTeam()) &&
         isNonEmptyEmail(data.email) &&
         data.displayName is string && data.displayName.size() <= 120 &&
         isNonEmptyEmail(data.defaultReminderEmail) &&
@@ -658,7 +1162,7 @@ service cloud.firestore {
         isNonEmptyEmail(data.actorEmail) &&
         data.actorEmail == data.actorEmail.lower() &&
         data.actorName is string && data.actorName.size() >= 1 && data.actorName.size() <= 120 &&
-        data.module in ['catalog', 'offers', 'team', 'fleet', 'hikvision', 'invoices', 'inspections', 'support', 'companies', 'packages', 'settings'] &&
+        data.module in ['catalog', 'offers', 'team', 'fleet', 'hikvision', 'invoices', 'inspections', 'support', 'companies', 'packages', 'contracts', 'settings'] &&
         data.action in ['create', 'update', 'delete', 'status_change', 'price_change', 'archive'] &&
         data.entityId is string && data.entityId.size() <= 128 &&
         data.entityLabel is string && data.entityLabel.size() >= 1 && data.entityLabel.size() <= 160 &&
@@ -712,7 +1216,8 @@ service cloud.firestore {
         data.keys().hasOnly([
           'ownerId', 'enabled', 'recipientEmail', 'ccEmail', 'intervalHours',
           'sendHourLocal', 'includeFleet', 'includeInvoices', 'includeInspections',
-          'includeHikvision', 'includeSupportCalls', 'lastDispatchedAt',
+          'includeHikvision', 'includeSupportCalls', 'includeContracts',
+          'contractReminderThresholds', 'lastDispatchedAt',
           'createdAt', 'updatedAt'
         ]) &&
         isValidId(data.ownerId) &&
@@ -726,7 +1231,139 @@ service cloud.firestore {
         data.includeInspections is bool &&
         data.includeHikvision is bool &&
         data.includeSupportCalls is bool &&
+        (!('includeContracts' in data) || data.includeContracts is bool) &&
+        (!('contractReminderThresholds' in data) || (data.contractReminderThresholds is list && data.contractReminderThresholds.size() <= 8)) &&
         data.lastDispatchedAt is string && data.lastDispatchedAt.size() <= 40 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidPrivateOfferPricing(data, offerId) {
+      return data.keys().hasAll([
+          'ownerId', 'offerId', 'installationMaterialsNet', 'cablingWorkNet',
+          'mountingWorkNet', 'commissioningWorkNet', 'trainingNet', 'designDocsNet',
+          'asBuiltDocsNet', 'equipmentTotalNet', 'totalNet', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerId', 'offerId', 'installationMaterialsNet', 'cablingWorkNet',
+          'mountingWorkNet', 'commissioningWorkNet', 'trainingNet', 'designDocsNet',
+          'asBuiltDocsNet', 'equipmentTotalNet', 'totalNet', 'purchaseCostsMap', 'updatedAt'
+        ]) &&
+        isValidId(data.ownerId) &&
+        data.offerId == offerId &&
+        data.installationMaterialsNet is number && data.installationMaterialsNet >= 0 &&
+        data.cablingWorkNet is number && data.cablingWorkNet >= 0 &&
+        data.mountingWorkNet is number && data.mountingWorkNet >= 0 &&
+        data.commissioningWorkNet is number && data.commissioningWorkNet >= 0 &&
+        data.trainingNet is number && data.trainingNet >= 0 &&
+        data.designDocsNet is number && data.designDocsNet >= 0 &&
+        data.asBuiltDocsNet is number && data.asBuiltDocsNet >= 0 &&
+        data.equipmentTotalNet is number && data.equipmentTotalNet >= 0 &&
+        data.totalNet is number && data.totalNet >= 0 &&
+        (!('purchaseCostsMap' in data) || data.purchaseCostsMap is map) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidPrivateAmountDoc(data, parentId) {
+      return data.keys().hasAll(['ownerId', 'parentId', 'amountNetPln', 'updatedAt']) &&
+        data.keys().hasOnly(['ownerId', 'parentId', 'amountNetPln', 'updatedAt']) &&
+        isValidId(data.ownerId) &&
+        data.parentId == parentId &&
+        data.amountNetPln is number && data.amountNetPln >= 0 && data.amountNetPln <= 10000000 &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidContractFinancials(data, contractId) {
+      return data.keys().hasAll(['ownerId', 'parentId', 'monthlyFeeNetPln', 'hourlyOvertimeRateNetPln', 'billingCycle', 'currency', 'updatedAt']) &&
+        data.keys().hasOnly(['ownerId', 'parentId', 'monthlyFeeNetPln', 'hourlyOvertimeRateNetPln', 'billingCycle', 'currency', 'updatedAt']) &&
+        isValidId(data.ownerId) &&
+        data.parentId == contractId &&
+        data.monthlyFeeNetPln is number && data.monthlyFeeNetPln >= 0 && data.monthlyFeeNetPln <= 10000000 &&
+        data.hourlyOvertimeRateNetPln is number && data.hourlyOvertimeRateNetPln >= 0 && data.hourlyOvertimeRateNetPln <= 100000 &&
+        data.billingCycle in ['monthly', 'quarterly', 'annual'] &&
+        data.currency in ['PLN', 'EUR'] &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidServiceContract(data) {
+      return data.keys().hasAll([
+          'ownerId', 'contractNumber', 'title', 'companyId', 'clientName',
+          'siteIds', 'systemScope', 'validFrom', 'validTo', 'autoRenew',
+          'slaResponseHours', 'includedSupportHoursMonth', 'notes', 'annexes',
+          'status', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerId', 'contractNumber', 'title', 'companyId', 'clientName',
+          'siteIds', 'siteNames', 'systemScope', 'validFrom', 'validTo', 'autoRenew',
+          'slaResponseHours', 'slaResolutionHours', 'includedSupportHoursMonth', 'notes', 'annexes',
+          'linkedOfferId', 'linkedInspectionIds', 'linkedInvoiceIds',
+          'reminderThresholdsDays', 'notifiedMilestones',
+          'status', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.ownerId) &&
+        data.contractNumber is string && data.contractNumber.size() >= 1 && data.contractNumber.size() <= 80 &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 160 &&
+        isValidId(data.companyId) &&
+        data.clientName is string && data.clientName.size() >= 1 && data.clientName.size() <= 160 &&
+        data.siteIds is list && data.siteIds.size() <= 50 &&
+        (!('siteNames' in data) || (data.siteNames is list && data.siteNames.size() <= 50)) &&
+        data.systemScope is list && data.systemScope.size() <= 20 &&
+        isDateStr(data.validFrom) &&
+        isDateStr(data.validTo) &&
+        data.validTo >= data.validFrom &&
+        data.autoRenew is bool &&
+        data.slaResponseHours is number && data.slaResponseHours >= 1 && data.slaResponseHours <= 720 &&
+        (!('slaResolutionHours' in data) || (data.slaResolutionHours is number && data.slaResolutionHours >= data.slaResponseHours && data.slaResolutionHours <= 720)) &&
+        data.includedSupportHoursMonth is number && data.includedSupportHoursMonth >= 0 && data.includedSupportHoursMonth <= 1000 &&
+        data.notes is string && data.notes.size() <= 2000 &&
+        data.annexes is list && data.annexes.size() <= 50 &&
+        (!('linkedOfferId' in data) || isOptionalId(data.linkedOfferId)) &&
+        (!('linkedInspectionIds' in data) || (data.linkedInspectionIds is list && data.linkedInspectionIds.size() <= 50)) &&
+        (!('linkedInvoiceIds' in data) || (data.linkedInvoiceIds is list && data.linkedInvoiceIds.size() <= 50)) &&
+        (!('reminderThresholdsDays' in data) || (data.reminderThresholdsDays is list && data.reminderThresholdsDays.size() <= 8)) &&
+        (!('notifiedMilestones' in data) || (data.notifiedMilestones is list && data.notifiedMilestones.size() <= 64)) &&
+        data.status in ['active', 'suspended', 'terminated'] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidWarranty(data) {
+      return data.keys().hasAll([
+          'ownerId', 'warrantyNumber', 'title', 'companyId', 'clientName',
+          'warrantyType', 'providerName', 'handoverDate', 'validFrom', 'validTo',
+          'terms', 'status', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerId', 'warrantyNumber', 'title', 'companyId', 'clientName',
+          'siteId', 'siteName', 'installationScope', 'deviceName', 'serialNumber',
+          'warrantyType', 'providerName', 'handoverDate', 'validFrom', 'validTo',
+          'terms', 'requiredInspectionIntervalMonths', 'linkedContractId', 'linkedOfferId',
+          'reminderThresholdsDays', 'notifiedMilestones',
+          'status', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.ownerId) &&
+        data.warrantyNumber is string && data.warrantyNumber.size() >= 1 && data.warrantyNumber.size() <= 80 &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 160 &&
+        isValidId(data.companyId) &&
+        data.clientName is string && data.clientName.size() >= 1 && data.clientName.size() <= 160 &&
+        (!('siteId' in data) || isOptionalId(data.siteId)) &&
+        (!('siteName' in data) || (data.siteName is string && data.siteName.size() <= 160)) &&
+        (!('installationScope' in data) || (data.installationScope is string && data.installationScope.size() <= 200)) &&
+        (!('deviceName' in data) || (data.deviceName is string && data.deviceName.size() <= 160)) &&
+        (!('serialNumber' in data) || (data.serialNumber is string && data.serialNumber.size() <= 120)) &&
+        data.warrantyType in ['add_workmanship', 'manufacturer'] &&
+        data.providerName is string && data.providerName.size() >= 1 && data.providerName.size() <= 120 &&
+        isDateStr(data.handoverDate) &&
+        isDateStr(data.validFrom) &&
+        isDateStr(data.validTo) &&
+        data.validTo >= data.validFrom &&
+        data.terms is string && data.terms.size() <= 2000 &&
+        (!('requiredInspectionIntervalMonths' in data) || (data.requiredInspectionIntervalMonths is number && data.requiredInspectionIntervalMonths >= 0 && data.requiredInspectionIntervalMonths <= 120)) &&
+        (!('linkedContractId' in data) || isOptionalId(data.linkedContractId)) &&
+        (!('linkedOfferId' in data) || isOptionalId(data.linkedOfferId)) &&
+        (!('reminderThresholdsDays' in data) || (data.reminderThresholdsDays is list && data.reminderThresholdsDays.size() <= 8)) &&
+        (!('notifiedMilestones' in data) || (data.notifiedMilestones is list && data.notifiedMilestones.size() <= 64)) &&
+        data.status in ['active', 'voided'] &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -736,19 +1373,20 @@ service cloud.firestore {
     }
 
     // =========================================================================
-    // Collection Rules
+    // Etap 3 RBAC Collections & Security Rules
     // =========================================================================
 
     match /authorizedMembers/{memberId} {
-      allow get: if isVerified() && isValidId(memberId) && (memberId == callerEmailId() || isAdmin());
-      allow list: if isAdmin();
-      allow create: if isAdmin() &&
+      allow get: if isVerified() && isAllowedAuthProvider() && isValidId(memberId) && (memberId == callerEmailId() || canManageTeamOrRoles());
+      allow list: if canManageTeamOrRoles();
+      allow create: if canManageTeam() &&
         isValidId(memberId) &&
         isValidAuthorizedMember(incoming(), memberId) &&
         incoming().addedBy == request.auth.uid &&
         incoming().createdAt == request.time &&
-        incoming().updatedAt == request.time;
-      allow update: if isAdmin() &&
+        incoming().updatedAt == request.time &&
+        keepsLastAdminOnMemberCreate();
+      allow update: if canManageTeam() &&
         isValidId(memberId) &&
         isValidAuthorizedMember(incoming(), memberId) &&
         incoming().email == existing().email &&
@@ -756,14 +1394,102 @@ service cloud.firestore {
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
         incoming().diff(existing()).affectedKeys().hasOnly([
-          'displayName', 'role', 'roles', 'grants', 'denies', 'status', 'updatedAt'
-        ]);
-      allow delete: if isAdmin() && isValidId(memberId);
+          'displayName', 'role', 'roles', 'grants', 'denies', 'status', 'rbacRevisionSeen', 'updatedAt'
+        ]) &&
+        keepsLastAdminOnMemberUpdate(memberId);
+      allow delete: if canManageTeam() &&
+        isValidId(memberId) &&
+        (!exists(memberDocPath()) || existing().status != 'revoked') &&
+        keepsLastAdminOnMemberDelete(memberId);
     }
 
+    match /roles/{roleId} {
+      allow get: if canManageTeamOrRoles() && isValidId(roleId);
+      allow list: if canManageTeamOrRoles();
+      allow create: if canManageRoles() &&
+        isValidId(roleId) &&
+        isValidDynamicRole(incoming(), roleId) &&
+        incoming().version == 1 &&
+        incoming().createdBy == request.auth.uid &&
+        incoming().updatedBy == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if canManageRoles() &&
+        isValidId(roleId) &&
+        isValidDynamicRole(incoming(), roleId) &&
+        incoming().id == existing().id &&
+        incoming().isSystemAdmin == existing().isSystemAdmin &&
+        incoming().isSystemTemplate == existing().isSystemTemplate &&
+        incoming().createdBy == existing().createdBy &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedBy == request.auth.uid &&
+        incoming().updatedAt == request.time &&
+        incoming().version == existing().version + 1 &&
+        keepsAtLeastOneRegularAdminAfterWrite();
+      allow delete: if false;
+    }
+
+    match /rbacConfig/{docId} {
+      allow get: if (docId == 'roleMatrix' && isTeamMember()) ||
+        (docId == 'adminRegistry' && canManageTeamOrRoles());
+      allow list: if false;
+      allow create: if (
+        docId == 'roleMatrix' &&
+        canManageRoles() &&
+        isValidRoleMatrix(incoming()) &&
+        incoming().updatedBy == request.auth.uid &&
+        incoming().updatedAt == request.time &&
+        keepsAtLeastOneRegularAdminAfterWrite()
+      ) || (
+        docId == 'adminRegistry' &&
+        canManageTeamOrRoles() &&
+        !exists(adminRegistryPath()) &&
+        isValidAdminRegistry(incoming()) &&
+        incoming().revision == 1 &&
+        incoming().updatedBy == request.auth.uid &&
+        incoming().updatedAt == request.time &&
+        firstActiveAdminIsStillValidAdmin(incoming())
+      );
+      allow update: if (
+        docId == 'roleMatrix' &&
+        canManageRoles() &&
+        isValidRoleMatrix(incoming()) &&
+        incoming().updatedBy == request.auth.uid &&
+        incoming().updatedAt == request.time &&
+        keepsAtLeastOneRegularAdminAfterWrite()
+      ) || (
+        docId == 'adminRegistry' &&
+        canManageTeamOrRoles() &&
+        exists(adminRegistryPath()) &&
+        isValidAdminRegistry(incoming()) &&
+        incoming().revision == existing().revision + 1 &&
+        incoming().updatedBy == request.auth.uid &&
+        incoming().updatedAt == request.time &&
+        firstActiveAdminIsStillValidAdmin(incoming())
+      );
+      allow delete: if false;
+    }
+
+    match /rbacAuditLogs/{logId} {
+      allow get: if canViewAnyAudit() && isValidId(logId);
+      allow list: if canViewAnyAudit();
+      allow create: if canManageTeamOrRoles() &&
+        isValidId(logId) &&
+        isValidRbacAuditLog(incoming()) &&
+        incoming().actorUid == request.auth.uid &&
+        incoming().actorEmail == request.auth.token.email.lower() &&
+        incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if false;
+    }
+
+    // =========================================================================
+    // Business Collections (Granular Per-Module Action Enforcement)
+    // =========================================================================
+
     match /supportClients/{clientId} {
-      allow get: if canAccessSupport() && isValidId(clientId);
-      allow list: if canAccessSupport();
+      allow get: if canViewSupport() && isValidId(clientId);
+      allow list: if canViewSupport();
       allow create: if canManageSupportClients() &&
         isValidId(clientId) &&
         isValidSupportClient(incoming()) &&
@@ -775,17 +1501,15 @@ service cloud.firestore {
         isValidSupportClient(incoming()) &&
         incoming().ownerId == existing().ownerId &&
         incoming().createdAt == existing().createdAt &&
-        incoming().updatedAt == request.time && (
-          isAdmin() ||
-          incoming().diff(existing()).affectedKeys().hasOnly([
-            'name', 'defaultBillingMode', 'notes', 'active', 'updatedAt'
-          ])
-        );
-      allow delete: if canManageSupportClients() && isValidId(clientId) && ((canDeleteOwnRecord() && existing().ownerId == request.auth.uid) || isAdmin());
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'name', 'defaultBillingMode', 'notes', 'active', 'updatedAt'
+        ]);
+      allow delete: if canManageSupportClients() && canDeleteSupport() && isValidId(clientId);
     }
 
     match /users/{userId} {
-      allow get: if isTeamMember() && isValidId(userId) && (request.auth.uid == userId || isAdmin());
+      allow get: if isTeamMember() && isValidId(userId) && (request.auth.uid == userId || canManageTeam());
       allow list: if false;
       allow create: if isTeamMember() &&
         isValidId(userId) &&
@@ -797,7 +1521,7 @@ service cloud.firestore {
       allow update: if isTeamMember() &&
         isValidId(userId) &&
         isValidUserProfile(incoming()) &&
-        (request.auth.uid == userId || isAdmin()) &&
+        (request.auth.uid == userId || canManageTeam()) &&
         incoming().ownerId == existing().ownerId &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
@@ -809,55 +1533,37 @@ service cloud.firestore {
     }
 
     match /vehicles/{vehicleId} {
-      allow get: if canAccessFleet() && isValidId(vehicleId);
-      allow list: if canAccessFleet();
-      allow create: if canAccessFleet() &&
+      allow get: if canViewFleet() && isValidId(vehicleId);
+      allow list: if canViewFleet();
+      allow create: if canCreateFleet() &&
         isValidId(vehicleId) &&
         isValidVehicle(incoming()) &&
         incoming().ownerId == request.auth.uid &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time;
-      allow update: if canAccessFleet() &&
+      allow update: if canEditFleet() &&
         isValidId(vehicleId) &&
         isValidVehicle(incoming()) &&
-        (existing().status != 'archived' || isAdmin()) &&
+        (existing().status != 'archived' || canDeleteFleet()) &&
         incoming().ownerId == existing().ownerId &&
         incoming().createdAt == existing().createdAt &&
-        incoming().updatedAt == request.time && (
-          isAdmin() ||
-          incoming().diff(existing()).affectedKeys().hasOnly(['currentMileage', 'updatedAt']) ||
-          incoming().diff(existing()).affectedKeys().hasOnly([
-            'currentMileage', 'oilLastDate', 'oilNextDate', 'oilLastMileage',
-            'oilIntervalKm', 'oilNextMileage', 'updatedAt'
-          ]) ||
-          incoming().diff(existing()).affectedKeys().hasOnly([
-            'inspectionLastDate', 'inspectionNextDate', 'inspectionStation', 'updatedAt'
-          ]) ||
-          incoming().diff(existing()).affectedKeys().hasOnly([
-            'insuranceProvider', 'insurancePolicyNumber', 'insuranceScope',
-            'insuranceStartDate', 'insuranceNextDate', 'insuranceCostPln', 'updatedAt'
-          ]) ||
-          incoming().diff(existing()).affectedKeys().hasOnly([
-            'driverEmail', 'emailReminderEnabled', 'pushReminderEnabled',
-            'reminderDaysBefore', 'oilReminderKmBefore', 'additionalNotifyEmail', 'updatedAt'
-          ]) ||
-          incoming().diff(existing()).affectedKeys().hasOnly([
-            'plateNumber', 'make', 'model', 'year', 'vin', 'fuelType', 'color', 'bodyType',
-            'driverName', 'driverEmail', 'department', 'currentMileage',
-            'oilLastDate', 'oilNextDate', 'oilLastMileage', 'oilIntervalKm', 'oilNextMileage',
-            'inspectionLastDate', 'inspectionNextDate', 'inspectionStation',
-            'insuranceProvider', 'insurancePolicyNumber', 'insuranceScope',
-            'insuranceStartDate', 'insuranceNextDate', 'insuranceCostPln',
-            'emailReminderEnabled', 'pushReminderEnabled', 'reminderDaysBefore',
-            'oilReminderKmBefore', 'additionalNotifyEmail', 'status', 'notes', 'updatedAt'
-          ])
-        );
-      allow delete: if canAccessFleet() && isValidId(vehicleId) && ((canDeleteOwnRecord() && existing().ownerId == request.auth.uid) || isAdmin());
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'plateNumber', 'make', 'model', 'year', 'vin', 'fuelType', 'color', 'bodyType',
+          'driverName', 'driverEmail', 'department', 'currentMileage',
+          'oilLastDate', 'oilNextDate', 'oilLastMileage', 'oilIntervalKm', 'oilNextMileage',
+          'inspectionLastDate', 'inspectionNextDate', 'inspectionStation',
+          'insuranceProvider', 'insurancePolicyNumber', 'insuranceScope',
+          'insuranceStartDate', 'insuranceNextDate', 'insuranceCostPln',
+          'emailReminderEnabled', 'pushReminderEnabled', 'reminderDaysBefore',
+          'oilReminderKmBefore', 'additionalNotifyEmail', 'status', 'notes', 'updatedAt'
+        ]);
+      allow delete: if canDeleteFleet() && isValidId(vehicleId);
 
       match /serviceLogs/{logId} {
-        allow get: if canAccessFleet() && isValidId(vehicleId) && isValidId(logId) && vehicleExists(vehicleId);
-        allow list: if canAccessFleet() && isValidId(vehicleId);
-        allow create: if canAccessFleet() &&
+        allow get: if canViewFleet() && isValidId(vehicleId) && isValidId(logId) && vehicleExists(vehicleId);
+        allow list: if canViewFleet() && isValidId(vehicleId);
+        allow create: if (canCreateFleet() || canEditFleet()) &&
           isValidId(vehicleId) &&
           isValidId(logId) &&
           isValidServiceLog(incoming(), vehicleId) &&
@@ -865,96 +1571,97 @@ service cloud.firestore {
           incoming().createdAt == request.time &&
           vehicleExists(vehicleId);
         allow update: if false;
-        allow delete: if canAccessFleet() && isValidId(vehicleId) && isValidId(logId) &&
+        allow delete: if canDeleteFleet() && isValidId(vehicleId) && isValidId(logId) && vehicleExists(vehicleId);
+      }
+
+      match /privateFinancials/{docId} {
+        allow get: if canViewFleetCosts() && isValidId(vehicleId) && docId == 'costs';
+        allow list: if canViewFleetCosts() && isValidId(vehicleId);
+        allow create, update: if canWriteFleetCosts() &&
+          isValidId(vehicleId) &&
+          docId == 'costs' &&
           vehicleExists(vehicleId) &&
-          ((canDeleteOwnRecord() && existing().ownerId == request.auth.uid) || isAdmin());
+          isValidPrivateAmountDoc(incoming(), vehicleId) &&
+          incoming().ownerId == request.auth.uid &&
+          incoming().updatedAt == request.time;
+        allow delete: if canDeleteFleetCosts() && isValidId(vehicleId) && docId == 'costs';
       }
     }
 
     match /reminders/{reminderId} {
-      allow get: if canAccessFleet() && isValidId(reminderId);
-      allow list: if canAccessFleet();
-      allow create: if canAccessFleet() &&
+      allow get: if canViewFleet() && isValidId(reminderId);
+      allow list: if canViewFleet();
+      allow create: if (canCreateFleet() || canEditFleet()) &&
         isValidId(reminderId) &&
         isValidReminder(incoming()) &&
         incoming().ownerId == request.auth.uid &&
         incoming().createdAt == request.time &&
         vehicleExists(incoming().vehicleId);
       allow update: if false;
-      allow delete: if canAccessFleet() && isValidId(reminderId) && ((canDeleteOwnRecord() && existing().ownerId == request.auth.uid) || isAdmin());
+      allow delete: if canDeleteFleet() && isValidId(reminderId);
     }
 
     match /hikvisionOrders/{orderId} {
-      allow get: if canAccessHikvision() && isValidId(orderId);
-      allow list: if canAccessHikvision();
-      allow create: if canAccessHikvision() &&
+      allow get: if canViewHikvision() && isValidId(orderId);
+      allow list: if canViewHikvision();
+      allow create: if canCreateHikvision() &&
         isValidId(orderId) &&
         isValidHikvisionOrder(incoming()) &&
         incoming().ownerId == request.auth.uid &&
         incoming().acceptedOnHikAt == null &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time;
-      allow update: if canAccessHikvision() &&
+      allow update: if canEditHikvision() &&
         isValidId(orderId) &&
         isValidHikvisionOrder(incoming()) &&
         incoming().ownerId == existing().ownerId &&
         incoming().createdAt == existing().createdAt &&
-        incoming().updatedAt == request.time && (
-          isAdmin() ||
-          incoming().diff(existing()).affectedKeys().hasOnly(['companyId', 'zdNumber', 'note', 'updatedAt']) ||
-          incoming().diff(existing()).affectedKeys().hasOnly(['companyId', 'updatedAt']) ||
-          incoming().diff(existing()).affectedKeys().hasOnly(['offerCode', 'updatedAt']) ||
-          incoming().diff(existing()).affectedKeys().hasOnly(['offerSavedOnServer', 'updatedAt']) ||
-          incoming().diff(existing()).affectedKeys().hasOnly(['pricesUpdatedInZd', 'updatedAt']) ||
-          incoming().diff(existing()).affectedKeys().hasOnly(['acceptedOnHik', 'acceptedOnHikAt', 'updatedAt']) ||
-          incoming().diff(existing()).affectedKeys().hasOnly(['sapNumber', 'updatedAt']) ||
-          incoming().diff(existing()).affectedKeys().hasOnly(['sapAddedToZd', 'updatedAt']) ||
-          incoming().diff(existing()).affectedKeys().hasOnly(['publicTrackingToken', 'updatedAt'])
-        );
-      allow delete: if canAccessHikvision() && isValidId(orderId) && ((canDeleteOwnRecord() && existing().ownerId == request.auth.uid) || isAdmin());
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'companyId', 'zdNumber', 'note', 'offerCode', 'offerSavedOnServer',
+          'pricesUpdatedInZd', 'acceptedOnHik', 'acceptedOnHikAt', 'sapNumber',
+          'sapAddedToZd', 'publicTrackingToken', 'updatedAt'
+        ]);
+      allow delete: if canDeleteHikvision() && isValidId(orderId);
     }
 
     match /publicOrderTrackers/{token} {
-      allow get: if isValidTrackerToken(token) && (resource.data.active == true || canAccessHikvision());
+      allow get: if isValidTrackerToken(token) && (resource.data.active == true || canViewHikvision());
       allow list: if false;
-      allow create: if canAccessHikvision() &&
+      allow create: if canManagePublicTracking() &&
         isValidTrackerToken(token) &&
         isValidPublicOrderTracker(incoming()) &&
         incoming().ownerId == request.auth.uid &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time &&
         exists(/databases/$(database)/documents/hikvisionOrders/$(incoming().orderId));
-      allow update: if canAccessHikvision() &&
+      allow update: if canManagePublicTracking() &&
         isValidTrackerToken(token) &&
         isValidPublicOrderTracker(incoming()) &&
         incoming().ownerId == existing().ownerId &&
         incoming().orderId == existing().orderId &&
         incoming().createdAt == existing().createdAt &&
-        incoming().updatedAt == request.time && (
-          isAdmin() ||
-          incoming().diff(existing()).affectedKeys().hasOnly([
-            'zdNumber', 'publicLabel', 'currentStage', 'statusTitle',
-            'hasOfferCode', 'acceptedOnHik', 'hasSapNumber', 'completed', 'active', 'updatedAt'
-          ])
-        );
-      allow delete: if canAccessHikvision() &&
-        isValidTrackerToken(token) &&
-        ((canDeleteOwnRecord() && existing().ownerId == request.auth.uid) || isAdmin());
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'zdNumber', 'publicLabel', 'currentStage', 'statusTitle',
+          'hasOfferCode', 'acceptedOnHik', 'hasSapNumber', 'completed', 'active', 'updatedAt'
+        ]);
+      allow delete: if canManagePublicTracking() && canDeleteHikvision() && isValidTrackerToken(token);
     }
 
     match /moduleSettings/{settingId} {
-      allow get: if (canAccessHikvision() && settingId == 'hikvision') ||
-        (isAdmin() && settingId == 'backgroundReminders');
+      allow get: if (canViewHikvision() && settingId == 'hikvision') ||
+        (canManageScheduler() && settingId == 'backgroundReminders');
       allow list: if false;
       allow create: if (
-        canAccessHikvision() &&
+        canEditHikvision() &&
         settingId == 'hikvision' &&
         isValidHikvisionSettings(incoming()) &&
         incoming().ownerId == request.auth.uid &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time
       ) || (
-        isAdmin() &&
+        canManageScheduler() &&
         settingId == 'backgroundReminders' &&
         isValidBackgroundReminderSettings(incoming()) &&
         incoming().ownerId == request.auth.uid &&
@@ -962,19 +1669,17 @@ service cloud.firestore {
         incoming().updatedAt == request.time
       );
       allow update: if (
-        canAccessHikvision() &&
+        canEditHikvision() &&
         settingId == 'hikvision' &&
         isValidHikvisionSettings(incoming()) &&
         incoming().ownerId == existing().ownerId &&
         incoming().createdAt == existing().createdAt &&
-        incoming().updatedAt == request.time && (
-          isAdmin() ||
-          incoming().diff(existing()).affectedKeys().hasOnly([
-            'bossEmail', 'hikPortalUrl', 'reminderIntervalHours', 'updatedAt'
-          ])
-        )
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'bossEmail', 'hikPortalUrl', 'reminderIntervalHours', 'updatedAt'
+        ])
       ) || (
-        isAdmin() &&
+        canManageScheduler() &&
         settingId == 'backgroundReminders' &&
         isValidBackgroundReminderSettings(incoming()) &&
         incoming().ownerId == existing().ownerId &&
@@ -983,132 +1688,155 @@ service cloud.firestore {
         incoming().diff(existing()).affectedKeys().hasOnly([
           'enabled', 'recipientEmail', 'ccEmail', 'intervalHours', 'sendHourLocal',
           'includeFleet', 'includeInvoices', 'includeInspections', 'includeHikvision',
-          'includeSupportCalls', 'lastDispatchedAt', 'updatedAt'
+          'includeSupportCalls', 'includeContracts', 'contractReminderThresholds',
+          'lastDispatchedAt', 'updatedAt'
         ])
       );
       allow delete: if false;
     }
 
     match /recurringInvoices/{invoiceId} {
-      allow get: if canAccessInvoices() && isValidId(invoiceId);
-      allow list: if canAccessInvoices();
-      allow create: if canAccessInvoices() &&
+      allow get: if canViewInvoices() && isValidId(invoiceId);
+      allow list: if canViewInvoices();
+      allow create: if canCreateInvoices() &&
         isValidId(invoiceId) &&
         isValidRecurringInvoice(incoming()) &&
         incoming().ownerId == request.auth.uid &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time;
-      allow update: if canAccessInvoices() &&
+      allow update: if canEditInvoices() &&
         isValidId(invoiceId) &&
         isValidRecurringInvoice(incoming()) &&
-        (existing().status != 'archived' || isAdmin()) &&
+        (existing().status != 'archived' || canDeleteInvoices()) &&
         incoming().ownerId == existing().ownerId &&
         incoming().createdAt == existing().createdAt &&
-        incoming().updatedAt == request.time && (
-          isAdmin() ||
-          incoming().diff(existing()).affectedKeys().hasOnly([
-            'lastIssuedDate', 'nextDueDate', 'lastInvoiceNumber', 'updatedAt'
-          ]) ||
-          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']) ||
-          incoming().diff(existing()).affectedKeys().hasOnly([
-            'companyId', 'clientName', 'title', 'contractNumber', 'invoiceCategory', 'billingCycle',
-            'netAmountPln', 'monthlySupportHoursLimit', 'lastIssuedDate', 'nextDueDate', 'reminderDaysBefore',
-            'lastInvoiceNumber', 'status', 'notes', 'updatedAt'
-          ])
-        );
-      allow delete: if canAccessInvoices() && isValidId(invoiceId) && ((canDeleteOwnRecord() && existing().ownerId == request.auth.uid) || isAdmin());
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'companyId', 'clientName', 'title', 'contractNumber', 'invoiceCategory', 'billingCycle',
+          'netAmountPln', 'monthlySupportHoursLimit', 'lastIssuedDate', 'nextDueDate', 'reminderDaysBefore',
+          'lastInvoiceNumber', 'status', 'notes', 'updatedAt'
+        ]);
+      allow delete: if canDeleteInvoices() && isValidId(invoiceId);
+
+      match /privateFinancials/{docId} {
+        allow get: if canViewModuleContractFinance('invoices', ['admin', 'member']) && isValidId(invoiceId) && docId == 'amounts';
+        allow list: if canViewModuleContractFinance('invoices', ['admin', 'member']) && isValidId(invoiceId);
+        allow create, update: if canWriteModuleContractFinance('invoices', ['admin', 'member']) &&
+          isValidId(invoiceId) &&
+          docId == 'amounts' &&
+          exists(/databases/$(database)/documents/recurringInvoices/$(invoiceId)) &&
+          isValidPrivateAmountDoc(incoming(), invoiceId) &&
+          incoming().ownerId == request.auth.uid &&
+          incoming().updatedAt == request.time;
+        allow delete: if canDeleteModuleContractFinance('invoices', ['admin', 'member']) && isValidId(invoiceId) && docId == 'amounts';
+      }
     }
 
     match /serviceInspections/{inspectionId} {
-      allow get: if canAccessInspections() && isValidId(inspectionId);
-      allow list: if canAccessInspections();
-      allow create: if canAccessInspections() &&
+      allow get: if canViewInspections() && isValidId(inspectionId);
+      allow list: if canViewInspections();
+      allow create: if canCreateInspections() &&
         isValidId(inspectionId) &&
         isValidServiceInspection(incoming()) &&
         incoming().ownerId == request.auth.uid &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time;
-      allow update: if canAccessInspections() &&
+      allow update: if canEditInspections() &&
         isValidId(inspectionId) &&
         isValidServiceInspection(incoming()) &&
-        ((existing().status != 'archived' && existing().status != 'completed_once') || isAdmin()) &&
+        ((existing().status != 'archived' && existing().status != 'completed_once') || canDeleteInspections()) &&
         incoming().ownerId == existing().ownerId &&
         incoming().createdAt == existing().createdAt &&
-        incoming().updatedAt == request.time && (
-          isAdmin() ||
-          incoming().diff(existing()).affectedKeys().hasOnly([
-            'lastCompletedDate', 'nextDueDate', 'status', 'notes', 'updatedAt'
-          ]) ||
-          incoming().diff(existing()).affectedKeys().hasOnly([
-            'companyId', 'clientName', 'siteAddress', 'systemScope', 'billingType', 'contractNumber',
-            'priceNetPln', 'intervalMonths', 'lastCompletedDate', 'nextDueDate',
-            'assignedTechnician', 'reminderDaysBefore', 'status', 'notes', 'updatedAt'
-          ])
-        );
-      allow delete: if canAccessInspections() && isValidId(inspectionId) && ((canDeleteOwnRecord() && existing().ownerId == request.auth.uid) || isAdmin());
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'companyId', 'clientName', 'siteAddress', 'systemScope', 'billingType', 'contractNumber',
+          'priceNetPln', 'intervalMonths', 'lastCompletedDate', 'nextDueDate',
+          'assignedTechnician', 'reminderDaysBefore', 'status', 'notes', 'updatedAt'
+        ]);
+      allow delete: if canDeleteInspections() && isValidId(inspectionId);
+
+      match /privateFinancials/{docId} {
+        allow get: if canViewModuleContractFinance('inspections', ['admin', 'member', 'service', 'ops']) && isValidId(inspectionId) && docId == 'amounts';
+        allow list: if canViewModuleContractFinance('inspections', ['admin', 'member', 'service', 'ops']) && isValidId(inspectionId);
+        allow create, update: if canWriteModuleContractFinance('inspections', ['admin', 'member', 'service', 'ops']) &&
+          isValidId(inspectionId) &&
+          docId == 'amounts' &&
+          exists(/databases/$(database)/documents/serviceInspections/$(inspectionId)) &&
+          isValidPrivateAmountDoc(incoming(), inspectionId) &&
+          incoming().ownerId == request.auth.uid &&
+          incoming().updatedAt == request.time;
+        allow delete: if canDeleteModuleContractFinance('inspections', ['admin', 'member', 'service', 'ops']) && isValidId(inspectionId) && docId == 'amounts';
+      }
     }
 
     match /supportLogs/{logId} {
-      allow get: if canAccessSupport() && isValidId(logId);
-      allow list: if canAccessSupport();
-      allow create: if canAccessSupport() &&
+      allow get: if canViewSupport() && isValidId(logId);
+      allow list: if canViewSupport();
+      allow create: if canCreateSupport() &&
         isValidId(logId) &&
         isValidSupportLog(incoming()) &&
         incoming().ownerId == request.auth.uid &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time;
-      allow update: if canAccessSupport() &&
+      allow update: if canEditSupport() &&
         isValidId(logId) &&
         isValidSupportLog(incoming()) &&
         incoming().ownerId == existing().ownerId &&
         incoming().createdAt == existing().createdAt &&
-        incoming().updatedAt == request.time && (
-          isAdmin() ||
-          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']) ||
-          incoming().diff(existing()).affectedKeys().hasOnly([
-            'companyId', 'clientName', 'date', 'hours', 'category', 'billingMode',
-            'employeeName', 'description', 'ticketRef',
-            'startTime', 'endTime', 'requestDate', 'status', 'meetingUrl', 'sourceEmailSnippet',
-            'updatedAt'
-          ])
-        );
-      allow delete: if canAccessSupport() && isValidId(logId) && ((canDeleteOwnRecord() && existing().ownerId == request.auth.uid) || isAdmin());
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'companyId', 'clientName', 'date', 'hours', 'category', 'billingMode',
+          'employeeName', 'description', 'ticketRef',
+          'startTime', 'endTime', 'requestDate', 'status', 'meetingUrl', 'sourceEmailSnippet',
+          'updatedAt'
+        ]);
+      allow delete: if canDeleteSupport() && isValidId(logId);
     }
 
     match /salesOffers/{offerId} {
-      allow get: if canAccessSales() && isValidId(offerId);
-      allow list: if canAccessSales();
-      allow create: if canAccessSales() &&
+      allow get: if canViewSales() && isValidId(offerId);
+      allow list: if canViewSales();
+      allow create: if canCreateSales() &&
         isValidId(offerId) &&
         isValidSalesOffer(incoming()) &&
         incoming().ownerId == request.auth.uid &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time;
-      allow update: if canAccessSales() &&
+      allow update: if canEditSales() &&
         isValidId(offerId) &&
         isValidSalesOffer(incoming()) &&
         (existing().status != 'accepted' || canEditAcceptedOffers()) &&
         incoming().ownerId == existing().ownerId &&
         incoming().createdAt == existing().createdAt &&
-        incoming().updatedAt == request.time && (
-          isAdmin() ||
-          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']) ||
-          incoming().diff(existing()).affectedKeys().hasOnly([
-            'companyId', 'refNumber', 'revisionNumber', 'revisionDescription', 'documentDate', 'validDays',
-            'status', 'clientName', 'clientDetails', 'clientEmail', 'siteName',
-            'installationType', 'systemName', 'manufacturerCountry', 'preparedBy',
-            'installationMaterialsNet', 'cablingWorkNet', 'mountingWorkNet',
-            'commissioningWorkNet', 'trainingNet', 'designDocsNet', 'asBuiltDocsNet',
-            'equipmentTotalNet', 'totalNet', 'equipmentItems',
-            'commercialTerms', 'internalNotes', 'updatedAt'
-          ])
-        );
-      allow delete: if canAccessSales() && isValidId(offerId) && ((canDeleteOwnRecord() && existing().ownerId == request.auth.uid) || isAdmin());
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'companyId', 'refNumber', 'revisionNumber', 'revisionDescription', 'documentDate', 'validDays',
+          'status', 'clientName', 'clientDetails', 'clientEmail', 'siteName',
+          'installationType', 'systemName', 'manufacturerCountry', 'preparedBy',
+          'installationMaterialsNet', 'cablingWorkNet', 'mountingWorkNet',
+          'commissioningWorkNet', 'trainingNet', 'designDocsNet', 'asBuiltDocsNet',
+          'equipmentTotalNet', 'totalNet', 'equipmentItems',
+          'commercialTerms', 'internalNotes', 'updatedAt'
+        ]);
+      allow delete: if canDeleteSales() && isValidId(offerId);
+
+      match /privateFinancials/{docId} {
+        allow get: if canViewOfferFinancials() && isValidId(offerId) && docId == 'pricing';
+        allow list: if canViewOfferFinancials() && isValidId(offerId);
+        allow create, update: if canWriteOfferFinancials() &&
+          isValidId(offerId) &&
+          docId == 'pricing' &&
+          exists(/databases/$(database)/documents/salesOffers/$(offerId)) &&
+          isValidPrivateOfferPricing(incoming(), offerId) &&
+          incoming().ownerId == request.auth.uid &&
+          incoming().updatedAt == request.time;
+        allow delete: if canDeleteOfferFinancials() && isValidId(offerId) && docId == 'pricing';
+      }
     }
 
     match /offerCatalog/{itemId} {
-      allow get: if canAccessSales() && isValidId(itemId);
-      allow list: if canAccessSales();
+      allow get: if canViewSales() && isValidId(itemId);
+      allow list: if canViewSales();
       allow create: if canManageCatalog() &&
         isValidId(itemId) &&
         isValidOfferCatalogItem(incoming()) &&
@@ -1120,42 +1848,40 @@ service cloud.firestore {
         isValidOfferCatalogItem(incoming()) &&
         incoming().ownerId == existing().ownerId &&
         incoming().createdAt == existing().createdAt &&
-        incoming().updatedAt == request.time && (
-          isAdmin() ||
-          incoming().diff(existing()).affectedKeys().hasOnly([
-            'category', 'symbol', 'description', 'unitPriceNet', 'manufacturer', 'updatedAt'
-          ])
-        );
-      allow delete: if canManageCatalog() && isValidId(itemId) && ((canDeleteOwnRecord() && existing().ownerId == request.auth.uid) || isAdmin());
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'category', 'symbol', 'description', 'unitPriceNet', 'manufacturer', 'updatedAt'
+        ]);
+      allow delete: if canManageCatalog() && canDeleteSales() && isValidId(itemId);
     }
 
     match /companies/{companyId} {
-      allow get: if canAccessCompanies() && isValidId(companyId);
-      allow list: if canAccessCompanies();
-      allow create: if canAccessCompanies() &&
+      allow get: if canViewCompanies() && isValidId(companyId);
+      allow list: if canViewCompanies();
+      allow create: if canCreateCompanies() &&
         isValidId(companyId) &&
         isValidCompanyRecord(incoming()) &&
         incoming().ownerId == request.auth.uid &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time;
-      allow update: if canAccessCompanies() &&
+      allow update: if canEditCompanies() &&
         isValidId(companyId) &&
         isValidCompanyRecord(incoming()) &&
         incoming().ownerId == existing().ownerId &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time && (
-          isAdmin() ||
-          incoming().diff(existing()).affectedKeys().hasOnly([
-            'companyName', 'nip', 'companyAddress', 'functionalEmail',
-            'contractType', 'slaNotes', 'sites', 'active', 'updatedAt'
-          ])
-        );
-      allow delete: if canAccessCompanies() && isValidId(companyId) && ((canDeleteOwnRecord() && existing().ownerId == request.auth.uid) || isAdmin());
+          !incoming().diff(existing()).affectedKeys().hasAny(['sites']) || canEditCompanySites()
+        ) &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'companyName', 'nip', 'companyAddress', 'functionalEmail',
+          'contractType', 'slaNotes', 'sites', 'active', 'updatedAt'
+        ]);
+      allow delete: if canDeleteCompanies() && isValidId(companyId);
     }
 
     match /auditLogs/{logId} {
-      allow get: if isAdmin() && isValidId(logId);
-      allow list: if isAdmin();
+      allow get: if canViewAudit() && isValidId(logId);
+      allow list: if canViewAudit();
       allow create: if isTeamMember() &&
         isValidId(logId) &&
         isValidAuditLog(incoming()) &&
@@ -1167,31 +1893,91 @@ service cloud.firestore {
     }
 
     match /foreignPackages/{packageId} {
-      allow get: if canAccessPackages() && isValidId(packageId);
-      allow list: if canAccessPackages();
-      allow create: if canAccessPackages() &&
+      allow get: if canViewPackages() && isValidId(packageId);
+      allow list: if canViewPackages();
+      allow create: if canCreatePackages() &&
         isValidId(packageId) &&
         isValidForeignPackage(incoming()) &&
         incoming().ownerId == request.auth.uid &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time;
-      allow update: if canAccessPackages() &&
+      allow update: if canEditPackages() &&
         isValidId(packageId) &&
         isValidForeignPackage(incoming()) &&
-        (existing().status != 'archived' || isAdmin()) &&
+        (existing().status != 'archived' || canDeletePackages()) &&
         incoming().ownerId == existing().ownerId &&
         incoming().createdAt == existing().createdAt &&
-        incoming().updatedAt == request.time && (
-          isAdmin() ||
-          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']) ||
-          incoming().diff(existing()).affectedKeys().hasOnly([
-            'companyId', 'shipmentDate', 'direction', 'trackingNumber', 'referenceCode',
-            'carrier', 'country', 'partnerName', 'packageCount', 'packagingType',
-            'grossWeightKg', 'netProductWeightKg', 'packagingWeightKg',
-            'status', 'notes', 'recordedBy', 'updatedAt'
-          ])
-        );
-      allow delete: if canAccessPackages() && isValidId(packageId) && ((canDeleteOwnRecord() && existing().ownerId == request.auth.uid) || isAdmin());
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'companyId', 'shipmentDate', 'direction', 'trackingNumber', 'referenceCode',
+          'carrier', 'country', 'partnerName', 'packageCount', 'packagingType',
+          'grossWeightKg', 'netProductWeightKg', 'packagingWeightKg',
+          'status', 'notes', 'recordedBy', 'updatedAt'
+        ]);
+      allow delete: if canDeletePackages() && isValidId(packageId);
+    }
+
+    match /serviceContracts/{contractId} {
+      allow get: if canViewContracts() && isValidId(contractId);
+      allow list: if canViewContracts();
+      allow create: if canCreateContracts() &&
+        isValidId(contractId) &&
+        isValidServiceContract(incoming()) &&
+        incoming().ownerId == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if canEditContracts() &&
+        isValidId(contractId) &&
+        isValidServiceContract(incoming()) &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'contractNumber', 'title', 'companyId', 'clientName', 'siteIds', 'siteNames',
+          'systemScope', 'validFrom', 'validTo', 'autoRenew', 'slaResponseHours',
+          'slaResolutionHours', 'includedSupportHoursMonth', 'notes', 'annexes',
+          'linkedOfferId', 'linkedInspectionIds', 'linkedInvoiceIds',
+          'reminderThresholdsDays', 'notifiedMilestones', 'status', 'updatedAt'
+        ]);
+      allow delete: if canDeleteContracts() && isValidId(contractId);
+
+      match /privateFinancials/{docId} {
+        allow get: if canViewStrictContractsFinance('contracts', ['admin', 'member', 'service', 'ops']) && isValidId(contractId) && docId == 'contracts';
+        allow list: if canViewStrictContractsFinance('contracts', ['admin', 'member', 'service', 'ops']) && isValidId(contractId);
+        allow create, update: if canWriteModuleContractFinance('contracts', ['admin', 'member', 'service', 'ops']) &&
+          isValidId(contractId) &&
+          docId == 'contracts' &&
+          exists(/databases/$(database)/documents/serviceContracts/$(contractId)) &&
+          isValidContractFinancials(incoming(), contractId) &&
+          incoming().ownerId == request.auth.uid &&
+          incoming().updatedAt == request.time;
+        allow delete: if canDeleteModuleContractFinance('contracts', ['admin', 'member', 'service', 'ops']) && isValidId(contractId) && docId == 'contracts';
+      }
+    }
+
+    match /warranties/{warrantyId} {
+      allow get: if canViewContracts() && isValidId(warrantyId);
+      allow list: if canViewContracts();
+      allow create: if canCreateContracts() &&
+        isValidId(warrantyId) &&
+        isValidWarranty(incoming()) &&
+        incoming().ownerId == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if canEditContracts() &&
+        isValidId(warrantyId) &&
+        isValidWarranty(incoming()) &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'warrantyNumber', 'title', 'companyId', 'clientName', 'siteId', 'siteName',
+          'installationScope', 'deviceName', 'serialNumber', 'warrantyType',
+          'providerName', 'handoverDate', 'validFrom', 'validTo', 'terms',
+          'requiredInspectionIntervalMonths', 'linkedContractId', 'linkedOfferId',
+          'reminderThresholdsDays', 'notifiedMilestones', 'status', 'updatedAt'
+        ]);
+      allow delete: if canDeleteContracts() && isValidId(warrantyId);
     }
   }
 }

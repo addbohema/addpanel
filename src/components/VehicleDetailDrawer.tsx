@@ -65,6 +65,10 @@ interface VehicleDetailDrawerProps {
   onSendEmail: (vehicle: Vehicle, type: ReminderType) => Promise<void>;
   onSendPush: (vehicle: Vehicle, type: ReminderType) => Promise<void>;
   busyAction: string | null;
+  canEditFleet?: boolean;
+  canDeleteRecords?: boolean;
+  canViewFleetCosts?: boolean;
+  canManageArchived?: boolean;
 }
 
 type DrawerTab = 'deadlines' | 'details' | 'history';
@@ -96,6 +100,10 @@ export function VehicleDetailDrawer({
   onSendEmail,
   onSendPush,
   busyAction,
+  canEditFleet = true,
+  canDeleteRecords = true,
+  canViewFleetCosts = true,
+  canManageArchived,
 }: VehicleDetailDrawerProps) {
   const { logs, loading: loadingLogs } = useVehicleServiceLogs(vehicle?.id || null, userId);
 
@@ -159,8 +167,9 @@ export function VehicleDetailDrawer({
 
   if (!vehicle) return null;
 
-  const isLockedArchived =
-    vehicle.status === 'archived' && !isBootstrappedAdminEmail(userEmail);
+  const canEditArchived = canManageArchived ?? isBootstrappedAdminEmail(userEmail);
+  const isLockedArchived = vehicle.status === 'archived' && !canEditArchived;
+  const canModifyVehicle = canEditFleet && !isLockedArchived;
 
   const oilEval = evaluateOilDeadline(vehicle);
   const inspEval = evaluateInspectionDeadline(vehicle);
@@ -356,7 +365,7 @@ export function VehicleDetailDrawer({
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">
-            {!isLockedArchived && (
+            {canModifyVehicle && (
               <button
                 type="button"
                 onClick={() => onEdit(vehicle)}
@@ -471,7 +480,7 @@ export function VehicleDetailDrawer({
                 <h3 className="font-display text-sm font-bold text-[#1D1E20]">
                   Terminy obowiązkowe i akcje
                 </h3>
-                {!isLockedArchived && (
+                {canModifyVehicle && (
                   <button
                     type="button"
                     onClick={() => openServiceForm('repair')}
@@ -524,15 +533,17 @@ export function VehicleDetailDrawer({
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2 pt-1">
-                  <button
-                    type="button"
-                    disabled={isLockedArchived}
-                    onClick={() => openServiceForm('oil')}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold add-btn-secondary disabled:opacity-40 rounded-md transition-colors cursor-pointer"
-                  >
-                    <CheckCircle2 className="w-3.5 h-3.5 text-[var(--color-add-red)]" />
-                    Zarejestruj wymianę oleju
-                  </button>
+                  {canEditFleet && (
+                    <button
+                      type="button"
+                      disabled={isLockedArchived}
+                      onClick={() => openServiceForm('oil')}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold add-btn-secondary disabled:opacity-40 rounded-md transition-colors cursor-pointer"
+                    >
+                      <CheckCircle2 className="w-3.5 h-3.5 text-[var(--color-add-red)]" />
+                      Zarejestruj wymianę oleju
+                    </button>
+                  )}
                   <button
                     type="button"
                     disabled={busyAction === `email-${vehicle.id}-oil`}
@@ -597,15 +608,17 @@ export function VehicleDetailDrawer({
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2 pt-1">
-                  <button
-                    type="button"
-                    disabled={isLockedArchived}
-                    onClick={() => openServiceForm('inspection')}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold add-btn-secondary disabled:opacity-40 rounded-md transition-colors cursor-pointer"
-                  >
-                    <CheckCircle2 className="w-3.5 h-3.5 text-[var(--color-add-red)]" />
-                    Zarejestruj przegląd
-                  </button>
+                  {canEditFleet && (
+                    <button
+                      type="button"
+                      disabled={isLockedArchived}
+                      onClick={() => openServiceForm('inspection')}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold add-btn-secondary disabled:opacity-40 rounded-md transition-colors cursor-pointer"
+                    >
+                      <CheckCircle2 className="w-3.5 h-3.5 text-[var(--color-add-red)]" />
+                      Zarejestruj przegląd
+                    </button>
+                  )}
                   <button
                     type="button"
                     disabled={busyAction === `email-${vehicle.id}-inspection`}
@@ -652,7 +665,9 @@ export function VehicleDetailDrawer({
                     <div className="font-semibold text-[#1D1E20]">
                       {formatPlDate(vehicle.insuranceNextDate)}
                     </div>
-                    <div className="text-[#525866]">{formatPln(vehicle.insuranceCostPln)} / rok</div>
+                    {canViewFleetCosts && (
+                      <div className="text-[#525866]">{formatPln(vehicle.insuranceCostPln)} / rok</div>
+                    )}
                   </div>
                 </div>
 
@@ -671,15 +686,17 @@ export function VehicleDetailDrawer({
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2 pt-1">
-                  <button
-                    type="button"
-                    disabled={isLockedArchived}
-                    onClick={() => openServiceForm('insurance')}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold add-btn-secondary disabled:opacity-40 rounded-md transition-colors cursor-pointer"
-                  >
-                    <CheckCircle2 className="w-3.5 h-3.5 text-[var(--color-add-red)]" />
-                    Odnów polisę
-                  </button>
+                  {canEditFleet && (
+                    <button
+                      type="button"
+                      disabled={isLockedArchived}
+                      onClick={() => openServiceForm('insurance')}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold add-btn-secondary disabled:opacity-40 rounded-md transition-colors cursor-pointer"
+                    >
+                      <CheckCircle2 className="w-3.5 h-3.5 text-[var(--color-add-red)]" />
+                      Odnów polisę
+                    </button>
+                  )}
                   <button
                     type="button"
                     disabled={busyAction === `email-${vehicle.id}-insurance`}
@@ -761,17 +778,19 @@ export function VehicleDetailDrawer({
                         className="w-full h-9 px-2.5 text-xs font-mono tabular-nums bg-white border border-[#D4D6DA] rounded"
                       />
                     </div>
-                    <div>
-                      <label className="block text-xs text-[#4B5563] mb-1">Koszt (PLN)</label>
-                      <input
-                        type="number"
-                        min={0}
-                        max={500000}
-                        value={svcCost}
-                        onChange={(e) => setSvcCost(e.target.value)}
-                        className="w-full h-9 px-2.5 text-xs font-mono tabular-nums bg-white border border-[#D4D6DA] rounded"
-                      />
-                    </div>
+                    {canViewFleetCosts && (
+                      <div>
+                        <label className="block text-xs text-[#4B5563] mb-1">Koszt (PLN)</label>
+                        <input
+                          type="number"
+                          min={0}
+                          max={500000}
+                          value={svcCost}
+                          onChange={(e) => setSvcCost(e.target.value)}
+                          className="w-full h-9 px-2.5 text-xs font-mono tabular-nums bg-white border border-[#D4D6DA] rounded"
+                        />
+                      </div>
+                    )}
                     <div>
                       <label className="block text-xs text-[#4B5563] mb-1">
                         {activeServiceForm === 'insurance'
@@ -887,22 +906,25 @@ export function VehicleDetailDrawer({
                         type="number"
                         min={0}
                         max={2000000}
+                        disabled={!canModifyVehicle}
                         value={mileageInput}
                         onChange={(e) => setMileageInput(e.target.value)}
-                        className="w-full h-9 pl-9 pr-3 text-sm font-mono tabular-nums bg-white border border-[#D4D6DA] rounded-md focus:outline-none focus:border-[#E22322]"
+                        className="w-full h-9 pl-9 pr-3 text-sm font-mono tabular-nums bg-white border border-[#D4D6DA] rounded-md focus:outline-none focus:border-[#E22322] disabled:opacity-60"
                       />
                     </div>
-                    <button
-                      type="submit"
-                      disabled={
-                        isLockedArchived ||
-                        savingMileage ||
-                        Number(mileageInput) === vehicle.currentMileage
-                      }
-                      className="h-9 px-4 text-xs font-semibold add-btn-primary disabled:opacity-40 rounded-md transition-colors cursor-pointer whitespace-nowrap"
-                    >
-                      {savingMileage ? 'Zapis...' : 'Zapisz przebieg'}
-                    </button>
+                    {canEditFleet && (
+                      <button
+                        type="submit"
+                        disabled={
+                          !canModifyVehicle ||
+                          savingMileage ||
+                          Number(mileageInput) === vehicle.currentMileage
+                        }
+                        className="h-9 px-4 text-xs font-semibold add-btn-primary disabled:opacity-40 rounded-md transition-colors cursor-pointer whitespace-nowrap"
+                      >
+                        {savingMileage ? 'Zapis...' : 'Zapisz przebieg'}
+                      </button>
+                    )}
                   </div>
                   <p className="text-xs text-[#525866]">
                     Aktualny przebieg: <span className="font-mono text-[#1D1E20]">{formatKm(vehicle.currentMileage)}</span>.
@@ -929,6 +951,7 @@ export function VehicleDetailDrawer({
                 )}
 
                 <form onSubmit={handleSaveReminders} className="space-y-4">
+                  <fieldset disabled={!canModifyVehicle} className="space-y-4 disabled:opacity-75">
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <label className="flex items-center gap-2.5 p-3 border border-[#E4E5E7] rounded-md cursor-pointer">
                       <input
@@ -1005,16 +1028,19 @@ export function VehicleDetailDrawer({
                       />
                     </div>
                   </div>
+                  </fieldset>
 
-                  <div className="flex justify-end">
-                    <button
-                      type="submit"
-                      disabled={savingRem || isLockedArchived}
-                      className="px-4 py-2 text-xs font-semibold add-btn-primary disabled:opacity-40 rounded-md transition-colors cursor-pointer"
-                    >
-                      {savingRem ? 'Zapisywanie...' : 'Zapisz reguły alertów'}
-                    </button>
-                  </div>
+                  {canEditFleet && (
+                    <div className="flex justify-end">
+                      <button
+                        type="submit"
+                        disabled={savingRem || !canModifyVehicle}
+                        className="px-4 py-2 text-xs font-semibold add-btn-primary disabled:opacity-40 rounded-md transition-colors cursor-pointer"
+                      >
+                        {savingRem ? 'Zapisywanie...' : 'Zapisz reguły alertów'}
+                      </button>
+                    </div>
+                  )}
                 </form>
               </section>
             </div>
@@ -1032,7 +1058,7 @@ export function VehicleDetailDrawer({
                       Historia serwisowa i odnowień
                     </h3>
                   </div>
-                  {!isLockedArchived && (
+                  {canModifyVehicle && (
                     <button
                       type="button"
                       onClick={() => {
@@ -1079,7 +1105,8 @@ export function VehicleDetailDrawer({
                             {formatPlDate(entry.date)}
                           </div>
                           <div className="text-[#525866]">
-                            {formatKm(entry.mileage)} · {formatPln(entry.costPln)}
+                            {formatKm(entry.mileage)}
+                            {canViewFleetCosts ? ` · ${formatPln(entry.costPln)}` : ''}
                           </div>
                         </div>
                       </div>
@@ -1095,7 +1122,7 @@ export function VehicleDetailDrawer({
                     <FileText className="w-4 h-4 text-[#4B5563]" />
                     <h3 className="font-display text-sm font-bold text-[#1D1E20]">Notatki</h3>
                   </div>
-                  {!isLockedArchived && (
+                  {canModifyVehicle && (
                     <button
                       type="button"
                       onClick={() => onEdit(vehicle)}
@@ -1118,48 +1145,50 @@ export function VehicleDetailDrawer({
               </section>
 
               {/* Delete Vehicle Danger Zone */}
-              <section className="pt-6 border-t border-[#E4E5E7] space-y-2">
-                <p className="text-xs font-semibold text-[#1D1E20]">Usuwanie pojazdu</p>
-                <p className="text-xs text-[#525866] leading-relaxed">
-                  Trwałe usunięcie pojazdu usuwa kartę pojazdu oraz całą przypisaną historię
-                  serwisową z rejestru floty.
-                </p>
-                <div className="pt-2 flex items-center justify-between gap-4">
-                  {!confirmDelete ? (
-                    <button
-                      type="button"
-                      onClick={() => setConfirmDelete(true)}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#525866] hover:text-[#E22322] border border-[#D4D6DA] hover:border-red-200 hover:bg-red-50 rounded-md transition-colors cursor-pointer"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                      Usuń pojazd z rejestru
-                    </button>
-                  ) : (
-                    <div className="flex flex-wrap items-center gap-3 p-3 rounded-md bg-red-50 border border-red-200 w-full">
-                      <span className="text-xs text-[#E22322] font-medium">
-                        Potwierdź trwałe usunięcie {vehicle.plateNumber}:
-                      </span>
+              {canDeleteRecords && !isLockedArchived && (
+                <section className="pt-6 border-t border-[#E4E5E7] space-y-2">
+                  <p className="text-xs font-semibold text-[#1D1E20]">Usuwanie pojazdu</p>
+                  <p className="text-xs text-[#525866] leading-relaxed">
+                    Trwałe usunięcie pojazdu usuwa kartę pojazdu oraz całą przypisaną historię
+                    serwisową z rejestru floty.
+                  </p>
+                  <div className="pt-2 flex items-center justify-between gap-4">
+                    {!confirmDelete ? (
                       <button
                         type="button"
-                        onClick={async () => {
-                          await onDelete(vehicle.id);
-                          onClose();
-                        }}
-                        className="px-3 py-1.5 text-xs font-medium text-white bg-[#E22322] hover:bg-[#C61D1C] rounded-md cursor-pointer"
+                        onClick={() => setConfirmDelete(true)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#525866] hover:text-[#E22322] border border-[#D4D6DA] hover:border-red-200 hover:bg-red-50 rounded-md transition-colors cursor-pointer"
                       >
-                        Usuń na stałe
+                        <Trash2 className="w-3.5 h-3.5" />
+                        Usuń pojazd z rejestru
                       </button>
-                      <button
-                        type="button"
-                        onClick={() => setConfirmDelete(false)}
-                        className="text-xs text-[#4B5563] hover:text-[#1D1E20] cursor-pointer"
-                      >
-                        Anuluj
-                      </button>
-                    </div>
-                  )}
-                </div>
-              </section>
+                    ) : (
+                      <div className="flex flex-wrap items-center gap-3 p-3 rounded-md bg-red-50 border border-red-200 w-full">
+                        <span className="text-xs text-[#E22322] font-medium">
+                          Potwierdź trwałe usunięcie {vehicle.plateNumber}:
+                        </span>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            await onDelete(vehicle.id);
+                            onClose();
+                          }}
+                          className="px-3 py-1.5 text-xs font-medium text-white bg-[#E22322] hover:bg-[#C61D1C] rounded-md cursor-pointer"
+                        >
+                          Usuń na stałe
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDelete(false)}
+                          className="text-xs text-[#4B5563] hover:text-[#1D1E20] cursor-pointer"
+                        >
+                          Anuluj
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                </section>
+              )}
             </div>
           )}
         </div>

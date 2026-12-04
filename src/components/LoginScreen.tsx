@@ -1,31 +1,28 @@
 import React, { useState } from 'react';
 import { Car, ClipboardCheck, Clock, FileText, Mail, Package } from 'lucide-react';
+import { RESTRICT_GOOGLE_LOGIN_TO_BOOTSTRAPPED } from '../utils/adminUtils';
 import { AddBrandLogo } from './ui';
 
 interface LoginScreenProps {
   onSignInGoogle: () => void;
   onSignInEmail: (email: string, password: string) => Promise<void>;
-  onRegisterEmail: (displayName: string, email: string, password: string) => Promise<void>;
   onResetPassword: (email: string) => Promise<void>;
   onClearError: () => void;
   error: string | null;
 }
 
-type AuthMode = 'login' | 'register' | 'reset';
+type AuthMode = 'login' | 'reset';
 
 export function LoginScreen({
   onSignInGoogle,
   onSignInEmail,
-  onRegisterEmail,
   onResetPassword,
   onClearError,
   error,
 }: LoginScreenProps) {
   const [mode, setMode] = useState<AuthMode>('login');
-  const [displayName, setDisplayName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
-  const [confirmPassword, setConfirmPassword] = useState('');
   const [localError, setLocalError] = useState<string | null>(null);
   const [infoNotice, setInfoNotice] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
@@ -65,26 +62,6 @@ export function LoginScreen({
 
     if (password.length < 6) {
       setLocalError('Hasło musi mieć co najmniej 6 znaków.');
-      return;
-    }
-
-    if (mode === 'register') {
-      if (!displayName.trim()) {
-        setLocalError('Podaj imię i nazwisko.');
-        return;
-      }
-      if (password !== confirmPassword) {
-        setLocalError('Wprowadzone hasła nie są identyczne.');
-        return;
-      }
-      setSubmitting(true);
-      try {
-        await onRegisterEmail(displayName.trim(), cleanEmail, password);
-      } catch {
-        // Error surfaced via prop
-      } finally {
-        setSubmitting(false);
-      }
       return;
     }
 
@@ -188,53 +165,26 @@ export function LoginScreen({
                 <ClipboardCheck className="w-3.5 h-3.5 text-[#E22322]" />
                 ADD Panel · Wspólna baza zespołów
               </span>
-              <span>Logowanie firmowe e-mail lub Google</span>
+              <span>Logowanie wyłącznie dla autoryzowanych pracowników ADD</span>
             </div>
           </section>
 
-          {/* Right column: Sign-in / Corporate Email Registration Card */}
+          {/* Right column: Sign-in Card (Self-registration disabled) */}
           <section className="lg:col-span-5 bg-white border border-[var(--color-add-border)] rounded-lg p-7 lg:p-9 flex flex-col justify-center">
             <div className="mb-5">
               <p className="text-xs font-medium text-[var(--color-add-red)] mb-1.5">
                 Dostęp autoryzowany
               </p>
               <h2 className="font-display text-2xl font-bold text-[var(--color-add-graphite)] tracking-tight">
-                {mode === 'login'
-                  ? 'Zaloguj się do ADD Panel'
-                  : mode === 'register'
-                    ? 'Załóż konto firmowe'
-                    : 'Reset hasła'}
+                {mode === 'login' ? 'Zaloguj się do ADD Panel' : 'Reset hasła'}
               </h2>
             </div>
 
-            {/* Clean Underline Mode Tabs */}
-            <div className="flex items-center gap-5 border-b border-[var(--color-add-border)] mb-5 text-xs font-medium">
-              <button
-                type="button"
-                onClick={() => switchMode('login')}
-                className={`pb-2.5 border-b-2 transition-colors whitespace-nowrap cursor-pointer ${
-                  mode === 'login'
-                    ? 'border-[var(--color-add-red)] text-[var(--color-add-graphite)] font-semibold'
-                    : 'border-transparent text-[var(--color-add-text-secondary)] hover:text-[var(--color-add-graphite)]'
-                }`}
-              >
-                Logowanie
-              </button>
-              <button
-                type="button"
-                onClick={() => switchMode('register')}
-                className={`pb-2.5 border-b-2 transition-colors whitespace-nowrap cursor-pointer ${
-                  mode === 'register'
-                    ? 'border-[var(--color-add-red)] text-[var(--color-add-graphite)] font-semibold'
-                    : 'border-transparent text-[var(--color-add-text-secondary)] hover:text-[var(--color-add-graphite)]'
-                }`}
-              >
-                Pierwsze logowanie (e-mail firmowy)
-              </button>
-            </div>
-
             {shownError && (
-              <div className="mb-4 p-3 rounded-md bg-red-50 border border-red-200 text-xs text-red-800 leading-relaxed">
+              <div
+                role="alert"
+                className="mb-4 p-3 rounded-md bg-red-50 border border-red-200 text-xs text-red-800 leading-relaxed"
+              >
                 {shownError}
               </div>
             )}
@@ -246,23 +196,6 @@ export function LoginScreen({
             )}
 
             <form onSubmit={handleSubmit} className="space-y-3.5">
-              {mode === 'register' && (
-                <div>
-                  <label className="block text-xs font-medium text-[#4B5563] mb-1">
-                    Imię i nazwisko
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    maxLength={100}
-                    placeholder="np. Jan Kowalski"
-                    value={displayName}
-                    onChange={(e) => setDisplayName(e.target.value)}
-                    className={inputClass}
-                  />
-                </div>
-              )}
-
               <div>
                 <label className="block text-xs font-medium text-[#4B5563] mb-1">
                   Firmowy adres e-mail
@@ -283,42 +216,22 @@ export function LoginScreen({
                 <div>
                   <div className="flex items-center justify-between mb-1">
                     <label className="block text-xs font-medium text-[#4B5563]">Hasło</label>
-                    {mode === 'login' && (
-                      <button
-                        type="button"
-                        onClick={() => switchMode('reset')}
-                        className="text-[11px] font-medium text-[#6B7280] hover:text-[#E22322] cursor-pointer"
-                      >
-                        Nie pamiętasz hasła?
-                      </button>
-                    )}
+                    <button
+                      type="button"
+                      onClick={() => switchMode('reset')}
+                      className="text-[11px] font-medium text-[#6B7280] hover:text-[#E22322] cursor-pointer"
+                    >
+                      Nie pamiętasz hasła?
+                    </button>
                   </div>
                   <input
                     type="password"
                     required
-                    autoComplete={mode === 'register' ? 'new-password' : 'current-password'}
+                    autoComplete="current-password"
                     minLength={6}
                     placeholder="Minimum 6 znaków"
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
-                    className={inputClass}
-                  />
-                </div>
-              )}
-
-              {mode === 'register' && (
-                <div>
-                  <label className="block text-xs font-medium text-[#4B5563] mb-1">
-                    Powtórz hasło
-                  </label>
-                  <input
-                    type="password"
-                    required
-                    autoComplete="new-password"
-                    minLength={6}
-                    placeholder="Powtórz hasło"
-                    value={confirmPassword}
-                    onChange={(e) => setConfirmPassword(e.target.value)}
                     className={inputClass}
                   />
                 </div>
@@ -334,9 +247,7 @@ export function LoginScreen({
                   ? 'Przetwarzanie...'
                   : mode === 'login'
                     ? 'Zaloguj e-mailem firmowym'
-                    : mode === 'register'
-                      ? 'Utwórz konto firmowe'
-                      : 'Wyślij link resetu hasła'}
+                    : 'Wyślij link resetu hasła'}
               </button>
 
               {mode === 'reset' && (
@@ -383,12 +294,20 @@ export function LoginScreen({
                   </svg>
                   Kontynuuj przez Google
                 </button>
+                {RESTRICT_GOOGLE_LOGIN_TO_BOOTSTRAPPED && (
+                  <p className="mt-2.5 text-[11px] text-[#4B5563] leading-relaxed">
+                    Logowanie przez Google jest tymczasowo ograniczone do odwołania (wyłącznie dla
+                    uprawnionych kont administratora). Autoryzowani pracownicy korzystają z logowania
+                    e-mail i hasło powyżej.
+                  </p>
+                )}
               </>
             )}
 
             <div className="mt-6 pt-5 border-t border-[#E4E5E7] text-xs text-[#6B7280] leading-relaxed">
-              Dostęp do wspólnej bazy ADD Panel mają wyłącznie adresy e-mail dodane przez
-              administratora w zakładce <span className="font-medium text-[#1D1E20]">Ustawienia</span>.
+              Dostęp do ADD Panel mają wyłącznie pracownicy dodani przez administratora w zakładce{' '}
+              <span className="font-medium text-[#1D1E20]">Ustawienia → Zespół</span>. Samodzielna
+              rejestracja jest wyłączona.
             </div>
           </section>
         </div>

@@ -9,16 +9,16 @@ interface ButtonProps extends React.ButtonHTMLAttributes<HTMLButtonElement> {
 }
 
 const VARIANT_CLASSES: Record<ButtonVariant, string> = {
-  primary: 'add-btn-primary font-semibold',
+  primary: 'add-btn-primary font-medium',
   secondary: 'add-btn-secondary font-medium',
   tertiary: 'add-btn-tertiary font-medium',
-  destructive: 'add-btn-destructive font-semibold',
+  destructive: 'add-btn-destructive font-medium',
 };
 
 const SIZE_CLASSES: Record<ButtonSize, string> = {
-  sm: 'h-8 px-3 text-xs gap-1.5',
-  md: 'h-9 px-3.5 text-xs gap-1.5',
-  lg: 'h-10 px-4 text-sm gap-2',
+  sm: 'h-8 px-3 text-[12px] font-medium gap-1.5',
+  md: 'h-9 px-3.5 text-[13px] font-medium gap-1.5',
+  lg: 'h-10 px-4 text-[14px] font-medium gap-2',
 };
 
 export function Button({

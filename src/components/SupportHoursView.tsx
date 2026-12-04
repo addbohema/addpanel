@@ -82,6 +82,7 @@ interface SupportHoursViewProps {
   onSeedSamples: () => Promise<void>;
   onOpenSettings: () => void;
   seeding: boolean;
+  canDeleteRecords?: boolean;
   hasMoreLogs?: boolean;
   onLoadMoreLogs?: () => void;
 }
@@ -255,6 +256,7 @@ export function SupportHoursView({
   onSeedSamples,
   onOpenSettings,
   seeding,
+  canDeleteRecords = true,
   hasMoreLogs = false,
   onLoadMoreLogs,
 }: SupportHoursViewProps) {
@@ -1773,16 +1775,18 @@ export function SupportHoursView({
                           >
                             <Pencil className="w-3.5 h-3.5" />
                           </button>
-                          <button
-                            type="button"
-                            disabled={busyId === log.id}
-                            onClick={() => handleDelete(log)}
-                            className="w-8 h-8 inline-flex items-center justify-center text-[#4B5563] hover:text-[#B91C1C] hover:border-[#FECACA] hover:bg-[#FEF2F2] border border-[#E4E5E7] disabled:opacity-40 rounded-md cursor-pointer transition-colors"
-                            title="Usuń wpis"
-                            aria-label="Usuń wpis"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
+                          {canDeleteRecords && (
+                            <button
+                              type="button"
+                              disabled={busyId === log.id}
+                              onClick={() => handleDelete(log)}
+                              className="w-8 h-8 inline-flex items-center justify-center text-[#4B5563] hover:text-[#B91C1C] hover:border-[#FECACA] hover:bg-[#FEF2F2] border border-[#E4E5E7] disabled:opacity-40 rounded-md cursor-pointer transition-colors"
+                              title="Usuń wpis"
+                              aria-label="Usuń wpis"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
                         </div>
                       </div>
 
@@ -2501,16 +2505,18 @@ export function SupportHoursView({
                                     <Pencil className="w-3.5 h-3.5" />
                                   </button>
 
-                                  <button
-                                    type="button"
-                                    disabled={busyId === log.id}
-                                    onClick={() => handleDelete(log)}
-                                    className="w-8 h-8 inline-flex items-center justify-center text-[#4B5563] hover:text-[#B91C1C] hover:border-[#FECACA] hover:bg-[#FEF2F2] bg-white border border-[#E4E5E7] disabled:opacity-40 rounded-md transition-colors cursor-pointer"
-                                    title="Usuń wpis"
-                                    aria-label="Usuń wpis"
-                                  >
-                                    <Trash2 className="w-3.5 h-3.5" />
-                                  </button>
+                                  {canDeleteRecords && (
+                                    <button
+                                      type="button"
+                                      disabled={busyId === log.id}
+                                      onClick={() => handleDelete(log)}
+                                      className="w-8 h-8 inline-flex items-center justify-center text-[#4B5563] hover:text-[#B91C1C] hover:border-[#FECACA] hover:bg-[#FEF2F2] bg-white border border-[#E4E5E7] disabled:opacity-40 rounded-md transition-colors cursor-pointer"
+                                      title="Usuń wpis"
+                                      aria-label="Usuń wpis"
+                                    >
+                                      <Trash2 className="w-3.5 h-3.5" />
+                                    </button>
+                                  )}
                                 </div>
                               </div>
                             </td>

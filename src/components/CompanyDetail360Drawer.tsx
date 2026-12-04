@@ -4,7 +4,6 @@ import {
   ArrowUpRight,
   Briefcase,
   Building2,
-  Calendar,
   ClipboardCheck,
   Clock,
   Edit3,
@@ -13,7 +12,7 @@ import {
   MapPin,
   Package,
   Plus,
-  X,
+  ShieldCheck,
 } from 'lucide-react';
 import type {
   CompanyRecord,
@@ -25,6 +24,11 @@ import type {
   ServiceInspection,
   SupportLog,
 } from '../types/admin';
+import type { ServiceContract, Warranty } from '../types/contracts';
+import {
+  calculateExpiryStatus,
+  computeContractSupportHoursUsage,
+} from '../types/contracts';
 import {
   formatHours,
   getBillingCycleLabel,
@@ -39,9 +43,23 @@ import {
   matchRecordToCompany,
   type ContractProfitabilityStatus,
 } from '../utils/companyMetrics';
-import { formatPlDate, formatPln } from '../utils/fleetUtils';
+import { formatNumberPl, formatPlDate, formatPln } from '../utils/fleetUtils';
+import {
+  Button,
+  DetailDrawer,
+  PageTabs,
+  StatusBadge,
+  type PageTabItem,
+  type StatusTone,
+} from './ui';
 
-type DrawerTab = 'summary' | 'sites' | 'offers_orders' | 'inspections_support' | 'invoices';
+type DrawerTab =
+  | 'summary'
+  | 'sites'
+  | 'offers_orders'
+  | 'inspections_support'
+  | 'invoices'
+  | 'contracts';
 
 interface CompanyDetail360DrawerProps {
   company: CompanyRecord | null;
@@ -51,12 +69,18 @@ interface CompanyDetail360DrawerProps {
   serviceInspections: ServiceInspection[];
   supportLogs: SupportLog[];
   recurringInvoices: RecurringInvoice[];
+  serviceContracts?: ServiceContract[];
+  warranties?: Warranty[];
   canViewFinancials?: boolean;
+  canViewOffersPricing?: boolean;
+  canViewContractsFinance?: boolean;
+  canViewCompanyKpis?: boolean;
   canAccessSales?: boolean;
   canAccessInvoices?: boolean;
   canAccessInspections?: boolean;
   canAccessSupport?: boolean;
   canAccessHikvision?: boolean;
+  canAccessContracts?: boolean;
   onUpdateCompany: (companyId: string, data: CompanyRecordFormData) => Promise<void>;
   onEditCompany: (company: CompanyRecord) => void;
   onStartOfferForSite?: (company: CompanyRecord, site?: CompanySite) => void;
@@ -64,23 +88,26 @@ interface CompanyDetail360DrawerProps {
   onToast?: (text: string, tone?: 'info' | 'error') => void;
 }
 
-const OFFER_STATUS_LABELS: Record<SalesOffer['status'], { label: string; cls: string }> = {
-  draft: { label: 'Wersja robocza', cls: 'bg-[#F3F4F6] text-[#374151] border-[#E4E5E7]' },
-  sent: { label: 'Wysłana', cls: 'bg-sky-50 text-sky-800 border-sky-200' },
-  accepted: { label: 'Zaakceptowana', cls: 'bg-emerald-50 text-emerald-800 border-emerald-200' },
-  rejected: { label: 'Odrzucona', cls: 'bg-red-50 text-[#B81918] border-red-200' },
+const OFFER_STATUS_META: Record<
+  SalesOffer['status'],
+  { label: string; tone: StatusTone }
+> = {
+  draft: { label: 'Wersja robocza', tone: 'neutral' },
+  sent: { label: 'Wysłana', tone: 'info' },
+  accepted: { label: 'Zaakceptowana', tone: 'success' },
+  rejected: { label: 'Odrzucona', tone: 'danger' },
 };
 
 export function getProfitabilityBadgeClass(status: ContractProfitabilityStatus): string {
   switch (status) {
     case 'exceeded':
-      return 'bg-red-50 text-[#B81918] border border-red-200';
+      return 'bg-[#FEF2F2] text-[#B91C1C] border border-[#FECACA]';
     case 'warning':
-      return 'bg-amber-50 text-amber-800 border border-amber-200';
+      return 'bg-[#FFFBEB] text-[#B45309] border border-[#FDE68A]';
     case 'ok':
-      return 'bg-emerald-50 text-emerald-800 border border-emerald-200';
+      return 'bg-[#ECFDF5] text-[#047857] border border-[#A7F3D0]';
     default:
-      return 'bg-[#F6F6F7] text-[#525866] border border-[#E4E5E7]';
+      return 'bg-[#F3F4F6] text-[#374151] border border-[#E5E7EB]';
   }
 }
 
@@ -89,12 +116,19 @@ export function getProfitabilityBarClass(status: ContractProfitabilityStatus): s
     case 'exceeded':
       return 'bg-[#E22322]';
     case 'warning':
-      return 'bg-amber-500';
+      return 'bg-[#D97706]';
     case 'ok':
-      return 'bg-emerald-600';
+      return 'bg-[#047857]';
     default:
       return 'bg-[#9CA3AF]';
   }
+}
+
+function mapProfitabilityStatusToTone(status: ContractProfitabilityStatus): StatusTone {
+  if (status === 'exceeded') return 'danger';
+  if (status === 'warning') return 'warning';
+  if (status === 'ok') return 'success';
+  return 'neutral';
 }
 
 export function CompanyDetail360Drawer({
@@ -105,12 +139,18 @@ export function CompanyDetail360Drawer({
   serviceInspections,
   supportLogs,
   recurringInvoices,
+  serviceContracts = [],
+  warranties = [],
   canViewFinancials = false,
+  canViewOffersPricing,
+  canViewContractsFinance,
+  canViewCompanyKpis,
   canAccessSales = false,
   canAccessInvoices = false,
   canAccessInspections = false,
   canAccessSupport = false,
   canAccessHikvision = false,
+  canAccessContracts = false,
   onUpdateCompany,
   onEditCompany,
   onStartOfferForSite,
@@ -133,14 +173,10 @@ export function CompanyDetail360Drawer({
     setNewSite({ name: '', address: '', systemScope: '', notes: '' });
   }, [company?.id]);
 
-  useEffect(() => {
-    if (!company) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [company, onClose]);
+  // Strict financial permission gates with safe fallback for legacy props
+  const showContractsFinance = canViewContractsFinance ?? canViewFinancials;
+  const showOffersPricing = canViewOffersPricing ?? canViewFinancials;
+  const showCompanyKpis = canViewCompanyKpis ?? canViewFinancials;
 
   const monthKey = getCurrentMonthKey();
 
@@ -177,6 +213,20 @@ export function CompanyDetail360Drawer({
       .sort((a, b) => (a.nextDueDate || '').localeCompare(b.nextDueDate || ''));
   }, [company, recurringInvoices]);
 
+  const linkedContracts = useMemo(() => {
+    if (!company) return [];
+    return serviceContracts
+      .filter((c) => c.companyId === company.id)
+      .sort((a, b) => (b.validTo || '').localeCompare(a.validTo || ''));
+  }, [company, serviceContracts]);
+
+  const linkedWarranties = useMemo(() => {
+    if (!company) return [];
+    return warranties
+      .filter((w) => w.companyId === company.id)
+      .sort((a, b) => (b.validTo || '').localeCompare(a.validTo || ''));
+  }, [company, warranties]);
+
   const metrics = useMemo(() => {
     if (!company) return null;
     return computeCompanyProfitability(company, recurringInvoices, supportLogs, monthKey);
@@ -192,11 +242,15 @@ export function CompanyDetail360Drawer({
     [linkedOrders]
   );
 
-  const showInvoicesSection = canAccessInvoices || canViewFinancials;
+  const showInvoicesSection = canAccessInvoices;
 
   const nearestEvent = useMemo(() => {
-    const candidates: Array<{ date: string; label: string; kind: 'inspection' | 'invoice' }> = [];
-    if (canAccessInspections || canViewFinancials) {
+    const candidates: Array<{
+      date: string;
+      label: string;
+      kind: 'inspection' | 'invoice' | 'contract';
+    }> = [];
+    if (canAccessInspections) {
       linkedInspections
         .filter((i) => i.status === 'active' && i.nextDueDate)
         .forEach((i) =>
@@ -218,14 +272,36 @@ export function CompanyDetail360Drawer({
           })
         );
     }
+    if (canAccessContracts) {
+      linkedContracts
+        .filter((c) => c.status === 'active' && c.validTo)
+        .forEach((c) =>
+          candidates.push({
+            date: c.validTo,
+            label: `Koniec umowy: ${c.contractNumber}`,
+            kind: 'contract',
+          })
+        );
+      linkedWarranties
+        .filter((w) => w.status === 'active' && w.validTo)
+        .forEach((w) =>
+          candidates.push({
+            date: w.validTo,
+            label: `Gwarancja: ${w.warrantyNumber}`,
+            kind: 'contract',
+          })
+        );
+    }
     candidates.sort((a, b) => a.date.localeCompare(b.date));
     return candidates[0] || null;
   }, [
     linkedInspections,
     linkedInvoices,
+    linkedContracts,
+    linkedWarranties,
     canAccessInspections,
-    canViewFinancials,
     showInvoicesSection,
+    canAccessContracts,
   ]);
 
   const recentEvents = useMemo(() => {
@@ -240,12 +316,15 @@ export function CompanyDetail360Drawer({
 
     if (canAccessSales) {
       linkedOffers.forEach((o) => {
+        const statusLabel = OFFER_STATUS_META[o.status]?.label || o.status;
         events.push({
           id: `offer-${o.id}`,
           date: o.documentDate || '',
           module: 'Oferty',
           title: `${o.refNumber} — ${o.systemName || o.siteName || 'Oferta handlowa'}`,
-          detail: `${formatPln(o.totalNet)} netto · ${OFFER_STATUS_LABELS[o.status]?.label || o.status}`,
+          detail: showOffersPricing
+            ? `${formatPln(o.totalNet)} netto · ${statusLabel}`
+            : statusLabel,
           targetTab: 'sales-all',
         });
       });
@@ -274,7 +353,9 @@ export function CompanyDetail360Drawer({
           date: l.date || '',
           module: 'Wsparcie',
           title: `${formatHours(l.hours)} · ${l.description || 'Zgłoszenie wsparcia'}`,
-          detail: `${(l.status || 'completed') === 'planned' ? 'Zaplanowane' : 'Wykonane'} · ${getSupportBillingLabel(l.billingMode)}`,
+          detail: `${
+            (l.status || 'completed') === 'planned' ? 'Zaplanowane' : 'Wykonane'
+          } · ${getSupportBillingLabel(l.billingMode)}`,
           targetTab: 'support-list',
         });
       });
@@ -287,7 +368,9 @@ export function CompanyDetail360Drawer({
           date: i.lastCompletedDate || i.nextDueDate || '',
           module: 'Przeglądy',
           title: i.systemScope,
-          detail: `Termin: ${formatPlDate(i.nextDueDate)} · ${getInspectionBillingLabel(i.billingType)}`,
+          detail: `Termin: ${formatPlDate(i.nextDueDate)} · ${getInspectionBillingLabel(
+            i.billingType
+          )}`,
           targetTab: 'inspections-all',
         });
       });
@@ -300,10 +383,39 @@ export function CompanyDetail360Drawer({
           date: inv.lastIssuedDate || inv.nextDueDate || '',
           module: 'Dokumenty',
           title: inv.title,
-          detail: canViewFinancials
+          detail: showContractsFinance
             ? `${formatPln(inv.netAmountPln)} netto · następna: ${formatPlDate(inv.nextDueDate)}`
             : `Następna: ${formatPlDate(inv.nextDueDate)}`,
           targetTab: 'invoices-all',
+        });
+      });
+    }
+
+    if (canAccessContracts) {
+      linkedContracts.forEach((c) => {
+        const exp = calculateExpiryStatus(c.validTo, c.status);
+        events.push({
+          id: `contract-${c.id}`,
+          date: c.validTo || c.validFrom || '',
+          module: 'Umowy SLA',
+          title: `${c.contractNumber} — ${c.title}`,
+          detail: `${exp.label} · SLA ${c.slaResponseHours}h · ${c.includedSupportHoursMonth}h/mies.`,
+          targetTab: 'service-contracts',
+        });
+      });
+      linkedWarranties.forEach((w) => {
+        const exp = calculateExpiryStatus(w.validTo, w.status);
+        events.push({
+          id: `warranty-${w.id}`,
+          date: w.validTo || w.handoverDate || '',
+          module: 'Gwarancje',
+          title: `${w.warrantyNumber} — ${w.deviceName || w.installationScope || w.title}`,
+          detail: `${
+            w.warrantyType === 'add_workmanship'
+              ? 'Gwarancja ADD'
+              : `Producent: ${w.providerName}`
+          } · ${exp.label}`,
+          targetTab: 'service-contracts',
         });
       });
     }
@@ -315,18 +427,21 @@ export function CompanyDetail360Drawer({
     linkedSupportLogs,
     linkedInspections,
     linkedInvoices,
+    linkedContracts,
+    linkedWarranties,
     canAccessSales,
+    showOffersPricing,
     canAccessHikvision,
     canAccessSupport,
     canAccessInspections,
     showInvoicesSection,
-    canViewFinancials,
+    showContractsFinance,
+    canAccessContracts,
   ]);
-
-  if (!company || !metrics) return null;
 
   const handleSaveInlineSite = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!company) return;
     if (!newSite.name.trim()) {
       onToast?.('Podaj nazwę obiektu technicznego.', 'error');
       return;
@@ -363,9 +478,9 @@ export function CompanyDetail360Drawer({
     }
   };
 
-  const tabs: Array<{ id: DrawerTab; label: string; count?: number }> = [
+  const tabs: PageTabItem<DrawerTab>[] = [
     { id: 'summary', label: 'Podsumowanie' },
-    { id: 'sites', label: 'Obiekty', count: company.sites?.length || 0 },
+    { id: 'sites', label: 'Obiekty', count: company?.sites?.length || 0 },
     ...(canAccessSales || canAccessHikvision
       ? [
           {
@@ -396,6 +511,15 @@ export function CompanyDetail360Drawer({
     ...(showInvoicesSection
       ? [{ id: 'invoices' as const, label: 'Faktury cykliczne', count: linkedInvoices.length }]
       : []),
+    ...(canAccessContracts
+      ? [
+          {
+            id: 'contracts' as const,
+            label: 'Umowy i gwarancje',
+            count: linkedContracts.length + linkedWarranties.length,
+          },
+        ]
+      : []),
   ];
 
   const effectiveActiveTab: DrawerTab = tabs.some((t) => t.id === activeTab)
@@ -403,233 +527,225 @@ export function CompanyDetail360Drawer({
     : 'summary';
 
   const barWidthPct =
-    metrics.usagePercent !== null ? Math.min(100, Math.max(0, metrics.usagePercent)) : 0;
+    metrics && metrics.usagePercent !== null
+      ? Math.min(100, Math.max(0, metrics.usagePercent))
+      : 0;
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex justify-end bg-black/45"
-      role="dialog"
-      aria-modal="true"
-      aria-label={`Karta klienta 360° — ${company.companyName}`}
-      onClick={onClose}
-    >
-      <div
-        className="relative w-full max-w-4xl bg-white h-full shadow-2xl border-l border-[#E4E5E7] flex flex-col overflow-hidden"
-        onClick={(e) => e.stopPropagation()}
-      >
-        {/* Drawer Header */}
-        <header className="px-6 py-5 border-b border-[#E4E5E7] bg-[#FAFAFB] shrink-0">
-          <div className="flex items-start justify-between gap-4">
-            <div className="min-w-0 flex-1">
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="inline-flex items-center gap-1 text-[11px] font-semibold uppercase tracking-wider text-[#525866]">
-                  <Building2 className="w-3.5 h-3.5 text-[#E22322]" />
-                  Karta klienta 360°
-                </span>
-                {canViewFinancials && (
-                  <span
-                    className={`inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-semibold rounded-md whitespace-nowrap ${getProfitabilityBadgeClass(metrics.status)}`}
-                  >
-                    {metrics.status === 'exceeded' && <AlertTriangle className="w-3 h-3" />}
-                    {metrics.statusLabel}
-                    {metrics.usagePercent !== null && (
-                      <span className="font-mono tabular-nums">({metrics.usagePercent}%)</span>
-                    )}
-                  </span>
-                )}
-              </div>
-
-              <h2 className="font-display text-xl font-bold text-[#1D1E20] tracking-tight mt-1">
-                {company.companyName}
-              </h2>
-
-              <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[#525866]">
-                {company.nip && (
-                  <span className="font-mono tabular-nums whitespace-nowrap">
-                    NIP: {company.nip}
-                  </span>
-                )}
-                {company.contractType && (
-                  <>
-                    <span className="text-[#D1D5DB]">·</span>
-                    <span>{company.contractType}</span>
-                  </>
-                )}
-                {company.functionalEmail && (
-                  <>
-                    <span className="text-[#D1D5DB]">·</span>
-                    <span className="font-mono">{company.functionalEmail}</span>
-                  </>
-                )}
-              </div>
-            </div>
-
-            <div className="flex items-center gap-2 shrink-0">
-              <button
-                type="button"
-                onClick={() => onEditCompany(company)}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#1D1E20] bg-white border border-[#D4D6DA] hover:bg-[#F6F6F7] rounded-md cursor-pointer whitespace-nowrap"
-              >
-                <Edit3 className="w-3.5 h-3.5" />
-                Edytuj firmę
-              </button>
-              <button
-                type="button"
-                onClick={onClose}
-                className="p-1.5 text-[#525866] hover:text-[#1D1E20] bg-white border border-[#E4E5E7] rounded-md cursor-pointer"
-                aria-label="Zamknij kartę klienta"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-          </div>
-
-          {/* Header Key Strip */}
-          <div
-            className={`mt-4 grid grid-cols-2 ${canViewFinancials ? 'sm:grid-cols-4' : 'sm:grid-cols-2'} gap-3`}
-          >
-            {canViewFinancials && (
-              <div className="bg-white border border-[#E4E5E7] rounded-md px-3.5 py-2.5">
-                <p className="text-[11px] text-[#525866]">Miesięczny ryczałt (MRR)</p>
-                <p className="font-display text-base font-bold font-mono tabular-nums text-[#1D1E20] mt-0.5 whitespace-nowrap">
-                  {metrics.mrrNet > 0 ? formatPln(metrics.mrrNet) : '0 zł'}
-                </p>
-              </div>
+    <DetailDrawer
+      open={Boolean(company && metrics)}
+      width="wide"
+      title={company?.companyName || ''}
+      onClose={onClose}
+      headerClassName="pb-0"
+      bodyClassName="p-5 sm:p-6 space-y-5 bg-[var(--color-add-canvas)]"
+      headerBadge={
+        company && metrics ? (
+          <>
+            <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-[var(--color-add-text-secondary)]">
+              <Building2 className="w-3.5 h-3.5 text-[var(--color-add-red)]" aria-hidden="true" />
+              Karta klienta 360°
+            </span>
+            {showCompanyKpis && (
+              <StatusBadge
+                dot
+                tone={mapProfitabilityStatusToTone(metrics.status)}
+                label={
+                  metrics.usagePercent !== null
+                    ? `${metrics.statusLabel} (${metrics.usagePercent}%)`
+                    : metrics.statusLabel
+                }
+              />
             )}
-            <div className="bg-white border border-[#E4E5E7] rounded-md px-3.5 py-2.5">
-              <p className="text-[11px] text-[#525866]">Obiekty techniczne</p>
-              <p className="font-display text-base font-bold font-mono tabular-nums text-[#1D1E20] mt-0.5">
-                {company.sites?.length || 0}
-              </p>
-            </div>
-            {canViewFinancials ? (
+          </>
+        ) : undefined
+      }
+      headerMeta={
+        company ? (
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[var(--color-add-text-secondary)]">
+            {company.nip && (
+              <span className="tabular-nums whitespace-nowrap text-[var(--color-add-graphite)]">
+                NIP: {company.nip}
+              </span>
+            )}
+            {company.contractType && (
               <>
-                <div className="bg-white border border-[#E4E5E7] rounded-md px-3.5 py-2.5">
-                  <p className="text-[11px] text-[#525866]">Pakiet wsparcia ({monthKey})</p>
-                  <p className="font-display text-base font-bold font-mono tabular-nums text-[#1D1E20] mt-0.5 whitespace-nowrap">
-                    {formatHours(metrics.workedHoursThisMonth)}
-                    {metrics.monthlyHoursLimit > 0 ? ` / ${formatHours(metrics.monthlyHoursLimit)}` : ''}
+                {company.nip && <span className="text-[#D1D5DB]">·</span>}
+                <span>{company.contractType}</span>
+              </>
+            )}
+            {company.functionalEmail && (
+              <>
+                <span className="text-[#D1D5DB]">·</span>
+                <span>{company.functionalEmail}</span>
+              </>
+            )}
+          </div>
+        ) : undefined
+      }
+      headerActions={
+        company ? (
+          <Button
+            variant="secondary"
+            size="sm"
+            onClick={() => onEditCompany(company)}
+          >
+            <Edit3 className="w-3.5 h-3.5 mr-1.5 inline" />
+            Edytuj firmę
+          </Button>
+        ) : undefined
+      }
+      headerContent={
+        company && metrics ? (
+          <div className="space-y-4">
+            <div
+              className={`grid grid-cols-2 ${
+                showCompanyKpis
+                  ? 'sm:grid-cols-4'
+                  : canAccessSupport
+                    ? 'sm:grid-cols-3'
+                    : 'sm:grid-cols-2'
+              } gap-3`}
+            >
+              {showCompanyKpis && (
+                <div className="bg-[var(--color-add-canvas)] border border-[var(--color-add-border)] rounded-md px-3.5 py-2.5">
+                  <p className="text-xs font-medium text-[var(--color-add-text-secondary)]">
+                    Miesięczny ryczałt (MRR)
+                  </p>
+                  <p className="font-display text-[22px] sm:text-2xl font-semibold tabular-nums text-[var(--color-add-graphite)] mt-0.5 leading-tight whitespace-nowrap">
+                    {metrics.mrrNet > 0 ? formatPln(metrics.mrrNet) : '0 zł'}
                   </p>
                 </div>
-                <div className="bg-white border border-[#E4E5E7] rounded-md px-3.5 py-2.5">
-                  <p className="text-[11px] text-[#525866]">Realna stawka / godz.</p>
-                  <p className="font-display text-base font-bold font-mono tabular-nums text-[#1D1E20] mt-0.5 whitespace-nowrap">
+              )}
+
+              <div className="bg-[var(--color-add-canvas)] border border-[var(--color-add-border)] rounded-md px-3.5 py-2.5">
+                <p className="text-xs font-medium text-[var(--color-add-text-secondary)]">
+                  Obiekty techniczne
+                </p>
+                <p className="font-display text-[22px] sm:text-2xl font-semibold tabular-nums text-[var(--color-add-graphite)] mt-0.5 leading-tight">
+                  {formatNumberPl(company.sites?.length || 0)}
+                  <span className="text-sm font-semibold text-[var(--color-add-text-secondary)] ml-1">
+                    szt.
+                  </span>
+                </p>
+              </div>
+
+              {(showCompanyKpis || canAccessSupport) && (
+                <div className="bg-[var(--color-add-canvas)] border border-[var(--color-add-border)] rounded-md px-3.5 py-2.5">
+                  <p className="text-xs font-medium text-[var(--color-add-text-secondary)]">
+                    Pakiet wsparcia ({monthKey})
+                  </p>
+                  <p className="font-display text-[22px] sm:text-2xl font-semibold tabular-nums text-[var(--color-add-graphite)] mt-0.5 leading-tight whitespace-nowrap">
+                    {formatHours(metrics.workedHoursThisMonth)}
+                    {metrics.monthlyHoursLimit > 0
+                      ? ` / ${formatHours(metrics.monthlyHoursLimit)}`
+                      : ''}
+                  </p>
+                </div>
+              )}
+
+              {showCompanyKpis ? (
+                <div className="bg-[var(--color-add-canvas)] border border-[var(--color-add-border)] rounded-md px-3.5 py-2.5">
+                  <p className="text-xs font-medium text-[var(--color-add-text-secondary)]">
+                    Realna stawka / godz.
+                  </p>
+                  <p className="font-display text-[22px] sm:text-2xl font-semibold tabular-nums text-[var(--color-add-graphite)] mt-0.5 leading-tight whitespace-nowrap">
                     {metrics.realHourlyRatePln !== null
                       ? `${formatPln(metrics.realHourlyRatePln)}/h`
                       : '—'}
                   </p>
                 </div>
-              </>
-            ) : (
-              <div className="bg-white border border-[#E4E5E7] rounded-md px-3.5 py-2.5">
-                <p className="text-[11px] text-[#525866]">Rodzaj współpracy</p>
-                <p className="font-display text-sm font-bold text-[#1D1E20] mt-0.5 truncate">
-                  {company.contractType || 'Kontrahent B2B'}
-                </p>
-              </div>
-            )}
+              ) : (
+                <div className="bg-[var(--color-add-canvas)] border border-[var(--color-add-border)] rounded-md px-3.5 py-2.5">
+                  <p className="text-xs font-medium text-[var(--color-add-text-secondary)]">
+                    Rodzaj współpracy
+                  </p>
+                  <p className="font-display text-base font-semibold text-[var(--color-add-graphite)] mt-1 truncate">
+                    {company.contractType || 'Kontrahent B2B'}
+                  </p>
+                </div>
+              )}
+            </div>
+
+            <PageTabs<DrawerTab>
+              ariaLabel="Sekcje karty klienta"
+              variant="underline"
+              tabs={tabs}
+              activeId={effectiveActiveTab}
+              onChange={setActiveTab}
+            />
           </div>
-        </header>
-
-        {/* Horizontal 5-Tab Bar */}
-        <nav
-          aria-label="Sekcje karty klienta"
-          className="px-6 border-b border-[#E4E5E7] bg-white flex items-center gap-1 overflow-x-auto shrink-0"
-        >
-          {tabs.map((tab) => {
-            const isActive = effectiveActiveTab === tab.id;
-            return (
-              <button
-                key={tab.id}
-                type="button"
-                onClick={() => setActiveTab(tab.id)}
-                className={`relative px-3.5 py-3 text-xs font-medium whitespace-nowrap transition-colors cursor-pointer ${
-                  isActive
-                    ? 'text-[#1D1E20] font-semibold'
-                    : 'text-[#525866] hover:text-[#1D1E20]'
-                }`}
-              >
-                <span>{tab.label}</span>
-                {typeof tab.count === 'number' && (
-                  <span
-                    className={`ml-1.5 text-[11px] font-mono tabular-nums ${
-                      isActive ? 'text-[#E22322]' : 'text-[#6B7280]'
-                    }`}
-                  >
-                    {tab.count}
-                  </span>
-                )}
-                {isActive && (
-                  <span className="absolute left-0 right-0 bottom-0 h-0.5 bg-[#E22322]" />
-                )}
-              </button>
-            );
-          })}
-        </nav>
-
-        {/* Tab Body */}
-        <div className="flex-1 overflow-y-auto p-6 space-y-6 bg-[#F6F6F7]/40">
+        ) : undefined
+      }
+    >
+      {company && metrics && (
+        <>
           {/* TAB 1: PODSUMOWANIE */}
           {effectiveActiveTab === 'summary' && (
             <>
-              {/* Profitability / Support Package Monitor */}
-              {canViewFinancials && (
-                <section className="bg-white border border-[#E4E5E7] rounded-lg p-5 space-y-4">
+              {showCompanyKpis && (
+                <section className="bg-white border border-[var(--color-add-border)] rounded-lg p-5 space-y-4">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div>
-                      <h3 className="font-display text-sm font-bold text-[#1D1E20]">
+                      <h3 className="font-display text-base font-semibold text-[var(--color-add-graphite)]">
                         Rentowność umowy serwisowej ({monthKey})
                       </h3>
-                      <p className="text-xs text-[#525866] mt-0.5">
+                      <p className="text-xs text-[var(--color-add-text-secondary)] mt-0.5">
                         Zestawienie przepracowanych godzin wsparcia z pakietem w umowie cyklicznej.
                       </p>
                     </div>
-                    <span
-                      className={`inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold rounded-md whitespace-nowrap ${getProfitabilityBadgeClass(metrics.status)}`}
-                    >
-                      {metrics.status === 'exceeded' && <AlertTriangle className="w-3.5 h-3.5" />}
-                      {metrics.statusLabel}
-                    </span>
+                    <StatusBadge
+                      dot
+                      tone={mapProfitabilityStatusToTone(metrics.status)}
+                      icon={
+                        metrics.status === 'exceeded' ? (
+                          <AlertTriangle className="w-3.5 h-3.5" />
+                        ) : undefined
+                      }
+                      label={metrics.statusLabel}
+                    />
                   </div>
 
                   {metrics.monthlyHoursLimit > 0 ? (
                     <div className="space-y-2">
-                      <div className="flex items-center justify-between text-xs">
-                        <span className="text-[#525866]">
+                      <div className="flex items-center justify-between text-xs tabular-nums">
+                        <span className="text-[var(--color-add-text-secondary)]">
                           Wykorzystanie pakietu:{' '}
-                          <strong className="font-mono tabular-nums text-[#1D1E20]">
+                          <strong className="font-semibold text-[var(--color-add-graphite)]">
                             {formatHours(metrics.workedHoursThisMonth)} /{' '}
                             {formatHours(metrics.monthlyHoursLimit)}
                           </strong>
                         </span>
                         <span
-                          className={`font-mono tabular-nums font-semibold ${
+                          className={`font-semibold ${
                             metrics.status === 'exceeded'
-                              ? 'text-[#E22322]'
+                              ? 'text-[var(--color-add-danger)]'
                               : metrics.status === 'warning'
-                                ? 'text-amber-700'
-                                : 'text-emerald-700'
+                                ? 'text-[var(--color-add-warning)]'
+                                : 'text-[var(--color-add-success)]'
                           }`}
                         >
                           {metrics.usagePercent}%
                         </span>
                       </div>
-                      <div className="w-full h-2.5 bg-[#F0F1F3] rounded-full overflow-hidden">
+                      <div className="w-full h-2 bg-[#F0F1F3] rounded-full overflow-hidden">
                         <div
-                          className={`h-full rounded-full transition-all ${getProfitabilityBarClass(metrics.status)}`}
+                          className={`h-full rounded-full transition-all ${getProfitabilityBarClass(
+                            metrics.status
+                          )}`}
                           style={{ width: `${barWidthPct}%` }}
                         />
                       </div>
-                      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#525866] pt-1">
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--color-add-text-secondary)] pt-1 tabular-nums">
                         <span>
                           Ryczałt miesięczny:{' '}
-                          <strong className="font-mono text-[#1D1E20]">
+                          <strong className="font-medium text-[var(--color-add-graphite)]">
                             {formatPln(metrics.mrrNet)} netto
                           </strong>
                         </span>
                         <span>
                           Realna stawka godzinowa:{' '}
-                          <strong className="font-mono text-[#1D1E20]">
+                          <strong className="font-medium text-[var(--color-add-graphite)]">
                             {metrics.realHourlyRatePln !== null
                               ? `${formatPln(metrics.realHourlyRatePln)}/h netto`
                               : 'Brak przepracowanych godzin w tym miesiącu'}
@@ -638,33 +754,40 @@ export function CompanyDetail360Drawer({
                       </div>
                     </div>
                   ) : (
-                    <p className="text-xs text-[#525866] bg-[#FAFAFB] border border-[#E4E5E7] rounded-md px-3.5 py-2.5">
+                    <p className="text-xs text-[var(--color-add-text-secondary)] bg-[var(--color-add-canvas)] border border-[var(--color-add-border)] rounded-md px-3.5 py-2.5">
                       Brak aktywnego limitu godzin wsparcia w umowie cyklicznej. Ustaw pole{' '}
-                      <strong className="text-[#1D1E20]">Limit godzin wsparcia (mies.)</strong> w
-                      module Dokumenty okresowe, aby monitorować rentowność pakietu.
+                      <strong className="text-[var(--color-add-graphite)]">
+                        Limit godzin wsparcia (mies.)
+                      </strong>{' '}
+                      w module Dokumenty okresowe, aby monitorować rentowność pakietu.
                     </p>
                   )}
                 </section>
               )}
 
-              {/* Quick Summary Metrics */}
               {(canAccessSales ||
                 canAccessHikvision ||
                 canAccessInspections ||
-                showInvoicesSection) && (
-                <section className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                showInvoicesSection ||
+                canAccessContracts) && (
+                <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
                   {(canAccessSales || canAccessHikvision) && (
-                    <div className="bg-white border border-[#E4E5E7] rounded-lg p-4 space-y-1">
-                      <p className="text-xs font-medium text-[#525866]">
+                    <div className="bg-white border border-[var(--color-add-border)] rounded-lg p-4 space-y-1">
+                      <p className="text-xs font-medium text-[var(--color-add-text-muted)]">
                         {canAccessHikvision
                           ? 'Aktywne oferty i zamówienia'
                           : 'Aktywne oferty handlowe'}
                       </p>
-                      <p className="font-display text-2xl font-bold font-mono tabular-nums text-[#1D1E20]">
-                        {(canAccessSales ? activeOffersCount : 0) +
-                          (canAccessHikvision ? activeOrdersCount : 0)}
+                      <p className="font-display text-[30px] sm:text-[32px] font-semibold tabular-nums text-[var(--color-add-graphite)] leading-tight">
+                        {formatNumberPl(
+                          (canAccessSales ? activeOffersCount : 0) +
+                            (canAccessHikvision ? activeOrdersCount : 0)
+                        )}
+                        <span className="text-[20px] sm:text-[22px] font-semibold text-[var(--color-add-text-secondary)] ml-1.5">
+                          szt.
+                        </span>
                       </p>
-                      <p className="text-xs text-[#525866]">
+                      <p className="text-xs text-[var(--color-add-text-secondary)] tabular-nums">
                         {canAccessSales ? `Otwarte oferty: ${activeOffersCount}` : ''}
                         {canAccessSales && canAccessHikvision ? ' · ' : ''}
                         {canAccessHikvision ? `Aktywne ZD Hikvision: ${activeOrdersCount}` : ''}
@@ -672,86 +795,109 @@ export function CompanyDetail360Drawer({
                     </div>
                   )}
 
-                  {(canAccessInspections || showInvoicesSection) && (
-                    <div className="bg-white border border-[#E4E5E7] rounded-lg p-4 space-y-1">
-                      <p className="text-xs font-medium text-[#525866]">
-                        {showInvoicesSection
-                          ? 'Najbliższy termin przeglądu / faktury'
-                          : 'Najbliższy termin przeglądu'}
+                  {(canAccessInspections || showInvoicesSection || canAccessContracts) && (
+                    <div className="bg-white border border-[var(--color-add-border)] rounded-lg p-4 space-y-1">
+                      <p className="text-xs font-medium text-[var(--color-add-text-muted)]">
+                        Najbliższy termin klienta
                       </p>
                       {nearestEvent ? (
                         <>
-                          <p className="font-display text-xl font-bold font-mono tabular-nums text-[#1D1E20]">
+                          <p className="font-display text-2xl sm:text-[26px] font-semibold tabular-nums text-[var(--color-add-graphite)] leading-tight">
                             {formatPlDate(nearestEvent.date)}
                           </p>
-                          <p className="text-xs text-[#525866] truncate">{nearestEvent.label}</p>
+                          <p className="text-xs text-[var(--color-add-text-secondary)] truncate">
+                            {nearestEvent.label}
+                          </p>
                         </>
                       ) : (
                         <>
-                          <p className="font-display text-xl font-bold text-[#9CA3AF]">—</p>
-                          <p className="text-xs text-[#525866]">Brak zaplanowanych terminów</p>
+                          <p className="font-display text-2xl font-semibold text-[#9CA3AF]">—</p>
+                          <p className="text-xs text-[var(--color-add-text-secondary)]">
+                            Brak zaplanowanych terminów
+                          </p>
                         </>
                       )}
+                    </div>
+                  )}
+
+                  {canAccessContracts && (
+                    <div className="bg-white border border-[var(--color-add-border)] rounded-lg p-4 space-y-1">
+                      <p className="text-xs font-medium text-[var(--color-add-text-muted)]">
+                        Umowy SLA i gwarancje
+                      </p>
+                      <p className="font-display text-[30px] sm:text-[32px] font-semibold tabular-nums text-[var(--color-add-graphite)] leading-tight">
+                        {formatNumberPl(linkedContracts.length + linkedWarranties.length)}
+                        <span className="text-[20px] sm:text-[22px] font-semibold text-[var(--color-add-text-secondary)] ml-1.5">
+                          poz.
+                        </span>
+                      </p>
+                      <p className="text-xs text-[var(--color-add-text-secondary)] tabular-nums">
+                        Umowy: {linkedContracts.length} · Gwarancje: {linkedWarranties.length}
+                      </p>
                     </div>
                   )}
                 </section>
               )}
 
-              {/* Company Profile & SLA */}
               {(company.companyAddress || company.slaNotes) && (
-                <section className="bg-white border border-[#E4E5E7] rounded-lg p-4 space-y-1.5 text-xs">
+                <section className="bg-white border border-[var(--color-add-border)] rounded-lg p-4 space-y-1.5 text-xs">
                   {company.companyAddress && (
-                    <p className="text-[#374151]">
-                      <span className="font-semibold text-[#1D1E20]">Siedziba: </span>
+                    <p className="text-[var(--color-add-text-muted)]">
+                      <span className="font-semibold text-[var(--color-add-graphite)]">
+                        Siedziba:{' '}
+                      </span>
                       {company.companyAddress}
                     </p>
                   )}
                   {company.slaNotes && (
-                    <p className="text-[#374151]">
-                      <span className="font-semibold text-[#1D1E20]">Warunki SLA / uwagi: </span>
+                    <p className="text-[var(--color-add-text-muted)]">
+                      <span className="font-semibold text-[var(--color-add-graphite)]">
+                        Warunki SLA / uwagi:{' '}
+                      </span>
                       {company.slaNotes}
                     </p>
                   )}
                 </section>
               )}
 
-              {/* Recent Cross-Module Activity */}
-              <section className="bg-white border border-[#E4E5E7] rounded-lg overflow-hidden">
-                <div className="px-4 py-3 border-b border-[#E4E5E7] flex items-center justify-between">
-                  <h3 className="font-display text-sm font-bold text-[#1D1E20]">
+              <section className="bg-white border border-[var(--color-add-border)] rounded-lg overflow-hidden">
+                <div className="px-4 py-3 border-b border-[var(--color-add-border)] flex items-center justify-between">
+                  <h3 className="font-display text-sm font-semibold text-[var(--color-add-graphite)]">
                     Ostatnie zdarzenia klienta
                   </h3>
-                  <span className="text-[11px] font-mono tabular-nums text-[#525866]">
+                  <span className="text-xs tabular-nums text-[var(--color-add-text-secondary)]">
                     {recentEvents.length} poz.
                   </span>
                 </div>
                 {recentEvents.length === 0 ? (
-                  <p className="p-6 text-xs text-[#525866] text-center">
-                    Brak powiązanych zdarzeń w modułach operacyjnych i handlowych.
+                  <p className="p-6 text-xs text-[var(--color-add-text-secondary)] text-center">
+                    Brak powiązanych zdarzeń w dostępnych modułach.
                   </p>
                 ) : (
-                  <ul className="divide-y divide-[#E4E5E7]">
+                  <ul className="divide-y divide-[var(--color-add-border)]">
                     {recentEvents.map((ev) => (
                       <li
                         key={ev.id}
-                        className="px-4 py-3 flex items-start justify-between gap-3 hover:bg-[#FAFAFB]"
+                        className="px-4 py-3 flex items-start justify-between gap-3 hover:bg-[var(--color-add-canvas)]"
                       >
                         <div className="min-w-0 flex-1">
-                          <div className="flex items-center gap-2 text-[11px] text-[#525866]">
-                            <span className="font-semibold text-[#1D1E20]">{ev.module}</span>
+                          <div className="flex items-center gap-2 text-xs text-[var(--color-add-text-secondary)]">
+                            <span className="font-medium text-[var(--color-add-graphite)]">
+                              {ev.module}
+                            </span>
                             {ev.date && (
                               <>
                                 <span>·</span>
-                                <span className="font-mono tabular-nums">
-                                  {formatPlDate(ev.date)}
-                                </span>
+                                <span className="tabular-nums">{formatPlDate(ev.date)}</span>
                               </>
                             )}
                           </div>
-                          <p className="text-xs font-medium text-[#1D1E20] mt-0.5 truncate">
+                          <p className="text-[13px] font-medium text-[var(--color-add-graphite)] mt-0.5 truncate">
                             {ev.title}
                           </p>
-                          <p className="text-[11px] text-[#525866] mt-0.5">{ev.detail}</p>
+                          <p className="text-xs text-[var(--color-add-text-secondary)] mt-0.5 tabular-nums">
+                            {ev.detail}
+                          </p>
                         </div>
                         {onNavigateModule && (
                           <button
@@ -760,7 +906,7 @@ export function CompanyDetail360Drawer({
                               onClose();
                               onNavigateModule(ev.targetTab);
                             }}
-                            className="text-[11px] font-medium text-[#525866] hover:text-[#E22322] inline-flex items-center gap-0.5 shrink-0 cursor-pointer"
+                            className="text-xs font-medium text-[var(--color-add-text-secondary)] hover:text-[var(--color-add-red)] inline-flex items-center gap-0.5 shrink-0 cursor-pointer"
                           >
                             Otwórz
                             <ArrowUpRight className="w-3 h-3" />
@@ -779,29 +925,31 @@ export function CompanyDetail360Drawer({
             <section className="space-y-4">
               <div className="flex items-center justify-between gap-3">
                 <div>
-                  <h3 className="font-display text-sm font-bold text-[#1D1E20]">
+                  <h3 className="font-display text-base font-semibold text-[var(--color-add-graphite)]">
                     Obiekty techniczne przypisane do firmy
                   </h3>
-                  <p className="text-xs text-[#525866] mt-0.5">
-                    Lokalizacje instalacji gotowe do ofertowania i planowania przeglądów.
+                  <p className="text-xs text-[var(--color-add-text-secondary)] mt-0.5">
+                    Lokalizacje instalacji gotowe do ofertowania, umów i przeglądów.
                   </p>
                 </div>
-                <button
-                  type="button"
+                <Button
+                  variant="secondary"
+                  size="sm"
                   onClick={() => setAddingSite((v) => !v)}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#1D1E20] bg-white border border-[#D4D6DA] hover:bg-[#F6F6F7] rounded-md cursor-pointer whitespace-nowrap"
                 >
-                  <Plus className="w-3.5 h-3.5" />
+                  <Plus className="w-3.5 h-3.5 mr-1.5 inline" />
                   {addingSite ? 'Anuluj' : 'Dodaj obiekt'}
-                </button>
+                </Button>
               </div>
 
               {addingSite && (
                 <form
                   onSubmit={handleSaveInlineSite}
-                  className="bg-white border border-[#D4D6DA] rounded-lg p-4 space-y-3"
+                  className="bg-white border border-[var(--color-add-border-input)] rounded-lg p-4 space-y-3"
                 >
-                  <p className="text-xs font-bold text-[#1D1E20]">Nowy obiekt techniczny</p>
+                  <p className="text-xs font-semibold text-[var(--color-add-graphite)]">
+                    Nowy obiekt techniczny
+                  </p>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <input
                       type="text"
@@ -809,86 +957,87 @@ export function CompanyDetail360Drawer({
                       value={newSite.name}
                       onChange={(e) => setNewSite((p) => ({ ...p, name: e.target.value }))}
                       placeholder="Nazwa obiektu (np. Magazyn Centralny) *"
-                      className="w-full px-3 py-2 text-xs bg-white border border-[#D4D6DA] rounded-md focus:outline-none focus:border-[#E22322]"
+                      className="w-full px-3 py-2 text-xs bg-white border border-[var(--color-add-border-input)] rounded-md focus:outline-none focus:border-[var(--color-add-red)]"
                     />
                     <input
                       type="text"
                       value={newSite.address}
                       onChange={(e) => setNewSite((p) => ({ ...p, address: e.target.value }))}
                       placeholder="Adres lokalizacji"
-                      className="w-full px-3 py-2 text-xs bg-white border border-[#D4D6DA] rounded-md focus:outline-none focus:border-[#E22322]"
+                      className="w-full px-3 py-2 text-xs bg-white border border-[var(--color-add-border-input)] rounded-md focus:outline-none focus:border-[var(--color-add-red)]"
                     />
                     <input
                       type="text"
                       value={newSite.systemScope}
                       onChange={(e) => setNewSite((p) => ({ ...p, systemScope: e.target.value }))}
                       placeholder="Zakres systemów (np. CCTV + KD + SSWiN)"
-                      className="w-full px-3 py-2 text-xs bg-white border border-[#D4D6DA] rounded-md focus:outline-none focus:border-[#E22322]"
+                      className="w-full px-3 py-2 text-xs bg-white border border-[var(--color-add-border-input)] rounded-md focus:outline-none focus:border-[var(--color-add-red)]"
                     />
                     <input
                       type="text"
                       value={newSite.notes}
                       onChange={(e) => setNewSite((p) => ({ ...p, notes: e.target.value }))}
                       placeholder="Uwagi techniczne (dostęp, RACK, itp.)"
-                      className="w-full px-3 py-2 text-xs bg-white border border-[#D4D6DA] rounded-md focus:outline-none focus:border-[#E22322]"
+                      className="w-full px-3 py-2 text-xs bg-white border border-[var(--color-add-border-input)] rounded-md focus:outline-none focus:border-[var(--color-add-red)]"
                     />
                   </div>
                   <div className="flex justify-end gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setAddingSite(false)}
-                      className="px-3 py-1.5 text-xs font-medium add-btn-secondary rounded-md cursor-pointer"
-                    >
+                    <Button variant="secondary" size="sm" onClick={() => setAddingSite(false)}>
                       Anuluj
-                    </button>
-                    <button
-                      type="submit"
-                      disabled={savingSite}
-                      className="px-3.5 py-1.5 text-xs font-semibold add-btn-primary disabled:opacity-50 rounded-md cursor-pointer"
-                    >
+                    </Button>
+                    <Button type="submit" variant="primary" size="sm" disabled={savingSite}>
                       {savingSite ? 'Zapisywanie...' : 'Zapisz obiekt'}
-                    </button>
+                    </Button>
                   </div>
                 </form>
               )}
 
               {!company.sites || company.sites.length === 0 ? (
-                <div className="bg-white border border-[#E4E5E7] rounded-lg p-8 text-center text-xs text-[#525866]">
+                <div className="bg-white border border-[var(--color-add-border)] rounded-lg p-8 text-center text-xs text-[var(--color-add-text-secondary)]">
                   Brak przypisanych obiektów technicznych dla tej firmy.
                 </div>
               ) : (
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
                   {company.sites.map((site) => (
                     <div
                       key={site.id}
-                      className="bg-white border border-[#E4E5E7] rounded-lg p-4 flex flex-col justify-between gap-3"
+                      className="bg-white border border-[var(--color-add-border)] rounded-lg p-4 flex flex-col justify-between gap-3"
                     >
                       <div className="space-y-1">
                         <div className="flex items-start gap-2">
-                          <MapPin className="w-4 h-4 text-[#E22322] shrink-0 mt-0.5" />
-                          <p className="text-sm font-semibold text-[#1D1E20]">{site.name}</p>
+                          <MapPin
+                            className="w-4 h-4 text-[var(--color-add-red)] shrink-0 mt-0.5"
+                            aria-hidden="true"
+                          />
+                          <p className="text-sm font-semibold text-[var(--color-add-graphite)]">
+                            {site.name}
+                          </p>
                         </div>
                         {site.address && (
-                          <p className="text-xs text-[#525866] pl-6">{site.address}</p>
+                          <p className="text-xs text-[var(--color-add-text-secondary)] pl-6">
+                            {site.address}
+                          </p>
                         )}
                         {site.systemScope && (
-                          <p className="text-xs font-medium text-[#374151] pl-6 pt-1">
+                          <p className="text-xs font-medium text-[var(--color-add-text-muted)] pl-6 pt-1">
                             Systemy: {site.systemScope}
                           </p>
                         )}
                         {site.notes && (
-                          <p className="text-[11px] text-[#525866] pl-6">{site.notes}</p>
+                          <p className="text-xs text-[var(--color-add-text-secondary)] pl-6">
+                            {site.notes}
+                          </p>
                         )}
                       </div>
                       {onStartOfferForSite && (
-                        <div className="pl-6 pt-2 border-t border-[#F0F1F3]">
+                        <div className="pl-6 pt-2 border-t border-[var(--color-add-border)]">
                           <button
                             type="button"
                             onClick={() => {
                               onClose();
                               onStartOfferForSite(company, site);
                             }}
-                            className="inline-flex items-center gap-1 text-xs font-semibold text-[#E22322] hover:text-[#B81918] cursor-pointer"
+                            className="inline-flex items-center gap-1 text-xs font-medium text-[var(--color-add-red)] hover:text-[#B81918] cursor-pointer"
                           >
                             <Briefcase className="w-3.5 h-3.5" />
                             Nowa oferta dla tego obiektu
@@ -904,312 +1053,333 @@ export function CompanyDetail360Drawer({
 
           {/* TAB 3: OFERTY I ZAMÓWIENIA */}
           {effectiveActiveTab === 'offers_orders' && (
-            <div className="space-y-6">
-              {/* Sales Offers */}
+            <div className="space-y-5">
               {canAccessSales && (
-              <section className="bg-white border border-[#E4E5E7] rounded-lg overflow-hidden">
-                <div className="px-4 py-3 border-b border-[#E4E5E7] flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    <Briefcase className="w-4 h-4 text-[#525866]" />
-                    <h3 className="font-display text-sm font-bold text-[#1D1E20]">
-                      Oferty handlowe ({linkedOffers.length})
-                    </h3>
+                <section className="bg-white border border-[var(--color-add-border)] rounded-lg overflow-hidden">
+                  <div className="px-4 py-3 border-b border-[var(--color-add-border)] flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <Briefcase className="w-4 h-4 text-[var(--color-add-text-secondary)]" />
+                      <h3 className="font-display text-sm font-semibold text-[var(--color-add-graphite)]">
+                        Oferty handlowe ({linkedOffers.length})
+                      </h3>
+                    </div>
+                    <div className="flex items-center gap-3">
+                      {onStartOfferForSite && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onClose();
+                            onStartOfferForSite(company, company.sites?.[0]);
+                          }}
+                          className="text-xs font-medium text-[var(--color-add-graphite)] hover:text-[var(--color-add-red)] cursor-pointer"
+                        >
+                          + Nowa oferta
+                        </button>
+                      )}
+                      {onNavigateModule && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onClose();
+                            onNavigateModule('sales-all');
+                          }}
+                          className="text-xs text-[var(--color-add-text-secondary)] hover:text-[var(--color-add-graphite)] inline-flex items-center gap-0.5 cursor-pointer"
+                        >
+                          Moduł Ofert <ArrowUpRight className="w-3 h-3" />
+                        </button>
+                      )}
+                    </div>
                   </div>
-                  <div className="flex items-center gap-2">
-                    {onStartOfferForSite && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          onClose();
-                          onStartOfferForSite(company, company.sites?.[0]);
-                        }}
-                        className="text-xs font-semibold text-[#1D1E20] hover:text-[#E22322] cursor-pointer"
-                      >
-                        + Nowa oferta
-                      </button>
-                    )}
+                  {linkedOffers.length === 0 ? (
+                    <p className="p-6 text-xs text-[var(--color-add-text-secondary)] text-center">
+                      Brak powiązanych ofert handlowych.
+                    </p>
+                  ) : (
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-left border-collapse text-[13px]">
+                        <thead>
+                          <tr className="border-b border-[var(--color-add-border)] bg-[var(--color-add-canvas)] text-xs font-medium text-[var(--color-add-text-muted)]">
+                            <th className="py-2.5 px-4">Numer</th>
+                            <th className="py-2.5 px-4">Obiekt / system</th>
+                            <th className="py-2.5 px-4">Data</th>
+                            <th className="py-2.5 px-4">Status</th>
+                            {showOffersPricing && (
+                              <th className="py-2.5 px-4 text-right">Wartość netto</th>
+                            )}
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-[var(--color-add-border)]">
+                          {linkedOffers.map((offer) => {
+                            const st = OFFER_STATUS_META[offer.status] || OFFER_STATUS_META.draft;
+                            return (
+                              <tr key={offer.id} className="hover:bg-[var(--color-add-canvas)]">
+                                <td className="py-2.5 px-4 font-mono font-medium text-[var(--color-add-graphite)] whitespace-nowrap">
+                                  {offer.refNumber}
+                                </td>
+                                <td className="py-2.5 px-4 text-[var(--color-add-text-muted)]">
+                                  <p className="font-medium text-[var(--color-add-graphite)]">
+                                    {offer.siteName || '—'}
+                                  </p>
+                                  {offer.systemName && (
+                                    <p className="text-xs text-[var(--color-add-text-secondary)]">
+                                      {offer.systemName}
+                                    </p>
+                                  )}
+                                </td>
+                                <td className="py-2.5 px-4 tabular-nums text-[var(--color-add-text-secondary)] whitespace-nowrap">
+                                  {formatPlDate(offer.documentDate)}
+                                </td>
+                                <td className="py-2.5 px-4 whitespace-nowrap">
+                                  <StatusBadge label={st.label} tone={st.tone} />
+                                </td>
+                                {showOffersPricing && (
+                                  <td className="py-2.5 px-4 text-right tabular-nums font-semibold text-[var(--color-add-graphite)] whitespace-nowrap">
+                                    {formatPln(offer.totalNet)}
+                                  </td>
+                                )}
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </section>
+              )}
+
+              {canAccessHikvision && (
+                <section className="bg-white border border-[var(--color-add-border)] rounded-lg overflow-hidden">
+                  <div className="px-4 py-3 border-b border-[var(--color-add-border)] flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <Package className="w-4 h-4 text-[var(--color-add-text-secondary)]" />
+                      <h3 className="font-display text-sm font-semibold text-[var(--color-add-graphite)]">
+                        Zamówienia Hikvision ({linkedOrders.length})
+                      </h3>
+                    </div>
                     {onNavigateModule && (
                       <button
                         type="button"
                         onClick={() => {
                           onClose();
-                          onNavigateModule('sales-all');
+                          onNavigateModule('hikvision-active');
                         }}
-                        className="text-xs text-[#525866] hover:text-[#1D1E20] inline-flex items-center gap-0.5 cursor-pointer"
+                        className="text-xs text-[var(--color-add-text-secondary)] hover:text-[var(--color-add-graphite)] inline-flex items-center gap-0.5 cursor-pointer"
                       >
-                        Moduł Ofert <ArrowUpRight className="w-3 h-3" />
+                        Moduł Hikvision <ArrowUpRight className="w-3 h-3" />
                       </button>
                     )}
                   </div>
-                </div>
-                {linkedOffers.length === 0 ? (
-                  <p className="p-6 text-xs text-[#525866] text-center">
-                    Brak powiązanych ofert handlowych.
-                  </p>
-                ) : (
-                  <div className="overflow-x-auto">
-                    <table className="w-full text-left border-collapse text-xs">
-                      <thead>
-                        <tr className="border-b border-[#E4E5E7] bg-[#FAFAFB] text-[#525866]">
-                          <th className="py-2.5 px-4 font-medium">Numer</th>
-                          <th className="py-2.5 px-4 font-medium">Obiekt / system</th>
-                          <th className="py-2.5 px-4 font-medium">Data</th>
-                          <th className="py-2.5 px-4 font-medium">Status</th>
-                          <th className="py-2.5 px-4 font-medium text-right">Netto</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-[#E4E5E7]">
-                        {linkedOffers.map((offer) => {
-                          const st = OFFER_STATUS_LABELS[offer.status] || OFFER_STATUS_LABELS.draft;
-                          return (
-                            <tr key={offer.id} className="hover:bg-[#FAFAFB]">
-                              <td className="py-2.5 px-4 font-mono font-semibold text-[#1D1E20] whitespace-nowrap">
-                                {offer.refNumber}
-                              </td>
-                              <td className="py-2.5 px-4 text-[#374151]">
-                                <p className="font-medium text-[#1D1E20]">
-                                  {offer.siteName || '—'}
-                                </p>
-                                {offer.systemName && (
-                                  <p className="text-[11px] text-[#525866]">{offer.systemName}</p>
-                                )}
-                              </td>
-                              <td className="py-2.5 px-4 font-mono tabular-nums text-[#525866] whitespace-nowrap">
-                                {formatPlDate(offer.documentDate)}
-                              </td>
-                              <td className="py-2.5 px-4 whitespace-nowrap">
-                                <span
-                                  className={`inline-block px-2 py-0.5 text-[11px] font-medium rounded border ${st.cls}`}
-                                >
-                                  {st.label}
-                                </span>
-                              </td>
-                              <td className="py-2.5 px-4 text-right font-mono tabular-nums font-semibold text-[#1D1E20] whitespace-nowrap">
-                                {formatPln(offer.totalNet)}
-                              </td>
-                            </tr>
-                          );
-                        })}
-                      </tbody>
-                    </table>
-                  </div>
-                )}
-              </section>
-              )}
-
-              {/* Hikvision Orders */}
-              {canAccessHikvision && (
-              <section className="bg-white border border-[#E4E5E7] rounded-lg overflow-hidden">
-                <div className="px-4 py-3 border-b border-[#E4E5E7] flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    <Package className="w-4 h-4 text-[#525866]" />
-                    <h3 className="font-display text-sm font-bold text-[#1D1E20]">
-                      Zamówienia Hikvision ({linkedOrders.length})
-                    </h3>
-                  </div>
-                  {onNavigateModule && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        onClose();
-                        onNavigateModule('hikvision-active');
-                      }}
-                      className="text-xs text-[#525866] hover:text-[#1D1E20] inline-flex items-center gap-0.5 cursor-pointer"
-                    >
-                      Moduł Hikvision <ArrowUpRight className="w-3 h-3" />
-                    </button>
-                  )}
-                </div>
-                {linkedOrders.length === 0 ? (
-                  <p className="p-6 text-xs text-[#525866] text-center">
-                    Brak powiązanych zamówień Hikvision (ZD).
-                  </p>
-                ) : (
-                  <ul className="divide-y divide-[#E4E5E7]">
-                    {linkedOrders.map((order) => {
-                      const g = getHikvisionOrderGuidance(order);
-                      return (
-                        <li
-                          key={order.id}
-                          className="px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2"
-                        >
-                          <div className="min-w-0">
-                            <div className="flex flex-wrap items-center gap-2">
-                              <span className="font-mono text-xs font-bold text-[#1D1E20] whitespace-nowrap">
-                                {order.zdNumber}
-                              </span>
-                              {order.offerCode && (
-                                <span className="font-mono text-[11px] text-[#525866] whitespace-nowrap">
-                                  Kod: {order.offerCode}
-                                </span>
-                              )}
-                              {order.sapNumber && (
-                                <span className="font-mono text-[11px] text-emerald-700 whitespace-nowrap">
-                                  SAP: {order.sapNumber}
-                                </span>
-                              )}
-                            </div>
-                            {order.note && (
-                              <p className="text-xs text-[#374151] mt-0.5">{order.note}</p>
-                            )}
-                          </div>
-                          <span
-                            className={`text-xs font-medium shrink-0 ${
+                  {linkedOrders.length === 0 ? (
+                    <p className="p-6 text-xs text-[var(--color-add-text-secondary)] text-center">
+                      Brak powiązanych zamówień Hikvision (ZD).
+                    </p>
+                  ) : (
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-left border-collapse text-[13px]">
+                        <thead>
+                          <tr className="border-b border-[var(--color-add-border)] bg-[var(--color-add-canvas)] text-xs font-medium text-[var(--color-add-text-muted)]">
+                            <th className="py-2.5 px-4">Numer ZD</th>
+                            <th className="py-2.5 px-4">Kod oferty / SAP</th>
+                            <th className="py-2.5 px-4">Uwagi</th>
+                            <th className="py-2.5 px-4 text-right">Status</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-[var(--color-add-border)]">
+                          {linkedOrders.map((order) => {
+                            const g = getHikvisionOrderGuidance(order);
+                            const badgeTone: StatusTone =
                               g.tone === 'emerald'
-                                ? 'text-emerald-700'
+                                ? 'success'
                                 : g.tone === 'crimson'
-                                  ? 'text-[#E22322]'
-                                  : 'text-amber-700'
-                            }`}
-                          >
-                            {g.text}
-                          </span>
-                        </li>
-                      );
-                    })}
-                  </ul>
-                )}
-              </section>
+                                  ? 'danger'
+                                  : 'warning';
+                            return (
+                              <tr key={order.id} className="hover:bg-[var(--color-add-canvas)]">
+                                <td className="py-2.5 px-4 font-mono font-medium text-[var(--color-add-graphite)] whitespace-nowrap">
+                                  {order.zdNumber}
+                                </td>
+                                <td className="py-2.5 px-4 text-xs whitespace-nowrap">
+                                  <div className="flex flex-wrap items-center gap-2">
+                                    {order.offerCode && (
+                                      <span className="font-mono text-[var(--color-add-text-secondary)]">
+                                        Kod: {order.offerCode}
+                                      </span>
+                                    )}
+                                    {order.sapNumber && (
+                                      <span className="font-mono text-[var(--color-add-success)]">
+                                        SAP: {order.sapNumber}
+                                      </span>
+                                    )}
+                                    {!order.offerCode && !order.sapNumber && (
+                                      <span className="text-[var(--color-add-text-secondary)]">—</span>
+                                    )}
+                                  </div>
+                                </td>
+                                <td className="py-2.5 px-4 text-xs text-[var(--color-add-text-muted)]">
+                                  {order.note || '—'}
+                                </td>
+                                <td className="py-2.5 px-4 text-right whitespace-nowrap">
+                                  <StatusBadge label={g.text} tone={badgeTone} />
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </section>
               )}
             </div>
           )}
 
           {/* TAB 4: PRZEGLĄDY I WSPARCIE */}
           {effectiveActiveTab === 'inspections_support' && (
-            <div className="space-y-6">
-              {/* Service Inspections */}
+            <div className="space-y-5">
               {canAccessInspections && (
-              <section className="bg-white border border-[#E4E5E7] rounded-lg overflow-hidden">
-                <div className="px-4 py-3 border-b border-[#E4E5E7] flex items-center justify-between">
-                  <div className="flex items-center gap-2">
-                    <ClipboardCheck className="w-4 h-4 text-[#525866]" />
-                    <h3 className="font-display text-sm font-bold text-[#1D1E20]">
-                      Przeglądy serwisowe ({linkedInspections.length})
-                    </h3>
-                  </div>
-                  {onNavigateModule && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        onClose();
-                        onNavigateModule('inspections-all');
-                      }}
-                      className="text-xs text-[#525866] hover:text-[#1D1E20] inline-flex items-center gap-0.5 cursor-pointer"
-                    >
-                      Moduł Przeglądów <ArrowUpRight className="w-3 h-3" />
-                    </button>
-                  )}
-                </div>
-                {linkedInspections.length === 0 ? (
-                  <p className="p-6 text-xs text-[#525866] text-center">
-                    Brak zaplanowanych przeglądów serwisowych dla tej firmy.
-                  </p>
-                ) : (
-                  <ul className="divide-y divide-[#E4E5E7]">
-                    {linkedInspections.map((insp) => (
-                      <li
-                        key={insp.id}
-                        className="px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs"
+                <section className="bg-white border border-[var(--color-add-border)] rounded-lg overflow-hidden">
+                  <div className="px-4 py-3 border-b border-[var(--color-add-border)] flex items-center justify-between">
+                    <div className="flex items-center gap-2">
+                      <ClipboardCheck className="w-4 h-4 text-[var(--color-add-text-secondary)]" />
+                      <h3 className="font-display text-sm font-semibold text-[var(--color-add-graphite)]">
+                        Przeglądy serwisowe ({linkedInspections.length})
+                      </h3>
+                    </div>
+                    {onNavigateModule && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onClose();
+                          onNavigateModule('inspections-all');
+                        }}
+                        className="text-xs text-[var(--color-add-text-secondary)] hover:text-[var(--color-add-graphite)] inline-flex items-center gap-0.5 cursor-pointer"
                       >
-                        <div>
-                          <p className="font-semibold text-[#1D1E20]">{insp.systemScope}</p>
-                          <p className="text-[#525866] mt-0.5">
-                            {insp.siteAddress || '—'} · Technik: {insp.assignedTechnician || '—'}
-                          </p>
-                        </div>
-                        <div className="sm:text-right shrink-0">
-                          <p className="font-mono tabular-nums font-semibold text-[#1D1E20] whitespace-nowrap">
-                            <Calendar className="w-3 h-3 inline mr-1 text-[#525866]" />
-                            {formatPlDate(insp.nextDueDate)}
-                          </p>
-                          <p className="text-[11px] text-[#525866] mt-0.5">
-                            {getInspectionBillingLabel(insp.billingType)}
-                            {canViewFinancials &&
-                              insp.billingType === 'paid' &&
-                              ` · ${formatPln(insp.priceNetPln)}`}
-                          </p>
-                        </div>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </section>
+                        Moduł Przeglądów <ArrowUpRight className="w-3 h-3" />
+                      </button>
+                    )}
+                  </div>
+                  {linkedInspections.length === 0 ? (
+                    <p className="p-6 text-xs text-[var(--color-add-text-secondary)] text-center">
+                      Brak zaplanowanych przeglądów serwisowych dla tej firmy.
+                    </p>
+                  ) : (
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-left border-collapse text-[13px]">
+                        <thead>
+                          <tr className="border-b border-[var(--color-add-border)] bg-[var(--color-add-canvas)] text-xs font-medium text-[var(--color-add-text-muted)]">
+                            <th className="py-2.5 px-4">Zakres systemu</th>
+                            <th className="py-2.5 px-4">Lokalizacja / Technik</th>
+                            <th className="py-2.5 px-4">Rozliczenie</th>
+                            <th className="py-2.5 px-4 text-right">Następny termin</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-[var(--color-add-border)]">
+                          {linkedInspections.map((insp) => (
+                            <tr key={insp.id} className="hover:bg-[var(--color-add-canvas)]">
+                              <td className="py-2.5 px-4 font-medium text-[var(--color-add-graphite)]">
+                                {insp.systemScope}
+                              </td>
+                              <td className="py-2.5 px-4 text-xs text-[var(--color-add-text-secondary)]">
+                                {insp.siteAddress || '—'} · Technik: {insp.assignedTechnician || '—'}
+                              </td>
+                              <td className="py-2.5 px-4 text-xs text-[var(--color-add-text-muted)] tabular-nums whitespace-nowrap">
+                                {getInspectionBillingLabel(insp.billingType)}
+                                {showContractsFinance &&
+                                  insp.billingType === 'paid' &&
+                                  ` · ${formatPln(insp.priceNetPln)}`}
+                              </td>
+                              <td className="py-2.5 px-4 text-right tabular-nums font-medium text-[var(--color-add-graphite)] whitespace-nowrap">
+                                {formatPlDate(insp.nextDueDate)}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </section>
               )}
 
-              {/* Support Logs */}
               {canAccessSupport && (
-              <section className="bg-white border border-[#E4E5E7] rounded-lg overflow-hidden">
-                <div className="px-4 py-3 border-b border-[#E4E5E7] flex items-center justify-between">
-                  <div className="flex items-center gap-2">
-                    <Clock className="w-4 h-4 text-[#525866]" />
-                    <h3 className="font-display text-sm font-bold text-[#1D1E20]">
-                      Rejestr wsparcia technicznego ({linkedSupportLogs.length})
-                    </h3>
-                  </div>
-                  {onNavigateModule && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        onClose();
-                        onNavigateModule('support-list');
-                      }}
-                      className="text-xs text-[#525866] hover:text-[#1D1E20] inline-flex items-center gap-0.5 cursor-pointer"
-                    >
-                      Moduł Wsparcia <ArrowUpRight className="w-3 h-3" />
-                    </button>
-                  )}
-                </div>
-                {linkedSupportLogs.length === 0 ? (
-                  <p className="p-6 text-xs text-[#525866] text-center">
-                    Brak wpisów godzin wsparcia dla tej firmy.
-                  </p>
-                ) : (
-                  <ul className="divide-y divide-[#E4E5E7]">
-                    {linkedSupportLogs.map((log) => (
-                      <li
-                        key={log.id}
-                        className="px-4 py-3 flex items-start justify-between gap-3 text-xs"
+                <section className="bg-white border border-[var(--color-add-border)] rounded-lg overflow-hidden">
+                  <div className="px-4 py-3 border-b border-[var(--color-add-border)] flex items-center justify-between">
+                    <div className="flex items-center gap-2">
+                      <Clock className="w-4 h-4 text-[var(--color-add-text-secondary)]" />
+                      <h3 className="font-display text-sm font-semibold text-[var(--color-add-graphite)]">
+                        Rejestr wsparcia technicznego ({linkedSupportLogs.length})
+                      </h3>
+                    </div>
+                    {onNavigateModule && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onClose();
+                          onNavigateModule('support-list');
+                        }}
+                        className="text-xs text-[var(--color-add-text-secondary)] hover:text-[var(--color-add-graphite)] inline-flex items-center gap-0.5 cursor-pointer"
                       >
-                        <div className="min-w-0 flex-1">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <span className="font-mono tabular-nums font-semibold text-[#1D1E20] whitespace-nowrap">
-                              {formatPlDate(log.date)}
-                            </span>
-                            <span className="text-[11px] text-[#525866]">
-                              {(log.status || 'completed') === 'planned'
-                                ? 'Zaplanowane'
-                                : 'Wykonane'}
-                            </span>
-                            <span className="text-[11px] text-[#525866]">
-                              · {getSupportBillingLabel(log.billingMode)}
-                            </span>
-                            {log.ticketRef && (
-                              <span className="font-mono text-[11px] text-[#525866] whitespace-nowrap">
-                                · {log.ticketRef}
-                              </span>
-                            )}
-                          </div>
-                          <p className="text-[#374151] mt-1">{log.description || '—'}</p>
-                        </div>
-                        <span className="font-mono tabular-nums font-bold text-[#1D1E20] whitespace-nowrap shrink-0">
-                          {formatHours(log.hours)}
-                        </span>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </section>
+                        Moduł Wsparcia <ArrowUpRight className="w-3 h-3" />
+                      </button>
+                    )}
+                  </div>
+                  {linkedSupportLogs.length === 0 ? (
+                    <p className="p-6 text-xs text-[var(--color-add-text-secondary)] text-center">
+                      Brak wpisów godzin wsparcia dla tej firmy.
+                    </p>
+                  ) : (
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-left border-collapse text-[13px]">
+                        <thead>
+                          <tr className="border-b border-[var(--color-add-border)] bg-[var(--color-add-canvas)] text-xs font-medium text-[var(--color-add-text-muted)]">
+                            <th className="py-2.5 px-4">Data</th>
+                            <th className="py-2.5 px-4">Tryb / Zgłoszenie</th>
+                            <th className="py-2.5 px-4">Opis</th>
+                            <th className="py-2.5 px-4 text-right">Czas</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-[var(--color-add-border)]">
+                          {linkedSupportLogs.map((log) => (
+                            <tr key={log.id} className="hover:bg-[var(--color-add-canvas)]">
+                              <td className="py-2.5 px-4 tabular-nums font-medium text-[var(--color-add-graphite)] whitespace-nowrap">
+                                {formatPlDate(log.date)}
+                              </td>
+                              <td className="py-2.5 px-4 text-xs text-[var(--color-add-text-secondary)] whitespace-nowrap">
+                                <span>
+                                  {(log.status || 'completed') === 'planned'
+                                    ? 'Zaplanowane'
+                                    : 'Wykonane'}{' '}
+                                  · {getSupportBillingLabel(log.billingMode)}
+                                </span>
+                                {log.ticketRef && (
+                                  <span className="font-mono ml-1.5 text-[var(--color-add-graphite)]">
+                                    {log.ticketRef}
+                                  </span>
+                                )}
+                              </td>
+                              <td className="py-2.5 px-4 text-xs text-[var(--color-add-text-muted)]">
+                                {log.description || '—'}
+                              </td>
+                              <td className="py-2.5 px-4 text-right tabular-nums font-semibold text-[var(--color-add-graphite)] whitespace-nowrap">
+                                {formatHours(log.hours)}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </section>
               )}
             </div>
           )}
 
           {/* TAB 5: FAKTURY CYKLICZNE */}
           {effectiveActiveTab === 'invoices' && showInvoicesSection && (
-            <section className="bg-white border border-[#E4E5E7] rounded-lg overflow-hidden">
-              <div className="px-4 py-3 border-b border-[#E4E5E7] flex items-center justify-between">
+            <section className="bg-white border border-[var(--color-add-border)] rounded-lg overflow-hidden">
+              <div className="px-4 py-3 border-b border-[var(--color-add-border)] flex items-center justify-between">
                 <div className="flex items-center gap-2">
-                  <FileText className="w-4 h-4 text-[#525866]" />
-                  <h3 className="font-display text-sm font-bold text-[#1D1E20]">
+                  <FileText className="w-4 h-4 text-[var(--color-add-text-secondary)]" />
+                  <h3 className="font-display text-sm font-semibold text-[var(--color-add-graphite)]">
                     Faktury cykliczne i umowy ryczałtowe ({linkedInvoices.length})
                   </h3>
                 </div>
@@ -1220,59 +1390,61 @@ export function CompanyDetail360Drawer({
                       onClose();
                       onNavigateModule('invoices-all');
                     }}
-                    className="text-xs text-[#525866] hover:text-[#1D1E20] inline-flex items-center gap-0.5 cursor-pointer"
+                    className="text-xs text-[var(--color-add-text-secondary)] hover:text-[var(--color-add-graphite)] inline-flex items-center gap-0.5 cursor-pointer"
                   >
                     Moduł Dokumentów <ArrowUpRight className="w-3 h-3" />
                   </button>
                 )}
               </div>
               {linkedInvoices.length === 0 ? (
-                <p className="p-6 text-xs text-[#525866] text-center">
+                <p className="p-6 text-xs text-[var(--color-add-text-secondary)] text-center">
                   Brak przypisanych faktur cyklicznych dla tej firmy.
                 </p>
               ) : (
                 <div className="overflow-x-auto">
-                  <table className="w-full text-left border-collapse text-xs">
+                  <table className="w-full text-left border-collapse text-[13px]">
                     <thead>
-                      <tr className="border-b border-[#E4E5E7] bg-[#FAFAFB] text-[#525866]">
-                        <th className="py-2.5 px-4 font-medium">Tytuł / umowa</th>
-                        <th className="py-2.5 px-4 font-medium">Cykl</th>
-                        <th className="py-2.5 px-4 font-medium">Pakiet wsparcia</th>
-                        <th className="py-2.5 px-4 font-medium">Następny termin</th>
-                        {canViewFinancials && (
-                          <th className="py-2.5 px-4 font-medium text-right">Kwota netto</th>
+                      <tr className="border-b border-[var(--color-add-border)] bg-[var(--color-add-canvas)] text-xs font-medium text-[var(--color-add-text-muted)]">
+                        <th className="py-2.5 px-4">Tytuł / umowa</th>
+                        <th className="py-2.5 px-4">Cykl</th>
+                        <th className="py-2.5 px-4">Pakiet wsparcia</th>
+                        <th className="py-2.5 px-4">Następny termin</th>
+                        {showContractsFinance && (
+                          <th className="py-2.5 px-4 text-right">Kwota netto</th>
                         )}
                       </tr>
                     </thead>
-                    <tbody className="divide-y divide-[#E4E5E7]">
+                    <tbody className="divide-y divide-[var(--color-add-border)]">
                       {linkedInvoices.map((inv) => (
-                        <tr key={inv.id} className="hover:bg-[#FAFAFB]">
+                        <tr key={inv.id} className="hover:bg-[var(--color-add-canvas)]">
                           <td className="py-2.5 px-4">
-                            <p className="font-semibold text-[#1D1E20]">{inv.title}</p>
+                            <p className="font-medium text-[var(--color-add-graphite)]">
+                              {inv.title}
+                            </p>
                             {inv.contractNumber && (
-                              <p className="text-[11px] font-mono text-[#525866] whitespace-nowrap mt-0.5">
+                              <p className="text-xs font-mono text-[var(--color-add-text-secondary)] whitespace-nowrap mt-0.5">
                                 {inv.contractNumber}
                               </p>
                             )}
                           </td>
-                          <td className="py-2.5 px-4 text-[#374151] whitespace-nowrap">
+                          <td className="py-2.5 px-4 text-[var(--color-add-text-muted)] whitespace-nowrap">
                             {getBillingCycleLabel(inv.billingCycle)}
                           </td>
-                          <td className="py-2.5 px-4 font-mono tabular-nums text-[#374151] whitespace-nowrap">
+                          <td className="py-2.5 px-4 tabular-nums text-[var(--color-add-text-muted)] whitespace-nowrap">
                             {inv.monthlySupportHoursLimit && inv.monthlySupportHoursLimit > 0 ? (
                               <span className="inline-flex items-center gap-1">
-                                <Layers className="w-3 h-3 text-[#525866]" />
+                                <Layers className="w-3 h-3 text-[var(--color-add-text-secondary)]" />
                                 {formatHours(inv.monthlySupportHoursLimit)}/mies.
                               </span>
                             ) : (
                               '—'
                             )}
                           </td>
-                          <td className="py-2.5 px-4 font-mono tabular-nums text-[#1D1E20] whitespace-nowrap">
+                          <td className="py-2.5 px-4 tabular-nums text-[var(--color-add-graphite)] whitespace-nowrap">
                             {formatPlDate(inv.nextDueDate)}
                           </td>
-                          {canViewFinancials && (
-                            <td className="py-2.5 px-4 text-right font-mono tabular-nums font-semibold text-[#1D1E20] whitespace-nowrap">
+                          {showContractsFinance && (
+                            <td className="py-2.5 px-4 text-right tabular-nums font-semibold text-[var(--color-add-graphite)] whitespace-nowrap">
                               {formatPln(inv.netAmountPln)}
                             </td>
                           )}
@@ -1284,8 +1456,233 @@ export function CompanyDetail360Drawer({
               )}
             </section>
           )}
-        </div>
-      </div>
-    </div>
+
+          {/* TAB 6: UMOWY I GWARANCJE */}
+          {effectiveActiveTab === 'contracts' && canAccessContracts && (
+            <div className="space-y-5">
+              <section className="bg-white border border-[var(--color-add-border)] rounded-lg overflow-hidden">
+                <div className="px-4 py-3 border-b border-[var(--color-add-border)] flex items-center justify-between">
+                  <div className="flex items-center gap-2">
+                    <ShieldCheck className="w-4 h-4 text-[var(--color-add-red)]" />
+                    <h3 className="font-display text-sm font-semibold text-[var(--color-add-graphite)]">
+                      Umowy serwisowe ({linkedContracts.length})
+                    </h3>
+                  </div>
+                  {onNavigateModule && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onClose();
+                        onNavigateModule('service-contracts');
+                      }}
+                      className="text-xs text-[var(--color-add-text-secondary)] hover:text-[var(--color-add-graphite)] inline-flex items-center gap-0.5 cursor-pointer"
+                    >
+                      Moduł Umów i Gwarancji <ArrowUpRight className="w-3 h-3" />
+                    </button>
+                  )}
+                </div>
+                {linkedContracts.length === 0 ? (
+                  <p className="p-6 text-xs text-[var(--color-add-text-secondary)] text-center">
+                    Brak przypisanych umów serwisowych dla tej firmy.
+                  </p>
+                ) : (
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left border-collapse text-[13px]">
+                      <thead>
+                        <tr className="border-b border-[var(--color-add-border)] bg-[var(--color-add-canvas)] text-xs font-medium text-[var(--color-add-text-muted)]">
+                          <th className="py-2.5 px-4">Numer / Tytuł</th>
+                          <th className="py-2.5 px-4">Obiekty</th>
+                          <th className="py-2.5 px-4">Okres obowiązywania</th>
+                          <th className="py-2.5 px-4">SLA / Pakiet</th>
+                          <th className="py-2.5 px-4 text-right">Status</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-[var(--color-add-border)]">
+                        {linkedContracts.map((c) => {
+                          const exp = calculateExpiryStatus(c.validTo, c.status);
+                          const resolvedSiteNames =
+                            c.siteNames && c.siteNames.length > 0
+                              ? c.siteNames
+                              : (c.siteIds || [])
+                                  .map((sid) => company.sites?.find((s) => s.id === sid)?.name)
+                                  .filter((n): n is string => Boolean(n));
+                          const usage =
+                            canAccessSupport && c.includedSupportHoursMonth > 0
+                              ? computeContractSupportHoursUsage({
+                                  contract: c,
+                                  supportLogs,
+                                  monthKey,
+                                })
+                              : null;
+                          const badgeTone: StatusTone = exp.isExpired
+                            ? 'danger'
+                            : exp.isUrgent ||
+                                exp.status === 'expiring_60d' ||
+                                exp.status === 'expiring_90d'
+                              ? 'warning'
+                              : exp.status === 'suspended'
+                                ? 'neutral'
+                                : 'success';
+                          return (
+                            <tr key={c.id} className="hover:bg-[var(--color-add-canvas)]">
+                              <td className="py-2.5 px-4">
+                                <p className="font-mono font-medium text-[var(--color-add-graphite)]">
+                                  {c.contractNumber}
+                                </p>
+                                <p className="text-xs text-[var(--color-add-text-secondary)]">
+                                  {c.title}
+                                </p>
+                              </td>
+                              <td className="py-2.5 px-4 text-xs text-[var(--color-add-text-muted)]">
+                                {resolvedSiteNames.length > 0 ? (
+                                  <span
+                                    className="truncate block max-w-[220px]"
+                                    title={resolvedSiteNames.join(', ')}
+                                  >
+                                    {resolvedSiteNames.join(', ')}
+                                  </span>
+                                ) : (
+                                  'Wszystkie / Centrala'
+                                )}
+                              </td>
+                              <td className="py-2.5 px-4 tabular-nums text-xs text-[var(--color-add-text-muted)] whitespace-nowrap">
+                                {formatPlDate(c.validFrom)} — {formatPlDate(c.validTo)}
+                              </td>
+                              <td className="py-2.5 px-4 text-xs text-[var(--color-add-text-secondary)] whitespace-nowrap tabular-nums">
+                                {c.includedSupportHoursMonth > 0 && (
+                                  <span className="block font-medium text-[var(--color-add-graphite)]">
+                                    {c.includedSupportHoursMonth}h / mies.
+                                    {usage && (
+                                      <span
+                                        className={`ml-1.5 ${
+                                          usage.overtimeHours > 0
+                                            ? 'text-[var(--color-add-danger)] font-semibold'
+                                            : 'text-[var(--color-add-success)]'
+                                        }`}
+                                      >
+                                        (wyk. {usage.usedHours}h ·{' '}
+                                        {usage.overtimeHours > 0
+                                          ? `nadwyżka +${usage.overtimeHours}h`
+                                          : `poz. ${usage.remainingHours}h`}
+                                        )
+                                      </span>
+                                    )}
+                                  </span>
+                                )}
+                                <span>
+                                  SLA: {c.slaResponseHours}h
+                                  {c.slaResolutionHours ? ` / ${c.slaResolutionHours}h` : ''}
+                                </span>
+                              </td>
+                              <td className="py-2.5 px-4 text-right whitespace-nowrap">
+                                <StatusBadge label={exp.label} tone={badgeTone} />
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </section>
+
+              <section className="bg-white border border-[var(--color-add-border)] rounded-lg overflow-hidden">
+                <div className="px-4 py-3 border-b border-[var(--color-add-border)] flex items-center justify-between">
+                  <div className="flex items-center gap-2">
+                    <ShieldCheck className="w-4 h-4 text-[var(--color-add-text-secondary)]" />
+                    <h3 className="font-display text-sm font-semibold text-[var(--color-add-graphite)]">
+                      Karty gwarancyjne ({linkedWarranties.length})
+                    </h3>
+                  </div>
+                </div>
+                {linkedWarranties.length === 0 ? (
+                  <p className="p-6 text-xs text-[var(--color-add-text-secondary)] text-center">
+                    Brak kart gwarancyjnych przypisanych do obiektów lub urządzeń tej firmy.
+                  </p>
+                ) : (
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left border-collapse text-[13px]">
+                      <thead>
+                        <tr className="border-b border-[var(--color-add-border)] bg-[var(--color-add-canvas)] text-xs font-medium text-[var(--color-add-text-muted)]">
+                          <th className="py-2.5 px-4">Numer / Rodzaj</th>
+                          <th className="py-2.5 px-4">Zakres / Urządzenie</th>
+                          <th className="py-2.5 px-4">Data odbioru</th>
+                          <th className="py-2.5 px-4">Ważność</th>
+                          <th className="py-2.5 px-4 text-right">Status</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-[var(--color-add-border)]">
+                        {linkedWarranties.map((w) => {
+                          const exp = calculateExpiryStatus(w.validTo, w.status);
+                          const resolvedSite =
+                            w.siteName ||
+                            (w.siteId
+                              ? company.sites?.find((s) => s.id === w.siteId)?.name
+                              : undefined);
+                          const badgeTone: StatusTone = exp.isExpired
+                            ? 'danger'
+                            : exp.isUrgent ||
+                                exp.status === 'expiring_60d' ||
+                                exp.status === 'expiring_90d'
+                              ? 'warning'
+                              : 'success';
+                          return (
+                            <tr key={w.id} className="hover:bg-[var(--color-add-canvas)]">
+                              <td className="py-2.5 px-4">
+                                <p className="font-mono font-medium text-[var(--color-add-graphite)]">
+                                  {w.warrantyNumber}
+                                </p>
+                                <span
+                                  className={`inline-block mt-0.5 px-1.5 py-0.5 text-[11px] font-medium rounded ${
+                                    w.warrantyType === 'add_workmanship'
+                                      ? 'bg-[#FEF2F2] text-[var(--color-add-danger)]'
+                                      : 'bg-[#EFF6FF] text-[#1D4ED8]'
+                                  }`}
+                                >
+                                  {w.warrantyType === 'add_workmanship'
+                                    ? 'Gwarancja ADD'
+                                    : `Producent: ${w.providerName || 'Zewnętrzny'}`}
+                                </span>
+                              </td>
+                              <td className="py-2.5 px-4 text-xs text-[var(--color-add-text-muted)]">
+                                <p className="font-medium text-[var(--color-add-graphite)]">
+                                  {w.installationScope || w.deviceName || w.title}
+                                </p>
+                                {w.deviceName && w.installationScope && (
+                                  <p className="text-[var(--color-add-text-secondary)]">
+                                    {w.deviceName}
+                                    {w.serialNumber && (
+                                      <span className="font-mono"> · SN: {w.serialNumber}</span>
+                                    )}
+                                  </p>
+                                )}
+                                {resolvedSite && (
+                                  <p className="text-[var(--color-add-text-secondary)]">
+                                    {resolvedSite}
+                                  </p>
+                                )}
+                              </td>
+                              <td className="py-2.5 px-4 tabular-nums text-xs text-[var(--color-add-text-secondary)] whitespace-nowrap">
+                                {formatPlDate(w.handoverDate)}
+                              </td>
+                              <td className="py-2.5 px-4 tabular-nums text-xs text-[var(--color-add-text-muted)] whitespace-nowrap">
+                                {formatPlDate(w.validTo)}
+                              </td>
+                              <td className="py-2.5 px-4 text-right whitespace-nowrap">
+                                <StatusBadge label={exp.label} tone={badgeTone} />
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </section>
+            </div>
+          )}
+        </>
+      )}
+    </DetailDrawer>
   );
 }

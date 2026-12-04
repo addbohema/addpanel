@@ -17,7 +17,7 @@ import {
 import { db, handleFirestoreError, OperationType } from '../firebase';
 import { recordAuditEvent } from '../services/auditService';
 import { DEFAULT_BACKGROUND_REMINDER_SETTINGS } from '../services/backgroundReminderService';
-import type { RoleModulePermissions } from './useTeamAccess';
+import type { EffectivePermissions } from '../utils/rbac';
 import type {
   BackgroundReminderSettings,
   CompanyRecord,
@@ -444,8 +444,7 @@ export function useAdminModulesData(
   authReady: boolean,
   canAccessWorkspace: boolean,
   defaultEmployeeName: string,
-  permissions?: RoleModulePermissions,
-  isAdmin = false
+  effectivePermissions?: EffectivePermissions
 ) {
   const [hikvisionOrders, setHikvisionOrders] = useState<HikvisionOrder[]>([]);
   const [hikvisionSettings, setHikvisionSettings] = useState<HikvisionSettings>(
@@ -480,13 +479,18 @@ export function useAdminModulesData(
   const defaultCatalogSeedAttemptedRef = useRef(false);
   const defaultCompaniesSeedAttemptedRef = useRef(false);
 
-  const allowHikvision = permissions ? permissions.canAccessHikvision : true;
-  const allowInvoices = permissions ? permissions.canAccessInvoices : true;
-  const allowInspections = permissions ? permissions.canAccessInspections : true;
-  const allowSupport = permissions ? permissions.canAccessSupport : true;
-  const allowSales = permissions ? permissions.canAccessSales : true;
-  const allowCompanies = permissions ? permissions.canAccessCompanies : true;
-  const allowPackages = permissions ? permissions.canAccessPackages : true;
+  const allowHikvision = effectivePermissions ? effectivePermissions.modules.hikvision.view : true;
+  const allowInvoices = effectivePermissions ? effectivePermissions.modules.invoices.view : true;
+  const allowInspections = effectivePermissions ? effectivePermissions.modules.inspections.view : true;
+  const allowSupport = effectivePermissions ? effectivePermissions.modules.support.view : true;
+  const allowSales = effectivePermissions ? effectivePermissions.modules.sales.view : true;
+  const allowCompanies = effectivePermissions ? effectivePermissions.modules.companies.view : true;
+  const allowPackages = effectivePermissions ? effectivePermissions.modules.packages.view : true;
+  const allowScheduler = effectivePermissions ? effectivePermissions.canManageScheduler : false;
+
+  const canCreateCompanies = effectivePermissions ? effectivePermissions.modules.companies.create : true;
+  const canManageSupportClients = effectivePermissions ? effectivePermissions.canManageSupportClients : true;
+  const canManageCatalog = effectivePermissions ? effectivePermissions.canManageCatalog : true;
 
   useEffect(() => {
     if (!authReady) return;
@@ -519,7 +523,7 @@ export function useAdminModulesData(
 
     const unsubscribers: Array<() => void> = [];
 
-    if (isAdmin) {
+    if (allowScheduler) {
       unsubscribers.push(
         onSnapshot(
           doc(db, 'moduleSettings', 'backgroundReminders'),
@@ -542,6 +546,10 @@ export function useAdminModulesData(
               includeInspections: d.includeInspections !== false,
               includeHikvision: d.includeHikvision !== false,
               includeSupportCalls: d.includeSupportCalls !== false,
+              includeContracts: d.includeContracts !== false,
+              contractReminderThresholds: Array.isArray(d.contractReminderThresholds)
+                ? d.contractReminderThresholds.map((n: unknown) => Number(n)).filter((n: number) => Number.isFinite(n) && n >= 1 && n <= 365).slice(0, 8)
+                : [90, 60, 30, 7],
               lastDispatchedAt: String(d.lastDispatchedAt || '').slice(0, 40),
             });
           },
@@ -714,7 +722,7 @@ export function useAdminModulesData(
             } catch {
               alreadyBootstrapped = false;
             }
-            if (!alreadyBootstrapped && !defaultClientsSeedAttemptedRef.current) {
+            if (!alreadyBootstrapped && canManageSupportClients && !defaultClientsSeedAttemptedRef.current) {
               defaultClientsSeedAttemptedRef.current = true;
               const batch = writeBatch(db);
               for (const raw of DEFAULT_SUPPORT_CLIENTS) {
@@ -809,7 +817,7 @@ export function useAdminModulesData(
             } catch {
               alreadyBootstrapped = false;
             }
-            if (!alreadyBootstrapped && !defaultCatalogSeedAttemptedRef.current) {
+            if (!alreadyBootstrapped && canManageCatalog && !defaultCatalogSeedAttemptedRef.current) {
               defaultCatalogSeedAttemptedRef.current = true;
               const batch = writeBatch(db);
               for (const raw of DEFAULT_OFFER_CATALOG_ITEMS) {
@@ -848,71 +856,72 @@ export function useAdminModulesData(
       setLoadingOfferCatalog(false);
     }
 
-    // Subscribe to B2B Companies for all authorized workspace members so client selectors work across every module
-    setLoadingCompanies(true);
-    unsubscribers.push(
-      onSnapshot(
-        query(collection(db, 'companies'), limit(300)),
-        (snap) => {
-          const list = snap.docs.map(
-            (d) => ({ id: d.id, ...(d.data() as Omit<CompanyRecord, 'id'>) })
-          );
-          list.sort((a, b) => a.companyName.localeCompare(b.companyName, 'pl'));
-          setCompanies(list);
-          setLoadingCompanies(false);
+    if (allowCompanies) {
+      setLoadingCompanies(true);
+      unsubscribers.push(
+        onSnapshot(
+          query(collection(db, 'companies'), limit(300)),
+          (snap) => {
+            const list = snap.docs.map(
+              (d) => ({ id: d.id, ...(d.data() as Omit<CompanyRecord, 'id'>) })
+            );
+            list.sort((a, b) => a.companyName.localeCompare(b.companyName, 'pl'));
+            setCompanies(list);
+            setLoadingCompanies(false);
 
-          if (list.length > 0) {
-            try {
-              localStorage.setItem(COMPANIES_BOOTSTRAPPED_KEY, '1');
-            } catch {
-              // ignore storage errors
-            }
-            return;
-          }
-
-          // Auto-bootstrap B2B directory when empty so existing invoices, inspections, support logs, and offers link immediately
-          if (allowCompanies && !defaultCompaniesSeedAttemptedRef.current) {
-            let alreadyBootstrapped = false;
-            try {
-              alreadyBootstrapped = localStorage.getItem(COMPANIES_BOOTSTRAPPED_KEY) === '1';
-            } catch {
-              alreadyBootstrapped = false;
-            }
-            if (!alreadyBootstrapped) {
-              defaultCompaniesSeedAttemptedRef.current = true;
-              const batch = writeBatch(db);
-              for (const raw of SAMPLE_B2B_COMPANY_DEFINITIONS) {
-                const { id: compDocId, ...companyData } = raw;
-                batch.set(doc(db, 'companies', compDocId), {
-                  ...sanitizeCompanyRecord(companyData),
-                  ownerId: user.uid,
-                  createdAt: serverTimestamp(),
-                  updatedAt: serverTimestamp(),
-                });
+            if (list.length > 0) {
+              try {
+                localStorage.setItem(COMPANIES_BOOTSTRAPPED_KEY, '1');
+              } catch {
+                // ignore storage errors
               }
-              batch
-                .commit()
-                .then(() => {
-                  try {
-                    localStorage.setItem(COMPANIES_BOOTSTRAPPED_KEY, '1');
-                  } catch {
-                    // ignore
-                  }
-                })
-                .catch(() => {
-                  // ignore silent bootstrap errors
-                });
+              return;
             }
-          }
-        },
-        (err) => {
-          setLoadingCompanies(false);
-          if (allowCompanies) {
+
+            if (canCreateCompanies && !defaultCompaniesSeedAttemptedRef.current) {
+              let alreadyBootstrapped = false;
+              try {
+                alreadyBootstrapped = localStorage.getItem(COMPANIES_BOOTSTRAPPED_KEY) === '1';
+              } catch {
+                alreadyBootstrapped = false;
+              }
+              if (!alreadyBootstrapped) {
+                defaultCompaniesSeedAttemptedRef.current = true;
+                const batch = writeBatch(db);
+                for (const raw of SAMPLE_B2B_COMPANY_DEFINITIONS) {
+                  const { id: compDocId, ...companyData } = raw;
+                  batch.set(doc(db, 'companies', compDocId), {
+                    ...sanitizeCompanyRecord(companyData),
+                    ownerId: user.uid,
+                    createdAt: serverTimestamp(),
+                    updatedAt: serverTimestamp(),
+                  });
+                }
+                batch
+                  .commit()
+                  .then(() => {
+                    try {
+                      localStorage.setItem(COMPANIES_BOOTSTRAPPED_KEY, '1');
+                    } catch {
+                      // ignore
+                    }
+                  })
+                  .catch(() => {
+                    // ignore silent bootstrap errors
+                  });
+              }
+            }
+          },
+          (err) => {
+            setLoadingCompanies(false);
             handleFirestoreError(err, OperationType.LIST, 'companies');
           }
-        }
-      )
-    );
+        )
+      );
+    } else {
+      setCompanies([]);
+      setLoadingCompanies(false);
+    }
 
     if (allowPackages) {
       setLoadingPackages(true);
@@ -951,7 +960,10 @@ export function useAdminModulesData(
     allowSales,
     allowCompanies,
     allowPackages,
-    isAdmin,
+    allowScheduler,
+    canCreateCompanies,
+    canManageSupportClients,
+    canManageCatalog,
     supportLogsLimit,
   ]);
 
@@ -961,7 +973,9 @@ export function useAdminModulesData(
 
   const saveBackgroundReminderSettings = useCallback(
     async (next: BackgroundReminderSettings) => {
-      if (!user || !isAdmin) throw new Error('Tylko administrator może zmieniać harmonogram w tle.');
+      if (!user || !allowScheduler) {
+        throw new Error('Brak uprawnień do zarządzania harmonogramem raportów (admin.manage_scheduler).');
+      }
       const cleanRecipient = String(next.recipientEmail || '').trim().slice(0, 160);
       const cleanCc = String(next.ccEmail || '').trim().slice(0, 160);
       if (cleanRecipient && !EMAIL_RE.test(cleanRecipient)) {
@@ -981,6 +995,10 @@ export function useAdminModulesData(
         includeInspections: Boolean(next.includeInspections),
         includeHikvision: Boolean(next.includeHikvision),
         includeSupportCalls: Boolean(next.includeSupportCalls),
+        includeContracts: next.includeContracts !== false,
+        contractReminderThresholds: Array.isArray(next.contractReminderThresholds) && next.contractReminderThresholds.length > 0
+          ? Array.from(new Set(next.contractReminderThresholds.map((n) => Math.round(clampNumber(n, 1, 365, 30))))).sort((a, b) => b - a).slice(0, 8)
+          : [90, 60, 30, 7],
         lastDispatchedAt: String(next.lastDispatchedAt || '').slice(0, 40),
       };
       const ref = doc(db, 'moduleSettings', 'backgroundReminders');
@@ -1009,7 +1027,7 @@ export function useAdminModulesData(
         handleFirestoreError(err, OperationType.WRITE, 'moduleSettings/backgroundReminders');
       }
     },
-    [user, isAdmin, backgroundSettingsExists]
+    [user, allowScheduler, backgroundSettingsExists]
   );
 
   // --------------------------------------------------------------------------
@@ -1019,6 +1037,9 @@ export function useAdminModulesData(
   const createHikvisionOrder = useCallback(
     async (input: HikvisionOrderCreateInput): Promise<string> => {
       if (!user) throw new Error('Wymagane logowanie.');
+      if (effectivePermissions && !effectivePermissions.modules.hikvision.create) {
+        throw new Error('Brak uprawnień do tworzenia zamówień Hikvision.');
+      }
       const zdNumber = sanitizeHikOrderText(input.zdNumber, 80);
       if (!zdNumber) throw new Error('Wpisz numer ZD.');
       const offerCode = sanitizeHikOrderText(input.offerCode, 80);
@@ -1045,12 +1066,15 @@ export function useAdminModulesData(
         handleFirestoreError(err, OperationType.CREATE, 'hikvisionOrders');
       }
     },
-    [user]
+    [user, effectivePermissions]
   );
 
   const patchHikvisionOrder = useCallback(
     async (orderId: string, patch: HikvisionOrderPatch) => {
       if (!user) throw new Error('Wymagane logowanie.');
+      if (effectivePermissions && !effectivePermissions.modules.hikvision.edit) {
+        throw new Error('Brak uprawnień do edycji zamówień Hikvision.');
+      }
       const existingOrder = hikvisionOrders.find((o) => o.id === orderId);
       const docRef = doc(db, 'hikvisionOrders', orderId);
 
@@ -1179,14 +1203,17 @@ export function useAdminModulesData(
         handleFirestoreError(err, OperationType.UPDATE, `hikvisionOrders/${orderId}`);
       }
     },
-    [user, hikvisionOrders]
+    [user, effectivePermissions, hikvisionOrders]
   );
 
   const enablePublicOrderTracking = useCallback(
     async (order: HikvisionOrder, publicLabel?: string): Promise<string> => {
       if (!user) throw new Error('Wymagane logowanie.');
+      if (effectivePermissions && !effectivePermissions.canManagePublicTracking) {
+        throw new Error('Brak uprawnień do zarządzania publicznymi linkami śledzenia.');
+      }
       const cleanLabel = sanitizeHikOrderText(
-        publicLabel !== undefined ? publicLabel : order.note,
+        publicLabel !== undefined ? publicLabel : '',
         200
       );
       const trackerState = computePublicOrderTrackerState(order);
@@ -1228,12 +1255,15 @@ export function useAdminModulesData(
         handleFirestoreError(err, OperationType.WRITE, `publicOrderTrackers/${token}`);
       }
     },
-    [user]
+    [user, effectivePermissions]
   );
 
   const revokePublicOrderTracking = useCallback(
     async (order: HikvisionOrder) => {
       if (!user) throw new Error('Wymagane logowanie.');
+      if (effectivePermissions && !effectivePermissions.canManagePublicTracking) {
+        throw new Error('Brak uprawnień do unieważniania publicznych linków śledzenia.');
+      }
       const token = order.publicTrackingToken;
       try {
         if (token) {
@@ -1247,12 +1277,15 @@ export function useAdminModulesData(
         handleFirestoreError(err, OperationType.DELETE, `publicOrderTrackers/${token || order.id}`);
       }
     },
-    [user]
+    [user, effectivePermissions]
   );
 
   const deleteHikvisionOrder = useCallback(
     async (orderId: string) => {
       if (!user) throw new Error('Wymagane logowanie.');
+      if (effectivePermissions && !effectivePermissions.modules.hikvision.delete) {
+        throw new Error('Brak uprawnień do usuwania zamówień Hikvision.');
+      }
       const existingOrder = hikvisionOrders.find((o) => o.id === orderId);
       try {
         if (existingOrder?.publicTrackingToken) {
@@ -1272,12 +1305,15 @@ export function useAdminModulesData(
         handleFirestoreError(err, OperationType.DELETE, `hikvisionOrders/${orderId}`);
       }
     },
-    [user, hikvisionOrders]
+    [user, effectivePermissions, hikvisionOrders]
   );
 
   const saveHikvisionSettings = useCallback(
     async (next: HikvisionSettings) => {
       if (!user) throw new Error('Wymagane logowanie.');
+      if (effectivePermissions && !effectivePermissions.modules.hikvision.edit) {
+        throw new Error('Brak uprawnień do edycji ustawień modułu Hikvision.');
+      }
       const clean = sanitizeHikvisionSettings(next);
       const ref = doc(db, 'moduleSettings', 'hikvision');
       try {
@@ -1302,11 +1338,14 @@ export function useAdminModulesData(
         handleFirestoreError(err, OperationType.WRITE, 'moduleSettings/hikvision');
       }
     },
-    [user, hikvisionSettingsExists]
+    [user, effectivePermissions, hikvisionSettingsExists]
   );
 
   const seedSampleHikvisionOrders = useCallback(async (): Promise<number> => {
     if (!user) throw new Error('Wymagane logowanie.');
+    if (effectivePermissions && !effectivePermissions.modules.hikvision.create) {
+      throw new Error('Brak uprawnień do tworzenia zamówień Hikvision.');
+    }
     const existingNums = new Set(hikvisionOrders.map((o) => o.zdNumber.toUpperCase()));
     const samples = buildSampleHikvisionOrders().filter(
       (o) => !existingNums.has(o.zdNumber.toUpperCase())
@@ -1337,16 +1376,44 @@ export function useAdminModulesData(
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, 'hikvisionOrders');
     }
-  }, [user, hikvisionOrders]);
+  }, [user, effectivePermissions, hikvisionOrders]);
 
   // --------------------------------------------------------------------------
   // Recurring & Service Invoices CRUD
   // --------------------------------------------------------------------------
 
+  const syncContractPrivateAmount = useCallback(
+    async (
+      colName: 'recurringInvoices' | 'serviceInspections',
+      parentId: string,
+      ownerUid: string,
+      amountNetPln: number
+    ) => {
+      if (effectivePermissions && !effectivePermissions.canViewContractsFinance) return;
+      try {
+        await setDoc(doc(db, colName, parentId, 'privateFinancials', 'amounts'), {
+          ownerId: ownerUid,
+          parentId,
+          amountNetPln: Math.round(clampNumber(amountNetPln, 0, 10000000, 0) * 100) / 100,
+          updatedAt: serverTimestamp(),
+        });
+      } catch (err) {
+        console.warn(`Phase B dual-write ${colName}/privateFinancials skipped:`, err);
+      }
+    },
+    [effectivePermissions]
+  );
+
   const createRecurringInvoice = useCallback(
     async (formData: RecurringInvoiceFormData): Promise<string> => {
       if (!user) throw new Error('Wymagane logowanie.');
+      if (effectivePermissions && !effectivePermissions.modules.invoices.create) {
+        throw new Error('Brak uprawnień do tworzenia dokumentów okresowych.');
+      }
       const clean = sanitizeRecurringInvoice(formData);
+      if (effectivePermissions && !effectivePermissions.canViewContractsFinance) {
+        clean.netAmountPln = 0;
+      }
       try {
         const ref = await addDoc(collection(db, 'recurringInvoices'), {
           ...clean,
@@ -1354,28 +1421,42 @@ export function useAdminModulesData(
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
+        await syncContractPrivateAmount('recurringInvoices', ref.id, user.uid, clean.netAmountPln);
         return ref.id;
       } catch (err) {
         handleFirestoreError(err, OperationType.CREATE, 'recurringInvoices');
       }
     },
-    [user]
+    [user, effectivePermissions, syncContractPrivateAmount]
   );
 
   const updateRecurringInvoice = useCallback(
     async (invoiceId: string, formData: RecurringInvoiceFormData) => {
       if (!user) throw new Error('Wymagane logowanie.');
+      if (effectivePermissions && !effectivePermissions.modules.invoices.edit) {
+        throw new Error('Brak uprawnień do edycji dokumentów okresowych.');
+      }
+      const existingInv = recurringInvoices.find((i) => i.id === invoiceId);
       const clean = sanitizeRecurringInvoice(formData);
+      if (effectivePermissions && !effectivePermissions.canViewContractsFinance && existingInv) {
+        clean.netAmountPln = existingInv.netAmountPln;
+      }
       try {
         await updateDoc(doc(db, 'recurringInvoices', invoiceId), {
           ...clean,
           updatedAt: serverTimestamp(),
         });
+        await syncContractPrivateAmount(
+          'recurringInvoices',
+          invoiceId,
+          existingInv?.ownerId || user.uid,
+          clean.netAmountPln
+        );
       } catch (err) {
         handleFirestoreError(err, OperationType.UPDATE, `recurringInvoices/${invoiceId}`);
       }
     },
-    [user]
+    [user, effectivePermissions, recurringInvoices, syncContractPrivateAmount]
   );
 
   const markInvoiceIssued = useCallback(
@@ -1386,6 +1467,9 @@ export function useAdminModulesData(
       customNextDueDate?: string;
     }) => {
       if (!user) throw new Error('Wymagane logowanie.');
+      if (effectivePermissions && !effectivePermissions.modules.invoices.edit) {
+        throw new Error('Brak uprawnień do edycji dokumentów okresowych.');
+      }
       const issuedDate = safeDate(params.issuedDate, getTodayIso());
       const months = getCycleMonths(params.invoice.billingCycle);
       const nextDueDate = params.customNextDueDate
@@ -1410,15 +1494,21 @@ export function useAdminModulesData(
         handleFirestoreError(err, OperationType.UPDATE, `recurringInvoices/${params.invoice.id}`);
       }
     },
-    [user]
+    [user, effectivePermissions]
   );
 
   const deleteRecurringInvoice = useCallback(
     async (invoiceId: string) => {
       if (!user) throw new Error('Wymagane logowanie.');
+      if (effectivePermissions && !effectivePermissions.modules.invoices.delete) {
+        throw new Error('Brak uprawnień do usuwania dokumentów okresowych.');
+      }
       const existingInv = recurringInvoices.find((i) => i.id === invoiceId);
       try {
         await deleteDoc(doc(db, 'recurringInvoices', invoiceId));
+        await deleteDoc(doc(db, 'recurringInvoices', invoiceId, 'privateFinancials', 'amounts')).catch(
+          () => {}
+        );
         recordAuditEvent(user, {
           module: 'invoices',
           action: 'delete',
@@ -1430,11 +1520,14 @@ export function useAdminModulesData(
         handleFirestoreError(err, OperationType.DELETE, `recurringInvoices/${invoiceId}`);
       }
     },
-    [user, recurringInvoices]
+    [user, effectivePermissions, recurringInvoices]
   );
 
   const seedSampleInvoices = useCallback(async (): Promise<number> => {
     if (!user) throw new Error('Wymagane logowanie.');
+    if (effectivePermissions && !effectivePermissions.modules.invoices.create) {
+      throw new Error('Brak uprawnień do tworzenia dokumentów okresowych.');
+    }
     const existingKeys = new Set(
       recurringInvoices.map((i) => `${i.clientName.toLowerCase()}|${i.title.toLowerCase()}`)
     );
@@ -1458,7 +1551,7 @@ export function useAdminModulesData(
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, 'recurringInvoices');
     }
-  }, [user, recurringInvoices]);
+  }, [user, effectivePermissions, recurringInvoices]);
 
   // --------------------------------------------------------------------------
   // Service Inspections CRUD
@@ -1467,7 +1560,13 @@ export function useAdminModulesData(
   const createServiceInspection = useCallback(
     async (formData: ServiceInspectionFormData): Promise<string> => {
       if (!user) throw new Error('Wymagane logowanie.');
+      if (effectivePermissions && !effectivePermissions.modules.inspections.create) {
+        throw new Error('Brak uprawnień do tworzenia przeglądów serwisowych.');
+      }
       const clean = sanitizeServiceInspection(formData);
+      if (effectivePermissions && !effectivePermissions.canViewContractsFinance) {
+        clean.priceNetPln = 0;
+      }
       try {
         const ref = await addDoc(collection(db, 'serviceInspections'), {
           ...clean,
@@ -1475,28 +1574,42 @@ export function useAdminModulesData(
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
+        await syncContractPrivateAmount('serviceInspections', ref.id, user.uid, clean.priceNetPln);
         return ref.id;
       } catch (err) {
         handleFirestoreError(err, OperationType.CREATE, 'serviceInspections');
       }
     },
-    [user]
+    [user, effectivePermissions, syncContractPrivateAmount]
   );
 
   const updateServiceInspection = useCallback(
     async (inspectionId: string, formData: ServiceInspectionFormData) => {
       if (!user) throw new Error('Wymagane logowanie.');
+      if (effectivePermissions && !effectivePermissions.modules.inspections.edit) {
+        throw new Error('Brak uprawnień do edycji przeglądów serwisowych.');
+      }
+      const existingInsp = serviceInspections.find((s) => s.id === inspectionId);
       const clean = sanitizeServiceInspection(formData);
+      if (effectivePermissions && !effectivePermissions.canViewContractsFinance && existingInsp) {
+        clean.priceNetPln = existingInsp.priceNetPln;
+      }
       try {
         await updateDoc(doc(db, 'serviceInspections', inspectionId), {
           ...clean,
           updatedAt: serverTimestamp(),
         });
+        await syncContractPrivateAmount(
+          'serviceInspections',
+          inspectionId,
+          existingInsp?.ownerId || user.uid,
+          clean.priceNetPln
+        );
       } catch (err) {
         handleFirestoreError(err, OperationType.UPDATE, `serviceInspections/${inspectionId}`);
       }
     },
-    [user]
+    [user, effectivePermissions, serviceInspections, syncContractPrivateAmount]
   );
 
   const markInspectionCompleted = useCallback(
@@ -1506,6 +1619,9 @@ export function useAdminModulesData(
       noteAppend?: string;
     }) => {
       if (!user) throw new Error('Wymagane logowanie.');
+      if (effectivePermissions && !effectivePermissions.modules.inspections.edit) {
+        throw new Error('Brak uprawnień do oznaczania wykonania przeglądów.');
+      }
       const completedDate = safeDate(params.completedDate, getTodayIso());
       const isOneTime = params.inspection.intervalMonths === 0;
       const nextDueDate = isOneTime
@@ -1542,15 +1658,21 @@ export function useAdminModulesData(
         );
       }
     },
-    [user]
+    [user, effectivePermissions]
   );
 
   const deleteServiceInspection = useCallback(
     async (inspectionId: string) => {
       if (!user) throw new Error('Wymagane logowanie.');
+      if (effectivePermissions && !effectivePermissions.modules.inspections.delete) {
+        throw new Error('Brak uprawnień do usuwania przeglądów serwisowych.');
+      }
       const existingInsp = serviceInspections.find((s) => s.id === inspectionId);
       try {
         await deleteDoc(doc(db, 'serviceInspections', inspectionId));
+        await deleteDoc(
+          doc(db, 'serviceInspections', inspectionId, 'privateFinancials', 'amounts')
+        ).catch(() => {});
         recordAuditEvent(user, {
           module: 'inspections',
           action: 'delete',
@@ -1564,11 +1686,14 @@ export function useAdminModulesData(
         handleFirestoreError(err, OperationType.DELETE, `serviceInspections/${inspectionId}`);
       }
     },
-    [user, serviceInspections]
+    [user, effectivePermissions, serviceInspections]
   );
 
   const seedSampleInspections = useCallback(async (): Promise<number> => {
     if (!user) throw new Error('Wymagane logowanie.');
+    if (effectivePermissions && !effectivePermissions.modules.inspections.create) {
+      throw new Error('Brak uprawnień do tworzenia przeglądów serwisowych.');
+    }
     const existingKeys = new Set(
       serviceInspections.map((s) => `${s.clientName.toLowerCase()}|${s.systemScope.toLowerCase()}`)
     );
@@ -1592,7 +1717,7 @@ export function useAdminModulesData(
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, 'serviceInspections');
     }
-  }, [user, serviceInspections]);
+  }, [user, effectivePermissions, serviceInspections]);
 
   // --------------------------------------------------------------------------
   // Support Hours Log CRUD
@@ -1601,6 +1726,9 @@ export function useAdminModulesData(
   const createSupportLog = useCallback(
     async (formData: SupportLogFormData): Promise<string> => {
       if (!user) throw new Error('Wymagane logowanie.');
+      if (effectivePermissions && !effectivePermissions.modules.support.create) {
+        throw new Error('Brak uprawnień do tworzenia wpisów w module Support.');
+      }
       const clean = sanitizeSupportLog(formData);
       try {
         const ref = await addDoc(collection(db, 'supportLogs'), {
@@ -1614,12 +1742,15 @@ export function useAdminModulesData(
         handleFirestoreError(err, OperationType.CREATE, 'supportLogs');
       }
     },
-    [user]
+    [user, effectivePermissions]
   );
 
   const updateSupportLog = useCallback(
     async (logId: string, formData: SupportLogFormData) => {
       if (!user) throw new Error('Wymagane logowanie.');
+      if (effectivePermissions && !effectivePermissions.modules.support.edit) {
+        throw new Error('Brak uprawnień do edycji wpisów w module Support.');
+      }
       const clean = sanitizeSupportLog(formData);
       try {
         await updateDoc(doc(db, 'supportLogs', logId), {
@@ -1630,12 +1761,15 @@ export function useAdminModulesData(
         handleFirestoreError(err, OperationType.UPDATE, `supportLogs/${logId}`);
       }
     },
-    [user]
+    [user, effectivePermissions]
   );
 
   const updateSupportLogStatus = useCallback(
     async (logId: string, status: SupportLogStatus) => {
       if (!user) throw new Error('Wymagane logowanie.');
+      if (effectivePermissions && !effectivePermissions.modules.support.edit) {
+        throw new Error('Brak uprawnień do zmiany statusu zgłoszeń w module Support.');
+      }
       try {
         await updateDoc(doc(db, 'supportLogs', logId), {
           status,
@@ -1645,23 +1779,29 @@ export function useAdminModulesData(
         handleFirestoreError(err, OperationType.UPDATE, `supportLogs/${logId}`);
       }
     },
-    [user]
+    [user, effectivePermissions]
   );
 
   const deleteSupportLog = useCallback(
     async (logId: string) => {
       if (!user) throw new Error('Wymagane logowanie.');
+      if (effectivePermissions && !effectivePermissions.modules.support.delete) {
+        throw new Error('Brak uprawnień do usuwania wpisów w module Support.');
+      }
       try {
         await deleteDoc(doc(db, 'supportLogs', logId));
       } catch (err) {
         handleFirestoreError(err, OperationType.DELETE, `supportLogs/${logId}`);
       }
     },
-    [user]
+    [user, effectivePermissions]
   );
 
   const seedSampleSupportLogs = useCallback(async (): Promise<number> => {
     if (!user) throw new Error('Wymagane logowanie.');
+    if (effectivePermissions && !effectivePermissions.modules.support.create) {
+      throw new Error('Brak uprawnień do tworzenia wpisów w module Support.');
+    }
     const existingRefs = new Set(supportLogs.map((l) => l.ticketRef.toUpperCase()).filter(Boolean));
     const samples = buildSampleSupportLogs(defaultEmployeeName).filter(
       (s) => !s.ticketRef || !existingRefs.has(s.ticketRef.toUpperCase())
@@ -1683,7 +1823,7 @@ export function useAdminModulesData(
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, 'supportLogs');
     }
-  }, [user, supportLogs, defaultEmployeeName]);
+  }, [user, effectivePermissions, supportLogs, defaultEmployeeName]);
 
   // --------------------------------------------------------------------------
   // Support Clients CRUD (dropdown list managed in Settings)
@@ -1692,6 +1832,9 @@ export function useAdminModulesData(
   const createSupportClient = useCallback(
     async (formData: SupportClientFormData): Promise<string> => {
       if (!user) throw new Error('Wymagane logowanie.');
+      if (effectivePermissions && !effectivePermissions.canManageSupportClients) {
+        throw new Error('Brak uprawnień do edycji słownika klientów supportu.');
+      }
       const clean = sanitizeSupportClient(formData);
       if (!clean.name) throw new Error('Podaj nazwę klienta.');
       const duplicate = supportClients.some(
@@ -1713,12 +1856,15 @@ export function useAdminModulesData(
         handleFirestoreError(err, OperationType.CREATE, `supportClients/${clientId}`);
       }
     },
-    [user, supportClients]
+    [user, effectivePermissions, supportClients]
   );
 
   const updateSupportClient = useCallback(
     async (clientId: string, patch: Partial<SupportClientFormData>) => {
       if (!user) throw new Error('Wymagane logowanie.');
+      if (effectivePermissions && !effectivePermissions.canManageSupportClients) {
+        throw new Error('Brak uprawnień do edycji słownika klientów supportu.');
+      }
       const current = supportClients.find((c) => c.id === clientId);
       if (!current) throw new Error('Nie znaleziono klienta.');
       const clean = sanitizeSupportClient({
@@ -1740,28 +1886,77 @@ export function useAdminModulesData(
         handleFirestoreError(err, OperationType.UPDATE, `supportClients/${clientId}`);
       }
     },
-    [user, supportClients]
+    [user, effectivePermissions, supportClients]
   );
 
   const deleteSupportClient = useCallback(
     async (clientId: string) => {
       if (!user) throw new Error('Wymagane logowanie.');
+      if (
+        effectivePermissions &&
+        (!effectivePermissions.canManageSupportClients || !effectivePermissions.modules.support.delete)
+      ) {
+        throw new Error('Brak uprawnień do usuwania klientów ze słownika supportu.');
+      }
       try {
         await deleteDoc(doc(db, 'supportClients', clientId));
       } catch (err) {
         handleFirestoreError(err, OperationType.DELETE, `supportClients/${clientId}`);
       }
     },
-    [user]
+    [user, effectivePermissions]
   );
 
   // --------------------------------------------------------------------------
   // Sales Offers & Equipment Catalog CRUD (Handlowcy)
   // --------------------------------------------------------------------------
 
+  const syncOfferPrivatePricing = useCallback(
+    async (offerId: string, ownerUid: string, cleanOffer: ReturnType<typeof sanitizeSalesOffer>) => {
+      if (
+        effectivePermissions &&
+        !effectivePermissions.canViewOffersPricing &&
+        !effectivePermissions.canViewOffersMargins
+      ) {
+        return;
+      }
+      try {
+        const purchaseCostsMap: Record<string, number> = {};
+        if (!effectivePermissions || effectivePermissions.canViewOffersMargins) {
+          for (const item of cleanOffer.equipmentItems) {
+            if (typeof item.purchasePriceNet === 'number' && item.purchasePriceNet > 0) {
+              purchaseCostsMap[item.id] = item.purchasePriceNet;
+            }
+          }
+        }
+        await setDoc(doc(db, 'salesOffers', offerId, 'privateFinancials', 'pricing'), {
+          ownerId: ownerUid,
+          offerId,
+          installationMaterialsNet: cleanOffer.installationMaterialsNet,
+          cablingWorkNet: cleanOffer.cablingWorkNet,
+          mountingWorkNet: cleanOffer.mountingWorkNet,
+          commissioningWorkNet: cleanOffer.commissioningWorkNet,
+          trainingNet: cleanOffer.trainingNet,
+          designDocsNet: cleanOffer.designDocsNet,
+          asBuiltDocsNet: cleanOffer.asBuiltDocsNet,
+          equipmentTotalNet: cleanOffer.equipmentTotalNet,
+          totalNet: cleanOffer.totalNet,
+          purchaseCostsMap,
+          updatedAt: serverTimestamp(),
+        });
+      } catch (err) {
+        console.warn('Phase B dual-write salesOffers/privateFinancials skipped:', err);
+      }
+    },
+    [effectivePermissions]
+  );
+
   const createSalesOffer = useCallback(
     async (formData: SalesOfferFormData): Promise<string> => {
       if (!user) throw new Error('Wymagane logowanie.');
+      if (effectivePermissions && !effectivePermissions.modules.sales.create) {
+        throw new Error('Brak uprawnień do tworzenia ofert handlowych.');
+      }
       const clean = sanitizeSalesOffer(formData);
       try {
         const ref = await addDoc(collection(db, 'salesOffers'), {
@@ -1770,6 +1965,7 @@ export function useAdminModulesData(
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
+        await syncOfferPrivatePricing(ref.id, user.uid, clean);
         recordAuditEvent(user, {
           module: 'offers',
           action: 'create',
@@ -1782,18 +1978,74 @@ export function useAdminModulesData(
         handleFirestoreError(err, OperationType.CREATE, 'salesOffers');
       }
     },
-    [user]
+    [user, effectivePermissions, syncOfferPrivatePricing]
   );
 
   const updateSalesOffer = useCallback(
     async (offerId: string, formData: SalesOfferFormData) => {
       if (!user) throw new Error('Wymagane logowanie.');
-      const clean = sanitizeSalesOffer(formData);
+      if (effectivePermissions && !effectivePermissions.modules.sales.edit) {
+        throw new Error('Brak uprawnień do edycji ofert handlowych.');
+      }
+      const existingOffer = salesOffers.find((o) => o.id === offerId);
+      if (
+        existingOffer?.status === 'accepted' &&
+        effectivePermissions &&
+        !effectivePermissions.canEditAcceptedOffers
+      ) {
+        throw new Error('Brak uprawnień do edycji zaakceptowanej oferty (ops.edit_accepted_offers).');
+      }
+
+      // Safeguard: preserve hidden monetary values if editor lacks pricing/margins permission
+      let safeInput: SalesOfferFormData = formData;
+      if (existingOffer && effectivePermissions) {
+        const prevItemById = new Map(existingOffer.equipmentItems.map((it) => [it.id, it]));
+        const mergedItems = (formData.equipmentItems || []).map((item) => {
+          const prevItem = prevItemById.get(item.id);
+          return {
+            ...item,
+            unitPriceNet: effectivePermissions.canViewOffersPricing
+              ? item.unitPriceNet
+              : (prevItem?.unitPriceNet ?? 0),
+            purchasePriceNet: effectivePermissions.canViewOffersMargins
+              ? item.purchasePriceNet
+              : prevItem?.purchasePriceNet,
+          };
+        });
+        safeInput = {
+          ...formData,
+          equipmentItems: mergedItems,
+          installationMaterialsNet: effectivePermissions.canViewOffersPricing
+            ? formData.installationMaterialsNet
+            : existingOffer.installationMaterialsNet,
+          cablingWorkNet: effectivePermissions.canViewOffersPricing
+            ? formData.cablingWorkNet
+            : existingOffer.cablingWorkNet,
+          mountingWorkNet: effectivePermissions.canViewOffersPricing
+            ? formData.mountingWorkNet
+            : existingOffer.mountingWorkNet,
+          commissioningWorkNet: effectivePermissions.canViewOffersPricing
+            ? formData.commissioningWorkNet
+            : existingOffer.commissioningWorkNet,
+          trainingNet: effectivePermissions.canViewOffersPricing
+            ? formData.trainingNet
+            : existingOffer.trainingNet,
+          designDocsNet: effectivePermissions.canViewOffersPricing
+            ? formData.designDocsNet
+            : existingOffer.designDocsNet,
+          asBuiltDocsNet: effectivePermissions.canViewOffersPricing
+            ? formData.asBuiltDocsNet
+            : existingOffer.asBuiltDocsNet,
+        };
+      }
+
+      const clean = sanitizeSalesOffer(safeInput);
       try {
         await updateDoc(doc(db, 'salesOffers', offerId), {
           ...clean,
           updatedAt: serverTimestamp(),
         });
+        await syncOfferPrivatePricing(offerId, existingOffer?.ownerId || user.uid, clean);
         recordAuditEvent(user, {
           module: 'offers',
           action: 'update',
@@ -1805,13 +2057,23 @@ export function useAdminModulesData(
         handleFirestoreError(err, OperationType.UPDATE, `salesOffers/${offerId}`);
       }
     },
-    [user]
+    [user, effectivePermissions, salesOffers, syncOfferPrivatePricing]
   );
 
   const updateSalesOfferStatus = useCallback(
     async (offerId: string, status: SalesOfferStatus) => {
       if (!user) throw new Error('Wymagane logowanie.');
+      if (effectivePermissions && !effectivePermissions.modules.sales.edit) {
+        throw new Error('Brak uprawnień do zmiany statusu ofert.');
+      }
       const existingOffer = salesOffers.find((o) => o.id === offerId);
+      if (
+        existingOffer?.status === 'accepted' &&
+        effectivePermissions &&
+        !effectivePermissions.canEditAcceptedOffers
+      ) {
+        throw new Error('Brak uprawnień do zmiany statusu zaakceptowanej oferty.');
+      }
       try {
         await updateDoc(doc(db, 'salesOffers', offerId), {
           status,
@@ -1836,12 +2098,15 @@ export function useAdminModulesData(
         handleFirestoreError(err, OperationType.UPDATE, `salesOffers/${offerId}`);
       }
     },
-    [user, salesOffers]
+    [user, effectivePermissions, salesOffers]
   );
 
   const duplicateOfferAsRevision = useCallback(
     async (sourceOffer: SalesOffer, revisionDescription?: string): Promise<string> => {
       if (!user) throw new Error('Wymagane logowanie.');
+      if (effectivePermissions && !effectivePermissions.modules.sales.create) {
+        throw new Error('Brak uprawnień do tworzenia nowych rewizji ofert.');
+      }
       const today = getTodayIso();
       const { nextRefNumber, nextRevisionNumber } = bumpOfferRefRevision(
         sourceOffer.refNumber,
@@ -1887,6 +2152,7 @@ export function useAdminModulesData(
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
+        await syncOfferPrivatePricing(ref.id, user.uid, clean);
         recordAuditEvent(user, {
           module: 'offers',
           action: 'create',
@@ -1899,15 +2165,21 @@ export function useAdminModulesData(
         handleFirestoreError(err, OperationType.CREATE, 'salesOffers');
       }
     },
-    [user, defaultEmployeeName]
+    [user, effectivePermissions, defaultEmployeeName, syncOfferPrivatePricing]
   );
 
   const deleteSalesOffer = useCallback(
     async (offerId: string) => {
       if (!user) throw new Error('Wymagane logowanie.');
+      if (effectivePermissions && !effectivePermissions.modules.sales.delete) {
+        throw new Error('Brak uprawnień do usuwania ofert handlowych.');
+      }
       const existingOffer = salesOffers.find((o) => o.id === offerId);
       try {
         await deleteDoc(doc(db, 'salesOffers', offerId));
+        await deleteDoc(doc(db, 'salesOffers', offerId, 'privateFinancials', 'pricing')).catch(
+          () => {}
+        );
         recordAuditEvent(user, {
           module: 'offers',
           action: 'delete',
@@ -1921,11 +2193,14 @@ export function useAdminModulesData(
         handleFirestoreError(err, OperationType.DELETE, `salesOffers/${offerId}`);
       }
     },
-    [user, salesOffers]
+    [user, effectivePermissions, salesOffers]
   );
 
   const seedSampleSalesOffer = useCallback(async (): Promise<string> => {
     if (!user) throw new Error('Wymagane logowanie.');
+    if (effectivePermissions && !effectivePermissions.modules.sales.create) {
+      throw new Error('Brak uprawnień do tworzenia ofert handlowych.');
+    }
     const sample = buildSampleSalesOffer(salesOffers, defaultEmployeeName);
     const clean = sanitizeSalesOffer(sample);
     try {
@@ -1935,15 +2210,19 @@ export function useAdminModulesData(
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
+      await syncOfferPrivatePricing(ref.id, user.uid, clean);
       return ref.id;
     } catch (err) {
       handleFirestoreError(err, OperationType.CREATE, 'salesOffers');
     }
-  }, [user, salesOffers, defaultEmployeeName]);
+  }, [user, effectivePermissions, salesOffers, defaultEmployeeName, syncOfferPrivatePricing]);
 
   const createOfferCatalogItem = useCallback(
     async (formData: OfferCatalogItemFormData): Promise<string> => {
       if (!user) throw new Error('Wymagane logowanie.');
+      if (effectivePermissions && !effectivePermissions.canManageCatalog) {
+        throw new Error('Brak uprawnień do edycji katalogu ofertowego.');
+      }
       const clean = sanitizeOfferCatalogItem(formData);
       if (!clean.symbol) throw new Error('Podaj symbol produktu.');
       if (!clean.description) throw new Error('Podaj opis produktu.');
@@ -1966,16 +2245,22 @@ export function useAdminModulesData(
         handleFirestoreError(err, OperationType.CREATE, 'offerCatalog');
       }
     },
-    [user]
+    [user, effectivePermissions]
   );
 
   const updateOfferCatalogItem = useCallback(
     async (itemId: string, formData: OfferCatalogItemFormData) => {
       if (!user) throw new Error('Wymagane logowanie.');
+      if (effectivePermissions && !effectivePermissions.canManageCatalog) {
+        throw new Error('Brak uprawnień do edycji katalogu ofertowego.');
+      }
       const clean = sanitizeOfferCatalogItem(formData);
       if (!clean.symbol) throw new Error('Podaj symbol produktu.');
       if (!clean.description) throw new Error('Podaj opis produktu.');
       const prev = offerCatalog.find((i) => i.id === itemId);
+      if (effectivePermissions && !effectivePermissions.canViewOffersPricing && prev) {
+        clean.unitPriceNet = prev.unitPriceNet;
+      }
       const priceChanged = prev !== undefined && prev.unitPriceNet !== clean.unitPriceNet;
       try {
         await updateDoc(doc(db, 'offerCatalog', itemId), {
@@ -1995,12 +2280,18 @@ export function useAdminModulesData(
         handleFirestoreError(err, OperationType.UPDATE, `offerCatalog/${itemId}`);
       }
     },
-    [user, offerCatalog]
+    [user, effectivePermissions, offerCatalog]
   );
 
   const deleteOfferCatalogItem = useCallback(
     async (itemId: string) => {
       if (!user) throw new Error('Wymagane logowanie.');
+      if (
+        effectivePermissions &&
+        (!effectivePermissions.canManageCatalog || !effectivePermissions.modules.sales.delete)
+      ) {
+        throw new Error('Brak uprawnień do usuwania pozycji z katalogu ofertowego.');
+      }
       const prev = offerCatalog.find((i) => i.id === itemId);
       try {
         await deleteDoc(doc(db, 'offerCatalog', itemId));
@@ -2015,7 +2306,7 @@ export function useAdminModulesData(
         handleFirestoreError(err, OperationType.DELETE, `offerCatalog/${itemId}`);
       }
     },
-    [user, offerCatalog]
+    [user, effectivePermissions, offerCatalog]
   );
 
   // --------------------------------------------------------------------------
@@ -2025,6 +2316,9 @@ export function useAdminModulesData(
   const createCompanyRecord = useCallback(
     async (formData: CompanyRecordFormData): Promise<string> => {
       if (!user) throw new Error('Wymagane logowanie.');
+      if (effectivePermissions && !effectivePermissions.modules.companies.create) {
+        throw new Error('Brak uprawnień do dodawania firm B2B.');
+      }
       const clean = sanitizeCompanyRecord(formData);
       if (!clean.companyName) throw new Error('Podaj nazwę firmy lub instytucji.');
       try {
@@ -2039,29 +2333,53 @@ export function useAdminModulesData(
         handleFirestoreError(err, OperationType.CREATE, 'companies');
       }
     },
-    [user]
+    [user, effectivePermissions]
   );
 
   const updateCompanyRecord = useCallback(
     async (companyId: string, formData: CompanyRecordFormData) => {
       if (!user) throw new Error('Wymagane logowanie.');
+      const existingComp = companies.find((c) => c.id === companyId);
+      const canEditComp = !effectivePermissions || effectivePermissions.modules.companies.edit;
+      const canEditSitesOnly = effectivePermissions?.canEditCompanySites;
+      if (!canEditComp && !canEditSitesOnly) {
+        throw new Error('Brak uprawnień do edycji firm B2B i obiektów.');
+      }
       const clean = sanitizeCompanyRecord(formData);
       if (!clean.companyName) throw new Error('Podaj nazwę firmy lub instytucji.');
+      const finalPayload =
+        !canEditComp && canEditSitesOnly && existingComp
+          ? {
+              companyName: existingComp.companyName,
+              nip: existingComp.nip,
+              companyAddress: existingComp.companyAddress,
+              functionalEmail: existingComp.functionalEmail,
+              contractType: existingComp.contractType,
+              slaNotes: existingComp.slaNotes,
+              active: existingComp.active,
+              sites: clean.sites,
+            }
+          : existingComp && effectivePermissions && !effectivePermissions.canEditCompanySites
+            ? { ...clean, sites: existingComp.sites }
+            : clean;
       try {
         await updateDoc(doc(db, 'companies', companyId), {
-          ...clean,
+          ...finalPayload,
           updatedAt: serverTimestamp(),
         });
       } catch (err) {
         handleFirestoreError(err, OperationType.UPDATE, `companies/${companyId}`);
       }
     },
-    [user]
+    [user, effectivePermissions, companies]
   );
 
   const deleteCompanyRecord = useCallback(
     async (companyId: string) => {
       if (!user) throw new Error('Wymagane logowanie.');
+      if (effectivePermissions && !effectivePermissions.modules.companies.delete) {
+        throw new Error('Brak uprawnień do usuwania firm B2B.');
+      }
       const existingComp = companies.find((c) => c.id === companyId);
       try {
         await deleteDoc(doc(db, 'companies', companyId));
@@ -2076,11 +2394,14 @@ export function useAdminModulesData(
         handleFirestoreError(err, OperationType.DELETE, `companies/${companyId}`);
       }
     },
-    [user, companies]
+    [user, effectivePermissions, companies]
   );
 
   const seedSampleCompanies = useCallback(async (): Promise<number> => {
     if (!user) throw new Error('Wymagane logowanie.');
+    if (effectivePermissions && !effectivePermissions.modules.companies.create) {
+      throw new Error('Brak uprawnień do dodawania firm B2B.');
+    }
     const existingIds = new Set(companies.map((c) => c.id));
     const existingNames = new Set(companies.map((c) => c.companyName.trim().toLowerCase()));
     const samples = SAMPLE_B2B_COMPANY_DEFINITIONS.filter(
@@ -2104,7 +2425,7 @@ export function useAdminModulesData(
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, 'companies');
     }
-  }, [user, companies]);
+  }, [user, effectivePermissions, companies]);
 
   // --------------------------------------------------------------------------
   // Foreign Packages Weight Registry (Ewidencja wag paczek zagranicznych)
@@ -2113,6 +2434,9 @@ export function useAdminModulesData(
   const createForeignPackage = useCallback(
     async (formData: ForeignPackageFormData): Promise<string> => {
       if (!user) throw new Error('Wymagane logowanie.');
+      if (effectivePermissions && !effectivePermissions.modules.packages.create) {
+        throw new Error('Brak uprawnień do rejestrowania paczek zagranicznych.');
+      }
       const clean = sanitizeForeignPackage(formData);
       if (!clean.trackingNumber) throw new Error('Podaj numer listu przewozowego lub dokumentu paczki.');
       if (!clean.country) throw new Error('Podaj kraj docelowy lub kraj pochodzenia.');
@@ -2136,12 +2460,15 @@ export function useAdminModulesData(
         handleFirestoreError(err, OperationType.CREATE, 'foreignPackages');
       }
     },
-    [user]
+    [user, effectivePermissions]
   );
 
   const updateForeignPackage = useCallback(
     async (packageId: string, formData: ForeignPackageFormData) => {
       if (!user) throw new Error('Wymagane logowanie.');
+      if (effectivePermissions && !effectivePermissions.modules.packages.edit) {
+        throw new Error('Brak uprawnień do edycji paczek zagranicznych.');
+      }
       const clean = sanitizeForeignPackage(formData);
       if (!clean.trackingNumber) throw new Error('Podaj numer listu przewozowego lub dokumentu paczki.');
       if (!clean.country) throw new Error('Podaj kraj docelowy lub kraj pochodzenia.');
@@ -2162,12 +2489,15 @@ export function useAdminModulesData(
         handleFirestoreError(err, OperationType.UPDATE, `foreignPackages/${packageId}`);
       }
     },
-    [user]
+    [user, effectivePermissions]
   );
 
   const updateForeignPackageStatus = useCallback(
     async (packageId: string, nextStatus: ForeignPackageStatus) => {
       if (!user) throw new Error('Wymagane logowanie.');
+      if (effectivePermissions && !effectivePermissions.modules.packages.edit) {
+        throw new Error('Brak uprawnień do zmiany statusu paczek zagranicznych.');
+      }
       const existingPkg = foreignPackages.find((p) => p.id === packageId);
       try {
         await updateDoc(doc(db, 'foreignPackages', packageId), {
@@ -2185,12 +2515,15 @@ export function useAdminModulesData(
         handleFirestoreError(err, OperationType.UPDATE, `foreignPackages/${packageId}`);
       }
     },
-    [user, foreignPackages]
+    [user, effectivePermissions, foreignPackages]
   );
 
   const deleteForeignPackage = useCallback(
     async (packageId: string) => {
       if (!user) throw new Error('Wymagane logowanie.');
+      if (effectivePermissions && !effectivePermissions.modules.packages.delete) {
+        throw new Error('Brak uprawnień do usuwania wpisów paczek zagranicznych.');
+      }
       const existingPkg = foreignPackages.find((p) => p.id === packageId);
       try {
         await deleteDoc(doc(db, 'foreignPackages', packageId));
@@ -2205,11 +2538,14 @@ export function useAdminModulesData(
         handleFirestoreError(err, OperationType.DELETE, `foreignPackages/${packageId}`);
       }
     },
-    [user, foreignPackages]
+    [user, effectivePermissions, foreignPackages]
   );
 
   const seedSampleForeignPackages = useCallback(async (): Promise<number> => {
     if (!user) throw new Error('Wymagane logowanie.');
+    if (effectivePermissions && !effectivePermissions.modules.packages.create) {
+      throw new Error('Brak uprawnień do dodawania paczek zagranicznych.');
+    }
     const existingKeys = new Set(foreignPackages.map((p) => p.trackingNumber.trim().toLowerCase()));
     const samples = buildSampleForeignPackages(defaultEmployeeName).filter(
       (s) => !existingKeys.has(s.trackingNumber.trim().toLowerCase())

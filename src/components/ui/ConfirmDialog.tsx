@@ -1,5 +1,6 @@
-import React, { useEffect } from 'react';
+import React, { useId, useRef } from 'react';
 import { AlertTriangle, X } from 'lucide-react';
+import { useDialogA11y } from './useDialogA11y';
 
 interface ConfirmDialogProps {
   open: boolean;
@@ -24,31 +25,32 @@ export function ConfirmDialog({
   onConfirm,
   onCancel,
 }: ConfirmDialogProps) {
-  useEffect(() => {
-    if (!open) return;
-    const handleKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !busy) {
-        e.preventDefault();
-        onCancel();
-      }
-    };
-    window.addEventListener('keydown', handleKey);
-    return () => window.removeEventListener('keydown', handleKey);
-  }, [open, busy, onCancel]);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const titleId = useId();
+  const descId = useId();
+
+  useDialogA11y({
+    open,
+    containerRef: dialogRef,
+    onClose: onCancel,
+    closeDisabled: busy,
+  });
 
   if (!open) return null;
 
   return (
     <div
-      className="fixed inset-0 z-[60] bg-black/50 flex items-center justify-center p-4"
-      role="alertdialog"
-      aria-modal="true"
-      aria-labelledby="confirm-dialog-title"
-      aria-describedby="confirm-dialog-desc"
+      className="fixed inset-0 z-[60] bg-black/45 flex items-center justify-center p-4"
       onClick={() => !busy && onCancel()}
     >
       <div
-        className="bg-white border border-[var(--color-add-border)] rounded-lg w-full max-w-md overflow-hidden shadow-xl"
+        ref={dialogRef}
+        role="alertdialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        aria-describedby={descId}
+        tabIndex={-1}
+        className="bg-white border border-[var(--color-add-border)] rounded-lg w-full max-w-md overflow-hidden shadow-[var(--shadow-overlay)] outline-none"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="px-5 py-4 border-b border-[var(--color-add-border)] flex items-start justify-between gap-3">
@@ -59,8 +61,8 @@ export function ConfirmDialog({
               </div>
             )}
             <h3
-              id="confirm-dialog-title"
-              className="font-display text-sm sm:text-base font-bold text-[var(--color-add-graphite)]"
+              id={titleId}
+              className="font-display text-[17px] sm:text-[18px] font-bold text-[var(--color-add-graphite)] leading-snug"
             >
               {title}
             </h3>
@@ -70,24 +72,24 @@ export function ConfirmDialog({
             disabled={busy}
             onClick={onCancel}
             aria-label="Zamknij okno"
-            className="p-1 text-[#6B7280] hover:text-[#1D1E20] rounded cursor-pointer disabled:opacity-50"
+            className="w-8 h-8 inline-flex items-center justify-center text-[var(--color-add-text-secondary)] hover:text-[var(--color-add-graphite)] hover:bg-[var(--color-add-canvas)] rounded-md transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
         <div className="p-5">
-          <p id="confirm-dialog-desc" className="text-xs sm:text-sm text-[#374151] leading-relaxed">
+          <p id={descId} className="text-sm text-[var(--color-add-text-muted)] leading-relaxed">
             {description}
           </p>
         </div>
 
-        <div className="px-5 py-3.5 bg-[var(--color-add-surface-subtle)] border-t border-[var(--color-add-border)] flex items-center justify-end gap-2">
+        <div className="px-5 py-3.5 bg-[var(--color-add-canvas)] border-t border-[var(--color-add-border)] flex items-center justify-end gap-2">
           <button
             type="button"
             disabled={busy}
             onClick={onCancel}
-            className="h-9 px-3.5 text-xs font-medium add-btn-secondary rounded-md cursor-pointer disabled:opacity-50"
+            className="h-9 px-3.5 text-[13px] font-medium add-btn-secondary rounded-md cursor-pointer disabled:opacity-50"
           >
             {cancelLabel}
           </button>
@@ -95,7 +97,7 @@ export function ConfirmDialog({
             type="button"
             disabled={busy}
             onClick={onConfirm}
-            className={`h-9 px-4 text-xs font-semibold rounded-md cursor-pointer disabled:opacity-50 transition-colors ${
+            className={`h-9 px-4 text-[13px] font-semibold rounded-md cursor-pointer disabled:opacity-50 transition-colors ${
               variant === 'danger' ? 'add-btn-destructive' : 'add-btn-primary'
             }`}
           >

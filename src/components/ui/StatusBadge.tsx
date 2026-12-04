@@ -38,7 +38,7 @@ export function StatusBadge({
   return (
     <span
       title={title}
-      className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md border text-[11px] font-semibold leading-4 whitespace-nowrap shrink-0 ${TONE_CLASS[tone]} ${className}`}
+      className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded border text-xs font-medium leading-4 whitespace-nowrap shrink-0 ${TONE_CLASS[tone]} ${className}`}
     >
       {dot && (
         <span

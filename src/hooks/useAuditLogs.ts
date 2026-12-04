@@ -18,6 +18,8 @@ export function useAuditLogs(enabled: boolean) {
 
   useEffect(() => {
     if (!enabled) {
+      setLogs([]);
+      setHasMore(false);
       setLoading(false);
       return;
     }

@@ -44,12 +44,21 @@ export const BOOTSTRAPPED_ADMIN_EMAILS = new Set([
   BOOTSTRAPPED_ADMIN_EMAIL,
   LEGACY_BOOTSTRAPPED_ADMIN_EMAIL,
 ]);
+// Tymczasowa blokada logowania przez Google (do odwołania) — dostęp wyłącznie dla głównych kont administratora.
+export const RESTRICT_GOOGLE_LOGIN_TO_BOOTSTRAPPED = true;
 export const DEFAULT_ADMIN_DISPLAY_NAME = 'Inna Mukha';
 export const DEFAULT_ADMIN_CONTACT_EMAIL = 'inna.mukha@add.pl';
+export const UNAUTHORIZED_ACCESS_MESSAGE =
+  'Brak dostępu do ADD Panel. Aplikacja jest przeznaczona wyłącznie dla autoryzowanych pracowników firmy ADD. Skontaktuj się z administratorem.';
 
 export function isBootstrappedAdminEmail(email?: string | null): boolean {
   const cleaned = (email || '').trim().toLowerCase();
   return Boolean(cleaned && BOOTSTRAPPED_ADMIN_EMAILS.has(cleaned));
+}
+
+export function isGoogleLoginAllowedForEmail(email?: string | null): boolean {
+  if (!RESTRICT_GOOGLE_LOGIN_TO_BOOTSTRAPPED) return true;
+  return isBootstrappedAdminEmail(email);
 }
 
 const LEGACY_TEST_DISPLAY_NAMES = new Set(['inna didenko']);
@@ -592,7 +601,9 @@ export function collectAllAdminUrgentTasks(params: {
   hikvisionOrders: HikvisionOrder[];
   recurringInvoices: RecurringInvoice[];
   serviceInspections: ServiceInspection[];
+  canViewContractsFinance?: boolean;
 }): AdminUrgentTask[] {
+  const showContractsFinance = Boolean(params.canViewContractsFinance);
   const tasks: AdminUrgentTask[] = [];
 
   // 1. Fleet urgent items
@@ -658,7 +669,9 @@ export function collectAllAdminUrgentTasks(params: {
       module: 'invoices',
       moduleLabel: 'Dokumenty okresowe',
       title: `${inv.title} — ${inv.clientName}`,
-      subtitle: `${getInvoiceCategoryLabel(inv.invoiceCategory)} · ${getBillingCycleLabel(inv.billingCycle)} · ${formatPln(inv.netAmountPln)} netto`,
+      subtitle: `${getInvoiceCategoryLabel(inv.invoiceCategory)} · ${getBillingCycleLabel(inv.billingCycle)}${
+        showContractsFinance ? ` · ${formatPln(inv.netAmountPln)} netto` : ''
+      }`,
       dueDate: inv.nextDueDate,
       daysRemaining: evaluation.daysRemaining,
       urgency: evaluation.urgency,
@@ -683,7 +696,12 @@ export function collectAllAdminUrgentTasks(params: {
       daysRemaining: evaluation.daysRemaining,
       urgency: evaluation.urgency,
       summaryText: evaluation.summaryText,
-      metaTag: insp.billingType === 'paid' ? formatPln(insp.priceNetPln) : 'Umowa',
+      metaTag:
+        insp.billingType === 'paid'
+          ? showContractsFinance
+            ? formatPln(insp.priceNetPln)
+            : 'Płatny'
+          : 'Umowa',
       recordId: insp.id,
     });
   }
@@ -786,7 +804,11 @@ export function exportHikvisionBackupJson(
   URL.revokeObjectURL(url);
 }
 
-export function exportRecurringInvoicesCsv(invoices: RecurringInvoice[]): void {
+export function exportRecurringInvoicesCsv(
+  invoices: RecurringInvoice[],
+  options?: { canViewContractsFinance?: boolean }
+): void {
+  const showFinance = Boolean(options?.canViewContractsFinance);
   downloadCsv(
     `ADD_Panel_Faktury_${getTodayIso()}.csv`,
     [
@@ -795,7 +817,7 @@ export function exportRecurringInvoicesCsv(invoices: RecurringInvoice[]): void {
       'Typ',
       'Cykl',
       'Nr umowy',
-      'Kwota netto PLN',
+      ...(showFinance ? ['Kwota netto PLN'] : []),
       'Ostatnia faktura',
       'Data ost. wystawienia',
       'Następny termin',
@@ -808,7 +830,7 @@ export function exportRecurringInvoicesCsv(invoices: RecurringInvoice[]): void {
       getInvoiceCategoryLabel(i.invoiceCategory),
       getBillingCycleLabel(i.billingCycle),
       i.contractNumber,
-      i.netAmountPln,
+      ...(showFinance ? [i.netAmountPln] : []),
       i.lastInvoiceNumber,
       i.lastIssuedDate,
       i.nextDueDate,
@@ -818,7 +840,11 @@ export function exportRecurringInvoicesCsv(invoices: RecurringInvoice[]): void {
   );
 }
 
-export function exportServiceInspectionsCsv(inspections: ServiceInspection[]): void {
+export function exportServiceInspectionsCsv(
+  inspections: ServiceInspection[],
+  options?: { canViewContractsFinance?: boolean }
+): void {
+  const showFinance = Boolean(options?.canViewContractsFinance);
   downloadCsv(
     `ADD_Panel_Przeglady_${getTodayIso()}.csv`,
     [
@@ -827,7 +853,7 @@ export function exportServiceInspectionsCsv(inspections: ServiceInspection[]): v
       'Zakres systemów',
       'Rozliczenie',
       'Nr umowy',
-      'Kwota netto PLN',
+      ...(showFinance ? ['Kwota netto PLN'] : []),
       'Częstotliwość',
       'Ostatni przegląd',
       'Następny termin',
@@ -841,7 +867,7 @@ export function exportServiceInspectionsCsv(inspections: ServiceInspection[]): v
       s.systemScope,
       getInspectionBillingLabel(s.billingType),
       s.contractNumber,
-      s.priceNetPln,
+      ...(showFinance ? [s.priceNetPln] : []),
       getInspectionIntervalLabel(s.intervalMonths),
       s.lastCompletedDate,
       s.nextDueDate,

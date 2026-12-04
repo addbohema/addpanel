@@ -7,6 +7,6 @@ interface FilterBarProps {
 
 export function FilterBar({ children, className = '' }: FilterBarProps) {
   return (
-    <div className={`flex flex-wrap items-center gap-2 ${className}`}>{children}</div>
+    <div className={`flex flex-wrap items-center gap-2 text-[13px] ${className}`}>{children}</div>
   );
 }

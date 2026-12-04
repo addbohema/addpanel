@@ -20,6 +20,7 @@ import type {
   ServiceInspection,
   SupportLog,
 } from '../types/admin';
+import type { ServiceContract, Warranty } from '../types/contracts';
 import { formatHours, getCurrentMonthKey } from '../utils/adminUtils';
 import { computeAllCompaniesProfitability } from '../utils/companyMetrics';
 import { formatNumberPl, formatPln } from '../utils/fleetUtils';
@@ -50,12 +51,18 @@ interface CompaniesDirectoryViewProps {
   serviceInspections?: ServiceInspection[];
   supportLogs?: SupportLog[];
   recurringInvoices?: RecurringInvoice[];
+  serviceContracts?: ServiceContract[];
+  warranties?: Warranty[];
   canViewFinancials?: boolean;
+  canViewOffersPricing?: boolean;
+  canViewCompanyKpis?: boolean;
   canAccessSales?: boolean;
   canAccessInvoices?: boolean;
   canAccessInspections?: boolean;
   canAccessSupport?: boolean;
   canAccessHikvision?: boolean;
+  canAccessContracts?: boolean;
+  canDeleteRecords?: boolean;
   isAdmin?: boolean;
   currentUserUid?: string;
   loading: boolean;
@@ -155,12 +162,18 @@ export function CompaniesDirectoryView({
   serviceInspections = [],
   supportLogs = [],
   recurringInvoices = [],
+  serviceContracts = [],
+  warranties = [],
   canViewFinancials = false,
+  canViewOffersPricing,
+  canViewCompanyKpis,
   canAccessSales = false,
   canAccessInvoices = false,
   canAccessInspections = false,
   canAccessSupport = false,
   canAccessHikvision = false,
+  canAccessContracts = false,
+  canDeleteRecords = true,
   isAdmin = false,
   currentUserUid = '',
   loading,
@@ -194,7 +207,7 @@ export function CompaniesDirectoryView({
 
   const showSupportPackageInfo = canViewFinancials || canAccessInvoices;
   const canDeleteCompany = (company: CompanyRecord) =>
-    isAdmin || (Boolean(currentUserUid) && company.ownerId === currentUserUid);
+    canDeleteRecords && (isAdmin || (Boolean(currentUserUid) && company.ownerId === currentUserUid));
 
   const monthKey = getCurrentMonthKey();
 
@@ -868,12 +881,18 @@ export function CompaniesDirectoryView({
         serviceInspections={serviceInspections}
         supportLogs={supportLogs}
         recurringInvoices={recurringInvoices}
+        serviceContracts={serviceContracts}
+        warranties={warranties}
         canViewFinancials={canViewFinancials}
+        canViewOffersPricing={canViewOffersPricing}
+        canViewContractsFinance={canViewFinancials}
+        canViewCompanyKpis={canViewCompanyKpis}
         canAccessSales={canAccessSales}
         canAccessInvoices={canAccessInvoices}
         canAccessInspections={canAccessInspections}
         canAccessSupport={canAccessSupport}
         canAccessHikvision={canAccessHikvision}
+        canAccessContracts={canAccessContracts}
         onUpdateCompany={onUpdateCompany}
         onEditCompany={(c) => openEditModal(c)}
         onStartOfferForSite={canAccessSales ? onStartOfferForSite : undefined}

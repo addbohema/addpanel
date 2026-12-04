@@ -1,5 +1,8 @@
 import 'dotenv/config';
 import crypto from 'crypto';
+import dns from 'node:dns/promises';
+import net from 'node:net';
+import https from 'node:https';
 import express from 'express';
 import fs from 'fs';
 import path from 'path';
@@ -8,6 +11,12 @@ import { createRequire } from 'module';
 import nodemailer from 'nodemailer';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import type webpushType from 'web-push';
+import type { EffectivePermissions } from './src/utils/rbac';
+import {
+  checkMemberRevocationStatus,
+  fetchLiveServerMemberAccess,
+  sanitizeParsedOfferByPermissions,
+} from './src/server/rbacServerResolver';
 
 const require = createRequire(import.meta.url);
 const webpush = require('web-push') as typeof webpushType;
@@ -15,40 +24,60 @@ const webpush = require('web-push') as typeof webpushType;
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const app = express();
 const PORT = Number(process.env.PORT) || 3000;
-
-app.use(express.json({ limit: '1mb' }));
+const UNAUTHORIZED_ACCESS_MESSAGE =
+  'Brak dostępu do ADD Panel. Aplikacja jest przeznaczona wyłącznie dla autoryzowanych pracowników firmy ADD. Skontaktuj się z administratorem.';
 
 // ============================================================================
-// Server-Side Firebase ID Token Verification & Per-User Rate Limiting
+// Server-Side Firebase ID Token Verification & Live Multi-Instance RBAC
 // ============================================================================
 
-type ServerMemberRole = 'admin' | 'member' | 'sales' | 'support' | 'service';
-
-interface ServerMemberPermissions {
-  role: ServerMemberRole;
-  isAdmin: boolean;
-  canAccessFleet: boolean;
-  canAccessSales: boolean;
-  canAccessSupport: boolean;
-}
-
-interface VerifiedAuthUser {
+export interface VerifiedAuthUser {
   uid: string;
   email: string;
   emailVerified: boolean;
+  signInProvider?: string;
+}
+
+export type PushDnsLookupFn = (
+  hostname: string
+) => Promise<Array<{ address: string; family: number }>>;
+
+export type SendWebPushFn = (
+  sub: { endpoint: string; keys: { p256dh: string; auth: string } },
+  payload: string,
+  options?: { agent?: any }
+) => Promise<unknown>;
+
+export type CheckEmailRevocationFn = (params: {
+  idToken: string;
+  email: string;
+}) => Promise<'active' | 'revoked' | 'not_a_member' | 'unknown'>;
+
+export interface ServerAppDeps {
+  verifyToken?: (idToken: string) => Promise<VerifiedAuthUser | null>;
+  resolveAccess?: typeof fetchLiveServerMemberAccess;
+  projectId?: string;
+  databaseId?: string;
+  dnsLookup?: PushDnsLookupFn;
+  sendWebPush?: SendWebPushFn;
+  checkEmailRevocationStatus?: CheckEmailRevocationFn;
+  milestoneDedupeStorePath?: string | null;
+  resetStateForTests?: boolean;
 }
 
 interface AuthenticatedRequest extends express.Request {
   authUser?: VerifiedAuthUser;
-  authMember?: ServerMemberPermissions;
+  authMember?: EffectivePermissions;
+  authRbacRevision?: number;
+  authBearerToken?: string;
 }
 
 const BOOTSTRAPPED_ADMIN_EMAILS = new Set([
   'add.bohema@gmail.com',
   'inna.didenko46@gmail.com',
 ]);
+const RESTRICT_GOOGLE_LOGIN_TO_BOOTSTRAPPED = true;
 
 function loadFirebaseConfig(): { projectId: string; databaseId: string } {
   let projectId = process.env.FIREBASE_PROJECT_ID ? process.env.FIREBASE_PROJECT_ID.trim() : '';
@@ -126,6 +155,9 @@ async function verifyFirebaseIdToken(idToken: string): Promise<VerifiedAuthUser 
     iat?: number;
     email?: string;
     email_verified?: boolean;
+    firebase?: {
+      sign_in_provider?: string;
+    };
   };
 
   try {
@@ -177,218 +209,116 @@ async function verifyFirebaseIdToken(idToken: string): Promise<VerifiedAuthUser 
     uid: payload.sub,
     email: payload.email.toLowerCase(),
     emailVerified: true,
+    signInProvider:
+      typeof payload.firebase?.sign_in_provider === 'string'
+        ? payload.firebase.sign_in_provider
+        : undefined,
   };
 }
 
-function emailToMemberId(email: string): string {
-  return email
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9_-]/g, '_');
-}
+const revokedUserIds = new Set<string>();
+const revokedEmails = new Set<string>();
 
-function buildMemberPermissions(input: {
-  roles: ServerMemberRole[];
-  grants?: string[];
-  denies?: string[];
-}): ServerMemberPermissions {
-  const rolesSet = new Set<ServerMemberRole>(input.roles);
-  const grantsSet = new Set<string>(input.grants || []);
-  const deniesSet = new Set<string>(input.denies || []);
-
-  const isAdmin = rolesSet.has('admin');
-  const isMember = rolesSet.has('member');
-  const primaryRole: ServerMemberRole = isAdmin
-    ? 'admin'
-    : isMember
-      ? 'member'
-      : input.roles[0] || 'member';
-
-  return {
-    role: primaryRole,
-    isAdmin,
-    canAccessFleet:
-      isAdmin || (!deniesSet.has('module.fleet') && (isMember || grantsSet.has('module.fleet'))),
-    canAccessSales:
-      isAdmin ||
-      (!deniesSet.has('module.sales') &&
-        (isMember || rolesSet.has('sales') || grantsSet.has('module.sales'))),
-    canAccessSupport:
-      isAdmin ||
-      (!deniesSet.has('module.support') &&
-        (isMember || rolesSet.has('support') || grantsSet.has('module.support'))),
-  };
-}
-
-function normalizeServerMemberRole(raw: string): ServerMemberRole | null {
-  if (raw === 'ops') return 'service';
-  if (
-    raw === 'admin' ||
-    raw === 'member' ||
-    raw === 'sales' ||
-    raw === 'support' ||
-    raw === 'service'
-  ) {
-    return raw;
-  }
-  return null;
-}
-
-function extractFirestoreStringArray(field?: {
-  arrayValue?: { values?: Array<{ stringValue?: string }> };
-}): string[] {
-  const values = field?.arrayValue?.values;
-  if (!Array.isArray(values)) return [];
-  return values
-    .map((v) => (typeof v?.stringValue === 'string' ? v.stringValue.trim() : ''))
-    .filter(Boolean);
-}
-
-const MEMBER_ACCESS_CACHE_TTL_MS = 15_000;
-const memberAccessCache = new Map<
-  string,
-  { permissions: ServerMemberPermissions | null; expiresAt: number }
->();
-
-async function resolveServerMemberAccess(
-  idToken: string,
-  verified: VerifiedAuthUser
-): Promise<ServerMemberPermissions | null> {
-  const email = verified.email.trim().toLowerCase();
-  if (BOOTSTRAPPED_ADMIN_EMAILS.has(email)) {
-    return buildMemberPermissions({ roles: ['admin'] });
-  }
-
-  const cacheKey = `${verified.uid}:${email}`;
-  const now = Date.now();
-  const cached = memberAccessCache.get(cacheKey);
-  if (cached && cached.expiresAt > now) {
-    return cached.permissions;
-  }
-
-  const memberId = emailToMemberId(email);
-  const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
-    FIREBASE_PROJECT_ID
-  )}/databases/${encodeURIComponent(
-    FIRESTORE_DATABASE_ID
-  )}/documents/authorizedMembers/${encodeURIComponent(memberId)}`;
-
-  const response = await fetch(url, {
-    method: 'GET',
-    headers: {
-      Authorization: `Bearer ${idToken}`,
-    },
-  });
-
-  if (response.status === 404 || response.status === 403) {
-    memberAccessCache.set(cacheKey, {
-      permissions: null,
-      expiresAt: now + MEMBER_ACCESS_CACHE_TTL_MS,
-    });
-    return null;
-  }
-
-  if (!response.ok) {
-    throw new Error(`Firestore authorizedMembers lookup failed (${response.status})`);
-  }
-
-  const docJson = (await response.json()) as {
-    fields?: {
-      status?: { stringValue?: string };
-      role?: { stringValue?: string };
-      roles?: { arrayValue?: { values?: Array<{ stringValue?: string }> } };
-      grants?: { arrayValue?: { values?: Array<{ stringValue?: string }> } };
-      denies?: { arrayValue?: { values?: Array<{ stringValue?: string }> } };
-    };
-  };
-
-  const statusVal = docJson.fields?.status?.stringValue;
-  const rawRole = docJson.fields?.role?.stringValue || '';
-  const rawRoles = extractFirestoreStringArray(docJson.fields?.roles);
-  const resolvedRoles: ServerMemberRole[] = [];
-  for (const r of rawRoles) {
-    const normalized = normalizeServerMemberRole(r);
-    if (normalized && !resolvedRoles.includes(normalized)) resolvedRoles.push(normalized);
-  }
-  if (resolvedRoles.length === 0) {
-    const fallback = normalizeServerMemberRole(rawRole);
-    if (fallback) resolvedRoles.push(fallback);
-  }
-
-  if (statusVal !== 'active' || resolvedRoles.length === 0) {
-    memberAccessCache.set(cacheKey, {
-      permissions: null,
-      expiresAt: now + MEMBER_ACCESS_CACHE_TTL_MS,
-    });
-    return null;
-  }
-
-  const grants = extractFirestoreStringArray(docJson.fields?.grants);
-  const denies = extractFirestoreStringArray(docJson.fields?.denies);
-  const permissions = buildMemberPermissions({ roles: resolvedRoles, grants, denies });
-  memberAccessCache.set(cacheKey, {
-    permissions,
-    expiresAt: now + MEMBER_ACCESS_CACHE_TTL_MS,
-  });
-
-  if (memberAccessCache.size > 500) {
-    for (const [k, v] of memberAccessCache.entries()) {
-      if (v.expiresAt <= now) memberAccessCache.delete(k);
+function purgePushSubscriptionsForUser(uid?: string, email?: string) {
+  const cleanEmail = email?.trim().toLowerCase();
+  for (const [endpoint, sub] of pushSubscriptions.entries()) {
+    if ((uid && sub.userId === uid) || (cleanEmail && sub.userEmail === cleanEmail)) {
+      pushSubscriptions.delete(endpoint);
     }
   }
-
-  return permissions;
 }
 
-async function requireAuthenticatedUser(
-  req: AuthenticatedRequest,
-  res: express.Response,
-  next: express.NextFunction
-): Promise<void> {
-  const authHeader = req.headers.authorization || '';
-  if (!authHeader.startsWith('Bearer ')) {
-    res.status(401).json({
-      error: 'Wymagane uwierzytelnienie aktywnego pracownika ADD Panel.',
-    });
-    return;
-  }
+function createRequireAuthenticatedUser(deps: ServerAppDeps = {}) {
+  const verifyTokenFn = deps.verifyToken ?? verifyFirebaseIdToken;
+  const resolveAccessFn = deps.resolveAccess ?? fetchLiveServerMemberAccess;
+  const projectId = deps.projectId ?? FIREBASE_PROJECT_ID;
+  const databaseId = deps.databaseId ?? FIRESTORE_DATABASE_ID;
 
-  const token = authHeader.slice('Bearer '.length).trim();
-  if (!token || token.length > 8192) {
-    res.status(401).json({ error: 'Nieprawidłowy token sesji.' });
-    return;
-  }
-
-  try {
-    const verified = await verifyFirebaseIdToken(token);
-    if (!verified) {
+  return async function requireAuthenticatedUser(
+    req: AuthenticatedRequest,
+    res: express.Response,
+    next: express.NextFunction
+  ): Promise<void> {
+    const authHeader = req.headers.authorization || '';
+    if (!authHeader.startsWith('Bearer ')) {
       res.status(401).json({
-        error: 'Sesja wygasła lub konto nie ma zweryfikowanego adresu e-mail. Zaloguj się ponownie.',
+        error: 'Wymagane uwierzytelnienie aktywnego pracownika ADD Panel.',
       });
       return;
     }
 
-    const memberPermissions = await resolveServerMemberAccess(token, verified);
-    if (!memberPermissions) {
-      res.status(403).json({
-        error: 'Konto nie ma aktywnego dostępu w zespole ADD Panel.',
-      });
+    const token = authHeader.slice('Bearer '.length).trim();
+    if (!token || token.length > 8192) {
+      res.status(401).json({ error: 'Nieprawidłowy token sesji.' });
       return;
     }
 
-    req.authUser = verified;
-    req.authMember = memberPermissions;
-    next();
-  } catch (err) {
-    console.error('Firebase token/member verification error:', err);
-    res.status(401).json({
-      error: 'Nie udało się zweryfikować uprawnień użytkownika. Odśwież stronę i spróbuj ponownie.',
-    });
-  }
+    try {
+      const verified = await verifyTokenFn(token);
+      if (!verified) {
+        res.status(401).json({
+          error: 'Sesja wygasła lub konto nie ma zweryfikowanego adresu e-mail. Zaloguj się ponownie.',
+        });
+        return;
+      }
+
+      const normalizedEmail = verified.email.toLowerCase();
+      if (
+        RESTRICT_GOOGLE_LOGIN_TO_BOOTSTRAPPED &&
+        verified.signInProvider === 'google.com' &&
+        !BOOTSTRAPPED_ADMIN_EMAILS.has(normalizedEmail)
+      ) {
+        revokedUserIds.add(verified.uid);
+        revokedEmails.add(normalizedEmail);
+        purgePushSubscriptionsForUser(verified.uid, normalizedEmail);
+        res.status(403).json({
+          error: UNAUTHORIZED_ACCESS_MESSAGE,
+        });
+        return;
+      }
+
+      // Always resolve caller doc + rbacConfig/roleMatrix live per request (zero cross-instance stale cache)
+      const liveAccess = await resolveAccessFn({
+        projectId,
+        databaseId,
+        idToken: token,
+        uid: verified.uid,
+        email: normalizedEmail,
+        bootstrappedEmails: BOOTSTRAPPED_ADMIN_EMAILS,
+      });
+
+      if (!liveAccess) {
+        revokedUserIds.add(verified.uid);
+        revokedEmails.add(normalizedEmail);
+        purgePushSubscriptionsForUser(verified.uid, normalizedEmail);
+        res.status(403).json({
+          error: UNAUTHORIZED_ACCESS_MESSAGE,
+        });
+        return;
+      }
+
+      revokedUserIds.delete(verified.uid);
+      revokedEmails.delete(normalizedEmail);
+      if (!liveAccess.permissions.modules.fleet.view) {
+        purgePushSubscriptionsForUser(verified.uid, normalizedEmail);
+      }
+
+      req.authUser = verified;
+      req.authMember = liveAccess.permissions;
+      req.authRbacRevision = liveAccess.rbacRevision;
+      req.authBearerToken = token;
+      next();
+    } catch (err) {
+      console.error('Firebase token/member verification error:', err);
+      res.status(401).json({
+        error: 'Nie udało się zweryfikować uprawnień użytkownika. Odśwież stronę i spróbuj ponownie.',
+      });
+    }
+  };
 }
 
 function requireMemberPermission(
-  predicate: (member: ServerMemberPermissions) => boolean,
+  predicate: (member: EffectivePermissions) => boolean,
   errorMessage: string
 ) {
   return (req: AuthenticatedRequest, res: express.Response, next: express.NextFunction): void => {
@@ -481,12 +411,173 @@ interface StoredSubscription {
     auth: string;
   };
   userId?: string;
-  userRole?: ServerMemberRole;
+  userEmail?: string;
+  userRole?: string;
   canAccessFleet: boolean;
   subscribedAt: string;
 }
 
 const pushSubscriptions = new Map<string, StoredSubscription>();
+
+function ipv4ToUint32(ip: string): number | null {
+  const parts = ip.split('.');
+  if (parts.length !== 4) return null;
+  let num = 0;
+  for (const part of parts) {
+    if (!/^\d{1,3}$/.test(part)) return null;
+    const oct = Number(part);
+    if (!Number.isInteger(oct) || oct < 0 || oct > 255) return null;
+    num = (num << 8) | oct;
+  }
+  return num >>> 0;
+}
+
+function inCidr4(ipNum: number, baseStr: string, prefixLen: number): boolean {
+  const baseNum = ipv4ToUint32(baseStr);
+  if (baseNum === null) return true;
+  const mask = prefixLen === 0 ? 0 : (0xffffffff << (32 - prefixLen)) >>> 0;
+  return (ipNum & mask) === (baseNum & mask);
+}
+
+function isPrivateOrReservedIpv4(ip: string): boolean {
+  const n = ipv4ToUint32(ip);
+  if (n === null) return true;
+  return (
+    inCidr4(n, '0.0.0.0', 8) ||
+    inCidr4(n, '10.0.0.0', 8) ||
+    inCidr4(n, '100.64.0.0', 10) ||
+    inCidr4(n, '127.0.0.0', 8) ||
+    inCidr4(n, '169.254.0.0', 16) ||
+    inCidr4(n, '172.16.0.0', 12) ||
+    inCidr4(n, '192.0.0.0', 24) ||
+    inCidr4(n, '192.0.2.0', 24) ||
+    inCidr4(n, '192.168.0.0', 16) ||
+    inCidr4(n, '198.18.0.0', 15) ||
+    inCidr4(n, '198.51.100.0', 24) ||
+    inCidr4(n, '203.0.113.0', 24) ||
+    inCidr4(n, '224.0.0.0', 4) ||
+    inCidr4(n, '240.0.0.0', 4)
+  );
+}
+
+export function isPrivateOrReservedIp(rawIp: string): boolean {
+  const cleaned = rawIp.trim().toLowerCase().split('%')[0];
+  const ipVersion = net.isIP(cleaned);
+  if (ipVersion === 4) {
+    return isPrivateOrReservedIpv4(cleaned);
+  }
+  if (ipVersion !== 6) {
+    return true;
+  }
+
+  // Exact unspecified / loopback
+  if (cleaned === '::' || cleaned === '::1') return true;
+
+  // IPv4-mapped IPv6 (dotted or hex form)
+  if (cleaned.startsWith('::ffff:')) {
+    const tail = cleaned.slice('::ffff:'.length);
+    if (net.isIP(tail) === 4) {
+      return isPrivateOrReservedIpv4(tail);
+    }
+    const hexMatch = tail.match(/^([0-9a-f]{1,4}):([0-9a-f]{1,4})$/);
+    if (hexMatch) {
+      const hi = parseInt(hexMatch[1], 16);
+      const lo = parseInt(hexMatch[2], 16);
+      const v4 = `${(hi >> 8) & 255}.${hi & 255}.${(lo >> 8) & 255}.${lo & 255}`;
+      return isPrivateOrReservedIpv4(v4);
+    }
+    return true;
+  }
+
+  const firstHextet = cleaned.split(':')[0] || '';
+  const firstVal = parseInt(firstHextet, 16);
+  if (Number.isNaN(firstVal)) return true;
+
+  // Link-local fe80::/10, Unique local fc00::/7, Multicast ff00::/8, Documentation 2001:db8::/32
+  if ((firstVal & 0xffc0) === 0xfe80) return true;
+  if ((firstVal & 0xfe00) === 0xfc00) return true;
+  if ((firstVal & 0xff00) === 0xff00) return true;
+  if (cleaned.startsWith('2001:db8:')) return true;
+  if (cleaned.startsWith('64:ff9b:')) return true;
+
+  return false;
+}
+
+const BLOCKED_PUSH_HOSTNAMES = new Set([
+  'localhost',
+  'ip6-localhost',
+  'ip6-loopback',
+  'metadata.google.internal',
+  'metadata.goog',
+]);
+
+export async function validateSafePushEndpoint(
+  rawEndpoint: unknown,
+  dnsLookupFn: PushDnsLookupFn = (hostname) => dns.lookup(hostname, { all: true })
+): Promise<{ ok: true; url: URL; verifiedIp: string } | { ok: false; reason: string }> {
+  if (typeof rawEndpoint !== 'string' || rawEndpoint.length < 12 || rawEndpoint.length > 1000) {
+    return { ok: false, reason: 'Nieprawidłowy adres endpointu Web Push.' };
+  }
+
+  let parsed: URL;
+  try {
+    parsed = new URL(rawEndpoint);
+  } catch {
+    return { ok: false, reason: 'Nieprawidłowy format URL endpointu Web Push.' };
+  }
+
+  if (parsed.protocol !== 'https:') {
+    return { ok: false, reason: 'Endpoint Web Push musi używać szyfrowanego protokołu HTTPS.' };
+  }
+  if (parsed.username || parsed.password) {
+    return { ok: false, reason: 'Endpoint Web Push nie może zawierać poświadczeń w adresie URL.' };
+  }
+  if (parsed.port && parsed.port !== '443') {
+    return { ok: false, reason: 'Endpoint Web Push musi korzystać ze standardowego portu HTTPS (443).' };
+  }
+
+  const host = parsed.hostname.trim().toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '');
+  if (!host) {
+    return { ok: false, reason: 'Brak nazwy hosta w endpoincie Web Push.' };
+  }
+  if (
+    BLOCKED_PUSH_HOSTNAMES.has(host) ||
+    host.endsWith('.localhost') ||
+    host.endsWith('.local') ||
+    host.endsWith('.internal') ||
+    host.endsWith('.localdomain')
+  ) {
+    return { ok: false, reason: 'Niedozwolony wewnętrzny host dla subskrypcji Web Push.' };
+  }
+
+  if (net.isIP(host) !== 0) {
+    if (isPrivateOrReservedIp(host)) {
+      return { ok: false, reason: 'Niedozwolony prywatny lub lokalny adres IP dla Web Push.' };
+    }
+    return { ok: true, url: parsed, verifiedIp: host };
+  }
+
+  let verifiedIp = '';
+  try {
+    const resolved = await dnsLookupFn(host);
+    if (!Array.isArray(resolved) || resolved.length === 0) {
+      return { ok: false, reason: 'Nie udało się rozwiązać nazwy hosta Web Push.' };
+    }
+    for (const addr of resolved) {
+      if (!addr?.address || isPrivateOrReservedIp(addr.address)) {
+        return {
+          ok: false,
+          reason: 'Docelowy host Web Push rozwiązuje się do sieci prywatnej lub lokalnej.',
+        };
+      }
+    }
+    verifiedIp = resolved[0].address;
+  } catch {
+    return { ok: false, reason: 'Błąd weryfikacji DNS endpointu Web Push.' };
+  }
+
+  return { ok: true, url: parsed, verifiedIp };
+}
 
 // ============================================================================
 // SMTP / Email Helper
@@ -593,22 +684,38 @@ function buildCorporateEmailHtml(params: {
 }
 
 // ============================================================================
-// API Routes
+// API Route Handlers
 // ============================================================================
 
-app.get('/api/health', (_req, res) => {
-  res.json({ status: 'ok', service: 'add-administration' });
-});
+function createNotificationHandlers(deps: ServerAppDeps = {}) {
+  const resolveAccessFn = deps.resolveAccess ?? fetchLiveServerMemberAccess;
+  const projectId = deps.projectId ?? FIREBASE_PROJECT_ID;
+  const databaseId = deps.databaseId ?? FIRESTORE_DATABASE_ID;
+  const dnsLookupFn: PushDnsLookupFn =
+    deps.dnsLookup ?? ((hostname) => dns.lookup(hostname, { all: true }));
+  const sendWebPushFn: SendWebPushFn =
+    deps.sendWebPush ?? ((sub, payload, options) => webpush.sendNotification(sub, payload, options));
+  const checkEmailRevocationFn: CheckEmailRevocationFn =
+    deps.checkEmailRevocationStatus ??
+    (({ idToken, email }) =>
+      checkMemberRevocationStatus({
+        projectId,
+        databaseId,
+        idToken,
+        email,
+      }));
 
-app.get(
-  '/api/notifications/config',
-  requireAuthenticatedUser,
-  configRateLimiter,
-  (req: AuthenticatedRequest, res) => {
-    const canFleet = Boolean(req.authMember?.canAccessFleet);
-    const fleetSubCount = Array.from(pushSubscriptions.values()).filter(
-      (s) => s.canAccessFleet
-    ).length;
+  const handleGetNotificationsConfig: express.RequestHandler = (req: AuthenticatedRequest, res) => {
+    const canFleet = Boolean(req.authMember?.modules.fleet.view);
+    const callerUid = req.authUser?.uid;
+    const fleetSubCount = Array.from(pushSubscriptions.values()).filter((s) => {
+      if (!s.canAccessFleet) return false;
+      if (s.userId && revokedUserIds.has(s.userId)) return false;
+      if (s.userEmail && revokedEmails.has(s.userEmail)) return false;
+      return req.authMember?.canManageTeam || req.authMember?.canManageRoles || req.authMember?.isBootstrappedAdmin
+        ? true
+        : s.userId === callerUid;
+    }).length;
     res.json({
       smtpConfigured: canFleet ? isSmtpConfigured() : false,
       smtpHost:
@@ -619,43 +726,45 @@ app.get(
       vapidPublicKey: vapidKeys.publicKey,
       activePushSubscriptions: canFleet ? fleetSubCount : 0,
     });
-  }
-);
+  };
 
-app.post(
-  '/api/push/subscribe',
-  requireAuthenticatedUser,
-  notifyRateLimiter,
-  (req: AuthenticatedRequest, res) => {
+  const handlePostPushSubscribe: express.RequestHandler = async (req: AuthenticatedRequest, res) => {
     const { subscription } = req.body || {};
     if (!subscription || !subscription.endpoint || !subscription.keys?.p256dh || !subscription.keys?.auth) {
       res.status(400).json({ error: 'Nieprawidłowy obiekt subskrypcji Web Push.' });
       return;
     }
-    pushSubscriptions.set(subscription.endpoint, {
-      endpoint: subscription.endpoint,
+
+    const endpointCheck = await validateSafePushEndpoint(subscription.endpoint, dnsLookupFn);
+    if (!endpointCheck.ok) {
+      res.status(400).json({ error: endpointCheck.reason });
+      return;
+    }
+
+    const p256dh = String(subscription.keys.p256dh || '').trim();
+    const authKey = String(subscription.keys.auth || '').trim();
+    if (p256dh.length < 16 || p256dh.length > 300 || authKey.length < 8 || authKey.length > 200) {
+      res.status(400).json({ error: 'Nieprawidłowe klucze szyfrowania Web Push.' });
+      return;
+    }
+
+    const cleanEndpoint = endpointCheck.url.toString();
+    pushSubscriptions.set(cleanEndpoint, {
+      endpoint: cleanEndpoint,
       keys: {
-        p256dh: subscription.keys.p256dh,
-        auth: subscription.keys.auth,
+        p256dh,
+        auth: authKey,
       },
       userId: req.authUser?.uid,
-      userRole: req.authMember?.role,
-      canAccessFleet: Boolean(req.authMember?.canAccessFleet),
+      userEmail: req.authUser?.email?.toLowerCase(),
+      userRole: req.authMember?.roles[0],
+      canAccessFleet: Boolean(req.authMember?.modules.fleet.view),
       subscribedAt: new Date().toISOString(),
     });
     res.json({ subscribed: true, totalSubscriptions: pushSubscriptions.size });
-  }
-);
+  };
 
-app.post(
-  '/api/push/send',
-  requireAuthenticatedUser,
-  requireMemberPermission(
-    (m) => m.canAccessFleet,
-    'Brak uprawnień do wysyłania powiadomień push modułu Flota.'
-  ),
-  notifyRateLimiter,
-  async (req, res) => {
+  const handlePostPushSend: express.RequestHandler = async (req: AuthenticatedRequest, res) => {
     const { title, body, vehicleId, tag } = req.body || {};
     if (!title || !body) {
       res.status(400).json({ error: 'Wymagany tytuł i treść powiadomienia push.' });
@@ -669,20 +778,89 @@ app.post(
       tag: tag ? String(tag) : 'add-flota-reminder',
     });
 
+    const callerUid = req.authUser?.uid;
+    const callerCanInspectTeam = Boolean(
+      req.authMember?.canManageTeam ||
+        req.authMember?.canManageRoles ||
+        req.authMember?.isBootstrappedAdmin
+    );
+
     let deliveredCount = 0;
     let failedCount = 0;
     let fleetSubscriptionsCount = 0;
 
     for (const [endpoint, sub] of pushSubscriptions.entries()) {
       if (!sub.canAccessFleet) continue;
+
+      const subEmail = sub.userEmail?.trim().toLowerCase();
+      if ((sub.userId && revokedUserIds.has(sub.userId)) || (subEmail && revokedEmails.has(subEmail))) {
+        pushSubscriptions.delete(endpoint);
+        continue;
+      }
+
+      // Live re-verification of recipient status and fleet.view permission before every push send
+      let recipientPermitted = false;
+      if (sub.userId && callerUid && sub.userId === callerUid) {
+        recipientPermitted = Boolean(req.authMember?.modules.fleet.view);
+      } else if (callerCanInspectTeam && subEmail && req.authBearerToken) {
+        try {
+          const liveRecipient = await resolveAccessFn({
+            projectId,
+            databaseId,
+            idToken: req.authBearerToken,
+            uid: sub.userId || subEmail,
+            email: subEmail,
+            bootstrappedEmails: BOOTSTRAPPED_ADMIN_EMAILS,
+          });
+          if (!liveRecipient) {
+            if (sub.userId) revokedUserIds.add(sub.userId);
+            revokedEmails.add(subEmail);
+            pushSubscriptions.delete(endpoint);
+            continue;
+          }
+          recipientPermitted = Boolean(liveRecipient.permissions.modules.fleet.view);
+        } catch {
+          // Fail closed on verification failure
+          continue;
+        }
+      } else {
+        // Non-team-manager cannot verify another employee's live Firestore doc: fail closed
+        continue;
+      }
+
+      if (!recipientPermitted) {
+        pushSubscriptions.delete(endpoint);
+        continue;
+      }
+
+      // Re-validate endpoint immediately prior to outbound send (prevents DNS rebinding TOCTOU)
+      const recheck = await validateSafePushEndpoint(sub.endpoint, dnsLookupFn);
+      if (!recheck.ok) {
+        pushSubscriptions.delete(endpoint);
+        continue;
+      }
+
       fleetSubscriptionsCount += 1;
+      const pinnedAgent = new https.Agent({
+        lookup: (_hostname, options, callback) => {
+          if (options.all) {
+            callback(null, [{ address: recheck.verifiedIp, family: net.isIP(recheck.verifiedIp) === 6 ? 6 : 4 }]);
+          } else {
+            callback(null, recheck.verifiedIp, net.isIP(recheck.verifiedIp) === 6 ? 6 : 4);
+          }
+        },
+        keepAlive: false,
+        maxSockets: 1,
+      });
+
       try {
-        await webpush.sendNotification(
+        await sendWebPushFn(
           {
             endpoint: sub.endpoint,
             keys: sub.keys,
           },
-          payload
+          payload,
+          { agent: pinnedAgent }
         );
         deliveredCount += 1;
       } catch (err: unknown) {
@@ -691,6 +869,8 @@ app.post(
         if (statusCode === 404 || statusCode === 410) {
           pushSubscriptions.delete(endpoint);
         }
+      } finally {
+        pinnedAgent.destroy();
       }
     }
 
@@ -700,106 +880,139 @@ app.post(
       failedCount,
       registeredSubscriptions: fleetSubscriptionsCount,
     });
-  }
-);
-
-app.post(
-  '/api/reminders/send-email',
-  requireAuthenticatedUser,
-  requireMemberPermission(
-    (m) => m.canAccessFleet,
-    'Brak uprawnień do wysyłania powiadomień e-mail modułu Flota.'
-  ),
-  notifyRateLimiter,
-  async (req, res) => {
-  const {
-    to,
-    cc,
-    subject,
-    message,
-    plateNumber,
-    vehicleLabel,
-    driverName,
-    reminderTypeLabel,
-    dueDate,
-    urgencyLabel,
-    currentMileage,
-    targetMileage,
-  } = req.body || {};
-
-  if (!to || typeof to !== 'string' || !to.includes('@')) {
-    res.status(400).json({ error: 'Podaj poprawny adres e-mail odbiorcy.' });
-    return;
-  }
-  if (!subject || !message) {
-    res.status(400).json({ error: 'Wymagany temat i treść przypomnienia.' });
-    return;
-  }
-
-  const html = buildCorporateEmailHtml({
-    plateNumber: String(plateNumber || 'FLOTA'),
-    vehicleLabel: String(vehicleLabel || 'Pojazd firmowy'),
-    driverName: String(driverName || ''),
-    reminderTypeLabel: String(reminderTypeLabel || 'Przypomnienie serwisowe'),
-    dueDate: String(dueDate || ''),
-    urgencyLabel: String(urgencyLabel || 'Przypomnienie ADD Panel'),
-    message: String(message),
-    currentMileage: typeof currentMileage === 'number' ? currentMileage : undefined,
-    targetMileage: typeof targetMileage === 'number' ? targetMileage : undefined,
-  });
-
-  const fromAddress = process.env.SMTP_FROM || 'ADD Panel <admin@add-firma.pl>';
-  const mailOptions = {
-    from: fromAddress,
-    to: String(to).trim(),
-    cc: cc && typeof cc === 'string' && cc.includes('@') ? cc.trim() : undefined,
-    subject: String(subject).slice(0, 200),
-    text: `${subject}\n\n${message}\n\nPojazd: ${vehicleLabel} (${plateNumber})\nTermin: ${dueDate}\n\nADD Panel · Flota`,
-    html,
   };
 
-  try {
-    if (isSmtpConfigured()) {
-      const transporter = nodemailer.createTransport({
-        host: process.env.SMTP_HOST,
-        port: Number(process.env.SMTP_PORT) || 587,
-        secure: process.env.SMTP_SECURE === 'true',
-        auth: {
-          user: process.env.SMTP_USER,
-          pass: process.env.SMTP_PASS,
-        },
-      });
-      const info = await transporter.sendMail(mailOptions);
-      res.json({
-        ok: true,
-        deliveryStatus: 'sent',
-        messageId: info.messageId,
-        mode: 'smtp',
-        htmlPreview: html,
-      });
+  const handlePostSendReminderEmail: express.RequestHandler = async (
+    req: AuthenticatedRequest,
+    res
+  ) => {
+    const {
+      to,
+      cc,
+      subject,
+      message,
+      plateNumber,
+      vehicleLabel,
+      driverName,
+      reminderTypeLabel,
+      dueDate,
+      urgencyLabel,
+      currentMileage,
+      targetMileage,
+    } = req.body || {};
+
+    if (!to || typeof to !== 'string' || !to.includes('@')) {
+      res.status(400).json({ error: 'Podaj poprawny adres e-mail odbiorcy.' });
+      return;
+    }
+    if (!subject || !message) {
+      res.status(400).json({ error: 'Wymagany temat i treść przypomnienia.' });
       return;
     }
 
-    // No external SMTP credentials configured yet: compile real RFC-2822 message via Nodemailer jsonTransport
-    const previewTransport = nodemailer.createTransport({ jsonTransport: true });
-    const info = await previewTransport.sendMail(mailOptions);
-    res.json({
-      ok: true,
-      deliveryStatus: 'preview_logged',
-      messageId: info.messageId,
-      mode: 'preview',
-      htmlPreview: html,
-      note: 'Brak skonfigurowanego serwera SMTP w zmiennych środowiskowych (SMTP_HOST/SMTP_USER/SMTP_PASS). Wygenerowano pełną wiadomość e-mail do podglądu i zapisano w dzienniku wysyłek.',
+    const cleanTo = String(to).trim().toLowerCase();
+    const cleanCc = cc && typeof cc === 'string' && cc.includes('@') ? cc.trim().toLowerCase() : '';
+
+    for (const targetEmail of [cleanTo, cleanCc].filter(Boolean)) {
+      if (revokedEmails.has(targetEmail)) {
+        res.status(403).json({
+          error: 'Odbiorca powiadomienia ma zawieszone konto pracownika w ADD Panel.',
+        });
+        return;
+      }
+      if (
+        req.authBearerToken &&
+        (req.authMember?.canManageTeam ||
+          req.authMember?.canManageRoles ||
+          req.authMember?.isBootstrappedAdmin ||
+          targetEmail === req.authUser?.email?.toLowerCase())
+      ) {
+        const revStatus = await checkEmailRevocationFn({
+          idToken: req.authBearerToken,
+          email: targetEmail,
+        });
+        if (revStatus === 'revoked') {
+          revokedEmails.add(targetEmail);
+          res.status(403).json({
+            error: 'Odbiorca powiadomienia ma zawieszone konto pracownika w ADD Panel.',
+          });
+          return;
+        }
+      }
+    }
+
+    const html = buildCorporateEmailHtml({
+      plateNumber: String(plateNumber || 'FLOTA'),
+      vehicleLabel: String(vehicleLabel || 'Pojazd firmowy'),
+      driverName: String(driverName || ''),
+      reminderTypeLabel: String(reminderTypeLabel || 'Przypomnienie serwisowe'),
+      dueDate: String(dueDate || ''),
+      urgencyLabel: String(urgencyLabel || 'Przypomnienie ADD Panel'),
+      message: String(message),
+      currentMileage: typeof currentMileage === 'number' ? currentMileage : undefined,
+      targetMileage: typeof targetMileage === 'number' ? targetMileage : undefined,
     });
-  } catch (err: unknown) {
-    console.error('Email dispatch error:', err);
-    res.status(500).json({
-      ok: false,
-      deliveryStatus: 'failed',
-      error: err instanceof Error ? err.message : 'Błąd wysyłki wiadomości e-mail.',
-    });
-  }
-});
+
+    const fromAddress = process.env.SMTP_FROM || 'ADD Panel <admin@add-firma.pl>';
+    const mailOptions = {
+      from: fromAddress,
+      to: String(to).trim(),
+      cc: cc && typeof cc === 'string' && cc.includes('@') ? cc.trim() : undefined,
+      subject: String(subject).slice(0, 200),
+      text: `${subject}\n\n${message}\n\nPojazd: ${vehicleLabel} (${plateNumber})\nTermin: ${dueDate}\n\nADD Panel · Flota`,
+      html,
+    };
+
+    try {
+      if (isSmtpConfigured()) {
+        const transporter = nodemailer.createTransport({
+          host: process.env.SMTP_HOST,
+          port: Number(process.env.SMTP_PORT) || 587,
+          secure: process.env.SMTP_SECURE === 'true',
+          auth: {
+            user: process.env.SMTP_USER,
+            pass: process.env.SMTP_PASS,
+          },
+        });
+        const info = await transporter.sendMail(mailOptions);
+        res.json({
+          ok: true,
+          deliveryStatus: 'sent',
+          messageId: info.messageId,
+          mode: 'smtp',
+          htmlPreview: html,
+        });
+        return;
+      }
+
+      // No external SMTP credentials configured yet: compile real RFC-2822 message via Nodemailer jsonTransport
+      const previewTransport = nodemailer.createTransport({ jsonTransport: true });
+      const info = await previewTransport.sendMail(mailOptions);
+      res.json({
+        ok: true,
+        deliveryStatus: 'preview_logged',
+        messageId: info.messageId,
+        mode: 'preview',
+        htmlPreview: html,
+        note: 'Brak skonfigurowanego serwera SMTP w zmiennych środowiskowych (SMTP_HOST/SMTP_USER/SMTP_PASS). Wygenerowano pełną wiadomość e-mail do podglądu i zapisano w dzienniku wysyłek.',
+      });
+    } catch (err: unknown) {
+      console.error('Email dispatch error:', err);
+      res.status(500).json({
+        ok: false,
+        deliveryStatus: 'failed',
+        error: err instanceof Error ? err.message : 'Błąd wysyłki wiadomości e-mail.',
+      });
+    }
+  };
+
+  return {
+    handleGetNotificationsConfig,
+    handlePostPushSubscribe,
+    handlePostPushSend,
+    handlePostSendReminderEmail,
+  };
+}
 
 // ============================================================================
 // Support Email AI Auto-Extract (Gemini 4 Hydrogen, Server-Side Only)
@@ -885,15 +1098,7 @@ const HTTP_URL_RE = /^https?:\/\/[^\s]+$/i;
 const VALID_CATEGORIES = new Set(['remote', 'phone', 'onsite', 'incident', 'config']);
 const VALID_BILLING = new Set(['contract', 'billable', 'warranty']);
 
-app.post(
-  '/api/support/parse-email',
-  requireAuthenticatedUser,
-  requireMemberPermission(
-    (m) => m.canAccessSupport,
-    'Brak uprawnień do analizy zgłoszeń w module Wsparcie.'
-  ),
-  aiRateLimiter,
-  async (req, res) => {
+const handlePostSupportParseEmail: express.RequestHandler = async (req, res) => {
   const { emailText, clients, todayIso } = req.body || {};
 
   if (!emailText || typeof emailText !== 'string' || emailText.trim().length < 5) {
@@ -1026,7 +1231,7 @@ app.post(
       error: 'Nie udało się przeanalizować treści wiadomości e-mail. Spróbuj ponownie za chwilę.',
     });
   }
-});
+};
 
 // ============================================================================
 // Sales Offer Single-Field AI Parser (Gemini 4 Hydrogen, Server-Side Only)
@@ -1191,16 +1396,9 @@ function clampMoneyServer(val: unknown, max = 10000000): number {
   return Math.round(Math.min(max, n) * 100) / 100;
 }
 
-app.post(
-  '/api/sales/parse-offer',
-  requireAuthenticatedUser,
-  requireMemberPermission(
-    (m) => m.canAccessSales,
-    'Brak uprawnień do generatora ofert w module Handel.'
-  ),
-  aiRateLimiter,
-  async (req, res) => {
+const handlePostSalesParseOffer: express.RequestHandler = async (req: AuthenticatedRequest, res) => {
   const { briefText, catalog, companies, todayIso } = req.body || {};
+  const memberPerms = req.authMember!;
 
   if (!briefText || typeof briefText !== 'string' || briefText.trim().length < 8) {
     res.status(400).json({
@@ -1231,7 +1429,9 @@ app.post(
           category: String(item.category || '').trim().slice(0, 120),
           symbol: String(item.symbol || '').trim().slice(0, 80),
           description: String(item.description || '').trim().slice(0, 500),
-          unitPriceNet: clampMoneyServer(item.unitPriceNet, 1000000),
+          unitPriceNet: memberPerms.canViewOffersPricing
+            ? clampMoneyServer(item.unitPriceNet, 1000000)
+            : 0,
           manufacturer: String(item.manufacturer || '').trim().slice(0, 80),
         }))
         .filter((item) => item.symbol || item.description)
@@ -1378,40 +1578,42 @@ app.post(
           .slice(0, 6)
       : [];
 
+    const rawParsedOffer = {
+      clientName: typeof parsed.clientName === 'string' ? parsed.clientName.trim().slice(0, 160) : '',
+      clientDetails: typeof parsed.clientDetails === 'string' ? parsed.clientDetails.trim().slice(0, 400) : '',
+      clientEmail,
+      siteName: typeof parsed.siteName === 'string' ? parsed.siteName.trim().slice(0, 240) : '',
+      documentDate,
+      validDays,
+      revisionDescription:
+        typeof parsed.revisionDescription === 'string'
+          ? parsed.revisionDescription.trim().slice(0, 300)
+          : '',
+      installationType:
+        typeof parsed.installationType === 'string' ? parsed.installationType.trim().slice(0, 160) : '',
+      systemName: typeof parsed.systemName === 'string' ? parsed.systemName.trim().slice(0, 120) : '',
+      manufacturerCountry:
+        typeof parsed.manufacturerCountry === 'string'
+          ? parsed.manufacturerCountry.trim().slice(0, 120)
+          : '',
+      preparedBy: typeof parsed.preparedBy === 'string' ? parsed.preparedBy.trim().slice(0, 120) : '',
+      installationMaterialsNet: clampMoneyServer(parsed.installationMaterialsNet),
+      cablingWorkNet: clampMoneyServer(parsed.cablingWorkNet),
+      mountingWorkNet: clampMoneyServer(parsed.mountingWorkNet),
+      commissioningWorkNet: clampMoneyServer(parsed.commissioningWorkNet),
+      trainingNet: clampMoneyServer(parsed.trainingNet),
+      designDocsNet: clampMoneyServer(parsed.designDocsNet),
+      asBuiltDocsNet: clampMoneyServer(parsed.asBuiltDocsNet),
+      commercialTerms:
+        typeof parsed.commercialTerms === 'string' ? parsed.commercialTerms.trim().slice(0, 1500) : '',
+      equipmentItems,
+      detectedSummary,
+      missingHints,
+    };
+
     res.json({
       ok: true,
-      result: {
-        clientName: typeof parsed.clientName === 'string' ? parsed.clientName.trim().slice(0, 160) : '',
-        clientDetails: typeof parsed.clientDetails === 'string' ? parsed.clientDetails.trim().slice(0, 400) : '',
-        clientEmail,
-        siteName: typeof parsed.siteName === 'string' ? parsed.siteName.trim().slice(0, 240) : '',
-        documentDate,
-        validDays,
-        revisionDescription:
-          typeof parsed.revisionDescription === 'string'
-            ? parsed.revisionDescription.trim().slice(0, 300)
-            : '',
-        installationType:
-          typeof parsed.installationType === 'string' ? parsed.installationType.trim().slice(0, 160) : '',
-        systemName: typeof parsed.systemName === 'string' ? parsed.systemName.trim().slice(0, 120) : '',
-        manufacturerCountry:
-          typeof parsed.manufacturerCountry === 'string'
-            ? parsed.manufacturerCountry.trim().slice(0, 120)
-            : '',
-        preparedBy: typeof parsed.preparedBy === 'string' ? parsed.preparedBy.trim().slice(0, 120) : '',
-        installationMaterialsNet: clampMoneyServer(parsed.installationMaterialsNet),
-        cablingWorkNet: clampMoneyServer(parsed.cablingWorkNet),
-        mountingWorkNet: clampMoneyServer(parsed.mountingWorkNet),
-        commissioningWorkNet: clampMoneyServer(parsed.commissioningWorkNet),
-        trainingNet: clampMoneyServer(parsed.trainingNet),
-        designDocsNet: clampMoneyServer(parsed.designDocsNet),
-        asBuiltDocsNet: clampMoneyServer(parsed.asBuiltDocsNet),
-        commercialTerms:
-          typeof parsed.commercialTerms === 'string' ? parsed.commercialTerms.trim().slice(0, 1500) : '',
-        equipmentItems,
-        detectedSummary,
-        missingHints,
-      },
+      result: sanitizeParsedOfferByPermissions(rawParsedOffer, memberPerms),
     });
   } catch (err: unknown) {
     console.error('Sales offer parse error:', err);
@@ -1420,7 +1622,7 @@ app.post(
         'Nie udało się przetworzyć danych oferty. Sprawdź treść w polu i spróbuj ponownie za chwilę.',
     });
   }
-});
+};
 
 const CATALOG_DEVICE_PARSE_SCHEMA = {
   type: Type.OBJECT,
@@ -1479,16 +1681,12 @@ const DEFAULT_ADD_CATALOG_CATEGORIES = [
   'Urządzenia sieciowe / UPS',
 ];
 
-app.post(
-  '/api/sales/parse-catalog-item',
-  requireAuthenticatedUser,
-  requireMemberPermission(
-    (m) => m.canAccessSales,
-    'Brak uprawnień do katalogu urządzeń w module Handel.'
-  ),
-  aiRateLimiter,
-  async (req, res) => {
+const handlePostSalesParseCatalogItem: express.RequestHandler = async (
+  req: AuthenticatedRequest,
+  res
+) => {
   const { rawText, categories } = req.body || {};
+  const canPrice = Boolean(req.authMember?.canViewOffersPricing);
 
   if (!rawText || typeof rawText !== 'string' || rawText.trim().length < 3) {
     res.status(400).json({
@@ -1574,7 +1772,7 @@ app.post(
             'Urządzenia',
           symbol: String(item.symbol || '').trim().slice(0, 80),
           manufacturer: String(item.manufacturer || '').trim().slice(0, 80),
-          unitPriceNet: clampMoneyServer(item.unitPriceNet, 10000000),
+          unitPriceNet: canPrice ? clampMoneyServer(item.unitPriceNet, 10000000) : 0,
           quantity,
           description: String(item.description || '').trim().slice(0, 1000),
         };
@@ -1595,19 +1793,29 @@ app.post(
       error: 'Nie udało się przetworzyć opisu urządzenia. Spróbuj ponownie za chwilę.',
     });
   }
-});
+};
 
 // ============================================================================
 // Server-Side Background Email Digest Scheduler (Flota, Faktury, Przeglądy, Hikvision, Support)
 // ============================================================================
 
+type DigestModuleKey =
+  | 'fleet'
+  | 'hikvision'
+  | 'invoices'
+  | 'inspections'
+  | 'support'
+  | 'contracts';
+
 interface ServerDigestItem {
+  moduleKey: DigestModuleKey;
   moduleLabel: string;
   title: string;
   subtitle: string;
   dueDate: string;
   urgencyLabel: string;
   severity: 'overdue' | 'warning' | 'today';
+  dedupeKey?: string;
 }
 
 interface BackgroundRunRecord {
@@ -1650,6 +1858,109 @@ const bgReminderState: BackgroundReminderState = {
   recentRuns: [],
   inFlight: false,
 };
+
+const sentMilestoneDedupeKeys = new Set<string>();
+const MAX_MILESTONE_DEDUPE_KEYS = 5000;
+let activeMilestoneDedupeStorePath: string | null = null;
+
+function resolveMilestoneDedupeStorePath(deps: ServerAppDeps = {}): string | null {
+  if (deps.milestoneDedupeStorePath !== undefined) {
+    return deps.milestoneDedupeStorePath;
+  }
+  const envPath = process.env.MILESTONE_DEDUPE_PATH?.trim();
+  if (envPath) {
+    return path.resolve(envPath);
+  }
+  if (process.env.VITEST) {
+    return null;
+  }
+  return path.resolve(__dirname, '.data', 'milestone-dedupe.json');
+}
+
+function loadMilestoneDedupeKeys(storePath: string | null): void {
+  if (!storePath) return;
+  try {
+    if (!fs.existsSync(storePath)) return;
+    const raw = fs.readFileSync(storePath, 'utf8');
+    const parsed = JSON.parse(raw) as { keys?: unknown };
+    if (!Array.isArray(parsed?.keys)) return;
+    for (const item of parsed.keys) {
+      if (typeof item === 'string' && item.trim()) {
+        sentMilestoneDedupeKeys.add(item.trim().slice(0, 120));
+        if (sentMilestoneDedupeKeys.size > MAX_MILESTONE_DEDUPE_KEYS) {
+          const oldest = sentMilestoneDedupeKeys.values().next().value;
+          if (oldest) sentMilestoneDedupeKeys.delete(oldest);
+        }
+      }
+    }
+  } catch (err) {
+    console.warn('Could not load milestone dedupe store:', err);
+  }
+}
+
+function persistMilestoneDedupeKeys(storePath: string | null): void {
+  if (!storePath) return;
+  try {
+    const dir = path.dirname(storePath);
+    fs.mkdirSync(dir, { recursive: true });
+    const tmpPath = `${storePath}.${process.pid}.${Date.now()}.tmp`;
+    const payload = JSON.stringify(
+      {
+        version: 1,
+        updatedAt: new Date().toISOString(),
+        keys: Array.from(sentMilestoneDedupeKeys).slice(-MAX_MILESTONE_DEDUPE_KEYS),
+      },
+      null,
+      2
+    );
+    fs.writeFileSync(tmpPath, payload, 'utf8');
+    fs.renameSync(tmpPath, storePath);
+  } catch (err) {
+    console.warn('Could not persist milestone dedupe store:', err);
+  }
+}
+
+function resolveDigestModuleKey(rawKey: unknown, rawLabel: unknown): DigestModuleKey | null {
+  if (
+    rawKey === 'fleet' ||
+    rawKey === 'hikvision' ||
+    rawKey === 'invoices' ||
+    rawKey === 'inspections' ||
+    rawKey === 'support' ||
+    rawKey === 'contracts'
+  ) {
+    return rawKey;
+  }
+  const label = String(rawLabel || '').trim().toLowerCase();
+  if (label === 'flota' || label.startsWith('flota ')) return 'fleet';
+  if (label === 'hikvision' || label.includes('hikvision')) return 'hikvision';
+  if (label === 'faktury' || label.includes('faktur')) return 'invoices';
+  if (label === 'przeglądy' || label.includes('przegl')) return 'inspections';
+  if (label.includes('umow') || label.includes('gwaranc')) return 'contracts';
+  if (label === 'wsparcie' || label.includes('wsparc') || label.includes('support')) return 'support';
+  return null;
+}
+
+function scrubCurrencyIfUnauthorized(text: string, canViewContractsFinance: boolean): string {
+  if (canViewContractsFinance || !text) return text;
+  return text.replace(
+    /\d+(?:[\s\u00a0.]\d{3})*(?:,\d{1,2})?\s*(?:zł|PLN|EUR)\b/gi,
+    '[kwota ukryta]'
+  );
+}
+
+function filterDigestItemsForMember(
+  items: readonly ServerDigestItem[],
+  memberPerms: EffectivePermissions
+): ServerDigestItem[] {
+  return items
+    .filter((item) => Boolean(memberPerms.modules[item.moduleKey]?.view))
+    .map((item) => ({
+      ...item,
+      title: scrubCurrencyIfUnauthorized(item.title, memberPerms.canViewContractsFinance),
+      subtitle: scrubCurrencyIfUnauthorized(item.subtitle, memberPerms.canViewContractsFinance),
+    }));
+}
 
 function computeNextBackgroundRunIso(
   enabled: boolean,
@@ -1770,10 +2081,29 @@ function buildBackgroundDigestEmailHtml(params: {
 </html>`;
 }
 
-function getBackgroundStatusPayload() {
-  const overdueCount = bgReminderState.items.filter(
+function getBackgroundStatusPayload(memberPerms?: EffectivePermissions) {
+  const scopedItems = memberPerms
+    ? filterDigestItemsForMember(bgReminderState.items, memberPerms)
+    : bgReminderState.items;
+  const overdueCount = scopedItems.filter(
     (i) => i.severity === 'overdue' || i.severity === 'today'
   ).length;
+  const hasAllStoredItemsVisible = !memberPerms || scopedItems.length === bgReminderState.items.length;
+  const appUrl =
+    process.env.APP_URL && /^https?:\/\//i.test(process.env.APP_URL) ? process.env.APP_URL : '';
+
+  let scopedHtmlPreview: string | null = bgReminderState.lastHtmlPreview;
+  if (memberPerms && !hasAllStoredItemsVisible) {
+    scopedHtmlPreview =
+      scopedItems.length > 0 && bgReminderState.lastHtmlPreview
+        ? buildBackgroundDigestEmailHtml({
+            items: scopedItems,
+            generatedAtIso: bgReminderState.lastRunAt || new Date().toISOString(),
+            appUrl,
+          })
+        : null;
+  }
+
   return {
     smtpConfigured: isSmtpConfigured(),
     smtpHost: process.env.SMTP_HOST ? `${process.env.SMTP_HOST}:${process.env.SMTP_PORT || 587}` : null,
@@ -1782,18 +2112,25 @@ function getBackgroundStatusPayload() {
     ccEmail: bgReminderState.ccEmail,
     intervalHours: bgReminderState.intervalHours,
     sendHourLocal: bgReminderState.sendHourLocal,
-    digestItemCount: bgReminderState.items.length,
+    digestItemCount: scopedItems.length,
     overdueCount,
     lastRunAt: bgReminderState.lastRunAt,
     nextRunAt: bgReminderState.nextRunAt,
     lastDeliveryStatus: bgReminderState.lastDeliveryStatus,
     lastError: bgReminderState.lastError,
-    lastHtmlPreview: bgReminderState.lastHtmlPreview,
+    lastHtmlPreview: scopedHtmlPreview,
     recentRuns: bgReminderState.recentRuns.slice(0, 10),
   };
 }
 
-async function executeBackgroundDigestDispatch(trigger: 'scheduled' | 'manual'): Promise<{
+async function executeBackgroundDigestDispatch(
+  trigger: 'scheduled' | 'manual',
+  opts?: {
+    memberPerms?: EffectivePermissions;
+    bearerToken?: string;
+    checkEmailRevocationFn?: CheckEmailRevocationFn;
+  }
+): Promise<{
   ok: boolean;
   status: 'sent' | 'preview_logged' | 'failed' | 'skipped';
   note?: string;
@@ -1802,11 +2139,54 @@ async function executeBackgroundDigestDispatch(trigger: 'scheduled' | 'manual'):
   if (bgReminderState.inFlight) {
     return { ok: false, status: 'skipped', note: 'Wysyłka jest już w toku.' };
   }
-  if (!bgReminderState.recipientEmail || !SIMPLE_EMAIL_RE.test(bgReminderState.recipientEmail)) {
+  const cleanRecipient = bgReminderState.recipientEmail.trim().toLowerCase();
+  const cleanCc = bgReminderState.ccEmail.trim().toLowerCase();
+  if (!cleanRecipient || !SIMPLE_EMAIL_RE.test(cleanRecipient)) {
     return { ok: false, status: 'skipped', note: 'Brak poprawnego adresu odbiorcy.' };
   }
-  if (trigger === 'scheduled' && bgReminderState.items.length === 0) {
+
+  for (const targetEmail of [cleanRecipient, cleanCc].filter(Boolean)) {
+    if (revokedEmails.has(targetEmail)) {
+      bgReminderState.enabled = false;
+      bgReminderState.nextRunAt = null;
+      return {
+        ok: false,
+        status: 'skipped',
+        note: `Odbiorca (${targetEmail}) ma zawieszone konto w ADD Panel — wysyłka zablokowana.`,
+      };
+    }
+    if (opts?.bearerToken && opts.checkEmailRevocationFn) {
+      const revStatus = await opts.checkEmailRevocationFn({
+        idToken: opts.bearerToken,
+        email: targetEmail,
+      });
+      if (revStatus === 'revoked') {
+        revokedEmails.add(targetEmail);
+        bgReminderState.enabled = false;
+        bgReminderState.nextRunAt = null;
+        return {
+          ok: false,
+          status: 'skipped',
+          note: `Odbiorca (${targetEmail}) ma zawieszone konto w ADD Panel — wysyłka zablokowana.`,
+        };
+      }
+    }
+  }
+
+  const candidateItems = opts?.memberPerms
+    ? filterDigestItemsForMember(bgReminderState.items, opts.memberPerms)
+    : bgReminderState.items;
+
+  const dispatchItems = candidateItems.filter(
+    (item) => !item.dedupeKey || !sentMilestoneDedupeKeys.has(item.dedupeKey)
+  );
+
+  if (dispatchItems.length === 0 && (trigger === 'scheduled' || candidateItems.length > 0)) {
     const nowIso = new Date().toISOString();
+    const skipNote =
+      candidateItems.length > 0
+        ? 'Wszystkie progi zostały już wcześniej wysłane — pominięto duplikat.'
+        : 'Brak pilnych terminów — pominięto pustą wysyłkę.';
     bgReminderState.lastRunAt = nowIso;
     bgReminderState.lastDeliveryStatus = 'skipped';
     bgReminderState.lastError = null;
@@ -1823,10 +2203,10 @@ async function executeBackgroundDigestDispatch(trigger: 'scheduled' | 'manual'):
       itemCount: 0,
       status: 'skipped',
       trigger,
-      note: 'Brak pilnych terminów — pominięto pustą wysyłkę.',
+      note: skipNote,
     });
     bgReminderState.recentRuns = bgReminderState.recentRuns.slice(0, 20);
-    return { ok: true, status: 'skipped', note: 'Brak pilnych terminów do wysłania.' };
+    return { ok: true, status: 'skipped', note: skipNote };
   }
 
   bgReminderState.inFlight = true;
@@ -1834,21 +2214,21 @@ async function executeBackgroundDigestDispatch(trigger: 'scheduled' | 'manual'):
   const appUrl =
     process.env.APP_URL && /^https?:\/\//i.test(process.env.APP_URL) ? process.env.APP_URL : '';
 
-  const overdueCount = bgReminderState.items.filter(
+  const overdueCount = dispatchItems.filter(
     (i) => i.severity === 'overdue' || i.severity === 'today'
   ).length;
   const subject =
-    bgReminderState.items.length > 0
-      ? `[ADD Panel] Raport terminów: ${overdueCount} pilnych / ${bgReminderState.items.length} łącznie`
+    dispatchItems.length > 0
+      ? `[ADD Panel] Raport terminów: ${overdueCount} pilnych / ${dispatchItems.length} łącznie`
       : `[ADD Panel] Raport terminów — brak zaległości`;
 
   const html = buildBackgroundDigestEmailHtml({
-    items: bgReminderState.items,
+    items: dispatchItems,
     generatedAtIso: nowIso,
     appUrl,
   });
 
-  const plainLines = bgReminderState.items.map(
+  const plainLines = dispatchItems.map(
     (i) => `- [${i.moduleLabel}] ${i.title} (${i.dueDate} · ${i.urgencyLabel})`
   );
   const text = `${subject}\n\n${plainLines.length > 0 ? plainLines.join('\n') : 'Brak zaległych i zbliżających się terminów.'}\n\nADD Panel`;
@@ -1889,6 +2269,21 @@ async function executeBackgroundDigestDispatch(trigger: 'scheduled' | 'manual'):
       await previewTransport.sendMail(mailOptions);
     }
 
+    let addedDedupeKey = false;
+    for (const dispatched of dispatchItems) {
+      if (dispatched.dedupeKey && !sentMilestoneDedupeKeys.has(dispatched.dedupeKey)) {
+        sentMilestoneDedupeKeys.add(dispatched.dedupeKey);
+        addedDedupeKey = true;
+        if (sentMilestoneDedupeKeys.size > MAX_MILESTONE_DEDUPE_KEYS) {
+          const oldest = sentMilestoneDedupeKeys.values().next().value;
+          if (oldest) sentMilestoneDedupeKeys.delete(oldest);
+        }
+      }
+    }
+    if (addedDedupeKey) {
+      persistMilestoneDedupeKeys(activeMilestoneDedupeStorePath);
+    }
+
     bgReminderState.lastRunAt = nowIso;
     bgReminderState.lastDeliveryStatus = status;
     bgReminderState.lastError = null;
@@ -1903,7 +2298,7 @@ async function executeBackgroundDigestDispatch(trigger: 'scheduled' | 'manual'):
     bgReminderState.recentRuns.unshift({
       runAt: nowIso,
       recipient: bgReminderState.recipientEmail,
-      itemCount: bgReminderState.items.length,
+      itemCount: dispatchItems.length,
       status,
       trigger,
       note,
@@ -1920,7 +2315,7 @@ async function executeBackgroundDigestDispatch(trigger: 'scheduled' | 'manual'):
     bgReminderState.recentRuns.unshift({
       runAt: nowIso,
       recipient: bgReminderState.recipientEmail,
-      itemCount: bgReminderState.items.length,
+      itemCount: dispatchItems.length,
       status: 'failed',
       trigger,
       note: errMsg,
@@ -1932,112 +2327,305 @@ async function executeBackgroundDigestDispatch(trigger: 'scheduled' | 'manual'):
   }
 }
 
-app.get(
-  '/api/reminders/background-status',
-  requireAuthenticatedUser,
-  requireMemberPermission(
-    (m) => m.isAdmin,
-    'Raport terminów w tle wymaga uprawnień Administratora.'
-  ),
-  configRateLimiter,
-  (_req, res) => {
-    res.json(getBackgroundStatusPayload());
+function createBackgroundHandlers(deps: ServerAppDeps = {}) {
+  const projectId = deps.projectId ?? FIREBASE_PROJECT_ID;
+  const databaseId = deps.databaseId ?? FIRESTORE_DATABASE_ID;
+  const checkEmailRevocationFn: CheckEmailRevocationFn =
+    deps.checkEmailRevocationStatus ??
+    (({ idToken, email }) =>
+      checkMemberRevocationStatus({
+        projectId,
+        databaseId,
+        idToken,
+        email,
+      }));
+
+  const handleGetBackgroundStatus: express.RequestHandler = (req: AuthenticatedRequest, res) => {
+    res.json(getBackgroundStatusPayload(req.authMember));
+  };
+
+  const handlePostBackgroundSync: express.RequestHandler = async (
+    req: AuthenticatedRequest,
+    res
+  ) => {
+    const { enabled, recipientEmail, ccEmail, intervalHours, sendHourLocal, items } = req.body || {};
+    const memberPerms = req.authMember!;
+
+    const cleanRecipient = typeof recipientEmail === 'string' ? recipientEmail.trim().slice(0, 160) : '';
+    const cleanCc = typeof ccEmail === 'string' ? ccEmail.trim().slice(0, 160) : '';
+
+    if (cleanRecipient && !SIMPLE_EMAIL_RE.test(cleanRecipient)) {
+      res.status(400).json({ error: 'Podaj poprawny adres e-mail odbiorcy raportu w tle.' });
+      return;
+    }
+    if (cleanCc && !SIMPLE_EMAIL_RE.test(cleanCc)) {
+      res.status(400).json({ error: 'Podaj poprawny adres DW (CC) lub pozostaw puste.' });
+      return;
+    }
+
+    for (const targetEmail of [cleanRecipient.toLowerCase(), cleanCc.toLowerCase()].filter(Boolean)) {
+      if (revokedEmails.has(targetEmail)) {
+        res.status(403).json({
+          error: 'Odbiorca harmonogramu ma zawieszone konto pracownika w ADD Panel.',
+        });
+        return;
+      }
+      if (
+        req.authBearerToken &&
+        (memberPerms.canManageTeam ||
+          memberPerms.canManageRoles ||
+          memberPerms.isBootstrappedAdmin ||
+          targetEmail === req.authUser?.email?.toLowerCase())
+      ) {
+        const revStatus = await checkEmailRevocationFn({
+          idToken: req.authBearerToken,
+          email: targetEmail,
+        });
+        if (revStatus === 'revoked') {
+          revokedEmails.add(targetEmail);
+          res.status(403).json({
+            error: 'Odbiorca harmonogramu ma zawieszone konto pracownika w ADD Panel.',
+          });
+          return;
+        }
+      }
+    }
+
+    const safeInterval = Number.isFinite(Number(intervalHours))
+      ? Math.max(1, Math.min(168, Math.round(Number(intervalHours))))
+      : 24;
+    const safeHour = Number.isFinite(Number(sendHourLocal))
+      ? Math.max(0, Math.min(23, Math.round(Number(sendHourLocal))))
+      : 8;
+
+    const rawItems: ServerDigestItem[] = Array.isArray(items)
+      ? items
+          .filter((it): it is Record<string, unknown> => Boolean(it && typeof it === 'object'))
+          .slice(0, 80)
+          .map((it): ServerDigestItem | null => {
+            const moduleKey = resolveDigestModuleKey(it.moduleKey, it.moduleLabel);
+            if (!moduleKey) return null;
+            const sev =
+              it.severity === 'overdue' || it.severity === 'today' ? it.severity : 'warning';
+            return {
+              moduleKey,
+              moduleLabel: String(it.moduleLabel || 'ADD').trim().slice(0, 40),
+              title: String(it.title || 'Zadanie').trim().slice(0, 160),
+              subtitle: String(it.subtitle || '').trim().slice(0, 180),
+              dueDate: String(it.dueDate || '').trim().slice(0, 20),
+              urgencyLabel: String(it.urgencyLabel || '').trim().slice(0, 60),
+              severity: sev,
+              dedupeKey:
+                typeof it.dedupeKey === 'string' && it.dedupeKey.trim()
+                  ? it.dedupeKey.trim().slice(0, 120)
+                  : undefined,
+            };
+          })
+          .filter((it): it is ServerDigestItem => it !== null)
+      : [];
+
+    // Strip any items from modules caller cannot `.view` & scrub contract currency without finance permission
+    const scopedItems = filterDigestItemsForMember(rawItems, memberPerms);
+
+    bgReminderState.enabled = Boolean(enabled) && Boolean(cleanRecipient);
+    bgReminderState.recipientEmail = cleanRecipient;
+    bgReminderState.ccEmail = cleanCc;
+    bgReminderState.intervalHours = safeInterval;
+    bgReminderState.sendHourLocal = safeHour;
+    bgReminderState.items = scopedItems;
+    bgReminderState.lastHtmlPreview = null;
+    bgReminderState.nextRunAt = computeNextBackgroundRunIso(
+      bgReminderState.enabled,
+      bgReminderState.recipientEmail,
+      bgReminderState.intervalHours,
+      bgReminderState.sendHourLocal,
+      bgReminderState.lastRunAt
+    );
+
+    res.json({ ok: true, status: getBackgroundStatusPayload(memberPerms) });
+  };
+
+  const handlePostBackgroundSendNow: express.RequestHandler = async (
+    req: AuthenticatedRequest,
+    res
+  ) => {
+    const result = await executeBackgroundDigestDispatch('manual', {
+      memberPerms: req.authMember,
+      bearerToken: req.authBearerToken,
+      checkEmailRevocationFn,
+    });
+    const httpStatus = result.ok ? 200 : result.note?.includes('zawieszone konto') ? 403 : 400;
+    res.status(httpStatus).json({
+      ...result,
+      statusPayload: getBackgroundStatusPayload(req.authMember),
+    });
+  };
+
+  return {
+    handleGetBackgroundStatus,
+    handlePostBackgroundSync,
+    handlePostBackgroundSendNow,
+  };
+}
+
+// ============================================================================
+// Express App Factory & Server Boot
+// ============================================================================
+
+export function createServerApp(deps: ServerAppDeps = {}): express.Express {
+  if (deps.resetStateForTests) {
+    pushSubscriptions.clear();
+    revokedUserIds.clear();
+    revokedEmails.clear();
+    sentMilestoneDedupeKeys.clear();
+    bgReminderState.enabled = false;
+    bgReminderState.recipientEmail = '';
+    bgReminderState.ccEmail = '';
+    bgReminderState.items = [];
+    bgReminderState.lastRunAt = null;
+    bgReminderState.nextRunAt = null;
+    bgReminderState.lastDeliveryStatus = null;
+    bgReminderState.lastError = null;
+    bgReminderState.lastHtmlPreview = null;
+    bgReminderState.recentRuns = [];
+    bgReminderState.inFlight = false;
   }
-);
 
-app.post(
-  '/api/reminders/background-sync',
-  requireAuthenticatedUser,
-  requireMemberPermission(
-    (m) => m.isAdmin,
-    'Konfiguracja harmonogramu w tle wymaga uprawnień Administratora.'
-  ),
-  notifyRateLimiter,
-  (req, res) => {
-  const { enabled, recipientEmail, ccEmail, intervalHours, sendHourLocal, items } = req.body || {};
+  activeMilestoneDedupeStorePath = resolveMilestoneDedupeStorePath(deps);
+  loadMilestoneDedupeKeys(activeMilestoneDedupeStorePath);
 
-  const cleanRecipient = typeof recipientEmail === 'string' ? recipientEmail.trim().slice(0, 160) : '';
-  const cleanCc = typeof ccEmail === 'string' ? ccEmail.trim().slice(0, 160) : '';
+  const app = express();
+  app.use(express.json({ limit: '1mb' }));
 
-  if (cleanRecipient && !SIMPLE_EMAIL_RE.test(cleanRecipient)) {
-    res.status(400).json({ error: 'Podaj poprawny adres e-mail odbiorcy raportu w tle.' });
-    return;
-  }
-  if (cleanCc && !SIMPLE_EMAIL_RE.test(cleanCc)) {
-    res.status(400).json({ error: 'Podaj poprawny adres DW (CC) lub pozostaw puste.' });
-    return;
-  }
+  const requireAuthenticatedUser = createRequireAuthenticatedUser(deps);
+  const {
+    handleGetNotificationsConfig,
+    handlePostPushSubscribe,
+    handlePostPushSend,
+    handlePostSendReminderEmail,
+  } = createNotificationHandlers(deps);
+  const {
+    handleGetBackgroundStatus,
+    handlePostBackgroundSync,
+    handlePostBackgroundSendNow,
+  } = createBackgroundHandlers(deps);
 
-  const safeInterval = Number.isFinite(Number(intervalHours))
-    ? Math.max(1, Math.min(168, Math.round(Number(intervalHours))))
-    : 24;
-  const safeHour = Number.isFinite(Number(sendHourLocal))
-    ? Math.max(0, Math.min(23, Math.round(Number(sendHourLocal))))
-    : 8;
+  app.get('/api/health', (_req, res) => {
+    res.json({ status: 'ok', service: 'add-administration' });
+  });
 
-  const safeItems: ServerDigestItem[] = Array.isArray(items)
-    ? items
-        .filter((it): it is Record<string, unknown> => Boolean(it && typeof it === 'object'))
-        .slice(0, 80)
-        .map((it) => {
-          const sev =
-            it.severity === 'overdue' || it.severity === 'today' ? it.severity : 'warning';
-          return {
-            moduleLabel: String(it.moduleLabel || 'ADD').trim().slice(0, 40),
-            title: String(it.title || 'Zadanie').trim().slice(0, 160),
-            subtitle: String(it.subtitle || '').trim().slice(0, 180),
-            dueDate: String(it.dueDate || '').trim().slice(0, 20),
-            urgencyLabel: String(it.urgencyLabel || '').trim().slice(0, 60),
-            severity: sev,
-          };
-        })
-    : [];
-
-  bgReminderState.enabled = Boolean(enabled) && Boolean(cleanRecipient);
-  bgReminderState.recipientEmail = cleanRecipient;
-  bgReminderState.ccEmail = cleanCc;
-  bgReminderState.intervalHours = safeInterval;
-  bgReminderState.sendHourLocal = safeHour;
-  bgReminderState.items = safeItems;
-  bgReminderState.nextRunAt = computeNextBackgroundRunIso(
-    bgReminderState.enabled,
-    bgReminderState.recipientEmail,
-    bgReminderState.intervalHours,
-    bgReminderState.sendHourLocal,
-    bgReminderState.lastRunAt
+  app.get(
+    '/api/notifications/config',
+    requireAuthenticatedUser,
+    configRateLimiter,
+    handleGetNotificationsConfig
   );
 
-  res.json({ ok: true, status: getBackgroundStatusPayload() });
-});
+  app.post(
+    '/api/push/subscribe',
+    requireAuthenticatedUser,
+    requireMemberPermission(
+      (m) => m.modules.fleet.view,
+      'Subskrypcja powiadomień push modułu Flota wymaga uprawnienia fleet.view.'
+    ),
+    notifyRateLimiter,
+    handlePostPushSubscribe
+  );
 
-app.post(
-  '/api/reminders/background-send-now',
-  requireAuthenticatedUser,
-  requireMemberPermission(
-    (m) => m.isAdmin,
-    'Ręczne uruchomienie raportu w tle wymaga uprawnień Administratora.'
-  ),
-  notifyRateLimiter,
-  async (_req, res) => {
-  const result = await executeBackgroundDigestDispatch('manual');
-  res.status(result.ok ? 200 : 400).json({
-    ...result,
-    statusPayload: getBackgroundStatusPayload(),
+  app.post(
+    '/api/push/send',
+    requireAuthenticatedUser,
+    requireMemberPermission(
+      (m) => m.modules.fleet.view && (m.modules.fleet.edit || m.modules.fleet.create),
+      'Brak uprawnień do wysyłania powiadomień push modułu Flota.'
+    ),
+    notifyRateLimiter,
+    handlePostPushSend
+  );
+
+  app.post(
+    '/api/reminders/send-email',
+    requireAuthenticatedUser,
+    requireMemberPermission(
+      (m) => m.modules.fleet.view && (m.modules.fleet.edit || m.modules.fleet.create),
+      'Brak uprawnień do wysyłania powiadomień e-mail modułu Flota.'
+    ),
+    notifyRateLimiter,
+    handlePostSendReminderEmail
+  );
+
+  app.post(
+    '/api/support/parse-email',
+    requireAuthenticatedUser,
+    requireMemberPermission(
+      (m) => m.modules.support.view && (m.modules.support.create || m.modules.support.edit),
+      'Brak uprawnień do tworzenia lub edycji zgłoszeń w module Wsparcie.'
+    ),
+    aiRateLimiter,
+    handlePostSupportParseEmail
+  );
+
+  app.post(
+    '/api/sales/parse-offer',
+    requireAuthenticatedUser,
+    requireMemberPermission(
+      (m) => m.modules.sales.view && (m.modules.sales.create || m.modules.sales.edit),
+      'Brak uprawnień do tworzenia lub edycji ofert w module Handel.'
+    ),
+    aiRateLimiter,
+    handlePostSalesParseOffer
+  );
+
+  app.post(
+    '/api/sales/parse-catalog-item',
+    requireAuthenticatedUser,
+    requireMemberPermission(
+      (m) => m.modules.sales.view && m.canManageCatalog,
+      'Brak uprawnień do zarządzania katalogiem urządzeń w module Handel.'
+    ),
+    aiRateLimiter,
+    handlePostSalesParseCatalogItem
+  );
+
+  app.get(
+    '/api/reminders/background-status',
+    requireAuthenticatedUser,
+    requireMemberPermission(
+      (m) => m.canManageScheduler,
+      'Raport terminów w tle wymaga uprawnienia admin.manage_scheduler.'
+    ),
+    configRateLimiter,
+    handleGetBackgroundStatus
+  );
+
+  app.post(
+    '/api/reminders/background-sync',
+    requireAuthenticatedUser,
+    requireMemberPermission(
+      (m) => m.canManageScheduler,
+      'Konfiguracja harmonogramu w tle wymaga uprawnienia admin.manage_scheduler.'
+    ),
+    notifyRateLimiter,
+    handlePostBackgroundSync
+  );
+
+  app.post(
+    '/api/reminders/background-send-now',
+    requireAuthenticatedUser,
+    requireMemberPermission(
+      (m) => m.canManageScheduler,
+      'Ręczne uruchomienie raportu w tle wymaga uprawnienia admin.manage_scheduler.'
+    ),
+    notifyRateLimiter,
+    handlePostBackgroundSendNow
+  );
+
+  // Authenticated catch-all for any unknown /api/* path (returns JSON 401/403/404 instead of SPA HTML)
+  app.all('/api/*', requireAuthenticatedUser, (_req, res) => {
+    res.status(404).json({ error: 'Nieznany punkt końcowy API.' });
   });
-});
 
-// Background tick every 60 seconds (works even when all browser tabs are closed)
-const backgroundSchedulerTimer = setInterval(() => {
-  if (!bgReminderState.enabled || !bgReminderState.recipientEmail || !bgReminderState.nextRunAt) {
-    return;
-  }
-  const dueMs = new Date(bgReminderState.nextRunAt).getTime();
-  if (Number.isFinite(dueMs) && Date.now() >= dueMs) {
-    void executeBackgroundDigestDispatch('scheduled');
-  }
-}, 60_000);
-if (typeof backgroundSchedulerTimer.unref === 'function') {
-  backgroundSchedulerTimer.unref();
+  return app;
 }
 
 // ============================================================================
@@ -2045,6 +2633,7 @@ if (typeof backgroundSchedulerTimer.unref === 'function') {
 // ============================================================================
 
 async function startServer() {
+  const app = createServerApp();
   const isProd = process.env.NODE_ENV === 'production';
 
   if (!isProd) {
@@ -2072,4 +2661,20 @@ async function startServer() {
   });
 }
 
-startServer();
+if (!process.env.VITEST) {
+  // Background tick every 60 seconds (works even when all browser tabs are closed)
+  const backgroundSchedulerTimer = setInterval(() => {
+    if (!bgReminderState.enabled || !bgReminderState.recipientEmail || !bgReminderState.nextRunAt) {
+      return;
+    }
+    const dueMs = new Date(bgReminderState.nextRunAt).getTime();
+    if (Number.isFinite(dueMs) && Date.now() >= dueMs) {
+      void executeBackgroundDigestDispatch('scheduled');
+    }
+  }, 60_000);
+  if (typeof backgroundSchedulerTimer.unref === 'function') {
+    backgroundSchedulerTimer.unref();
+  }
+
+  void startServer();
+}

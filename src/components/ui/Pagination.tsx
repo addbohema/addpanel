@@ -40,13 +40,13 @@ export function Pagination({
       className={`px-4 sm:px-5 py-3 bg-[var(--color-add-surface-subtle)] border-t border-[var(--color-add-border)] flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs ${className}`}
     >
       <div className="flex flex-wrap items-center gap-3 text-[var(--color-add-text-secondary)]">
-        <span className="font-mono tabular-nums">
+        <span className="tabular-nums">
           Wyświetlono{' '}
-          <strong className="text-[var(--color-add-graphite)]">
+          <strong className="font-medium text-[var(--color-add-graphite)]">
             {formatNumberPl(startIdx)}–{formatNumberPl(endIdx)}
           </strong>{' '}
           z{' '}
-          <strong className="text-[var(--color-add-graphite)]">
+          <strong className="font-medium text-[var(--color-add-graphite)]">
             {formatNumberPl(totalItems)}
           </strong>{' '}
           {itemLabel}
@@ -62,7 +62,7 @@ export function Pagination({
                 onPageChange(1);
               }}
               aria-label="Liczba rekordów na stronę"
-              className="h-7 px-2 text-xs font-mono bg-white border border-[var(--color-add-border-input)] rounded text-[var(--color-add-graphite)] focus:outline-none focus:border-[var(--color-add-graphite)]"
+              className="h-7 px-2 text-xs tabular-nums bg-white border border-[var(--color-add-border-input)] rounded text-[var(--color-add-graphite)] focus:outline-none focus:border-[var(--color-add-graphite)]"
             >
               {pageSizeOptions.map((opt) => (
                 <option key={opt} value={opt}>
@@ -87,7 +87,7 @@ export function Pagination({
             <span className="hidden sm:inline">Poprzednia</span>
           </button>
 
-          <span className="px-2 font-mono tabular-nums text-xs font-semibold text-[var(--color-add-graphite)]">
+          <span className="px-2 tabular-nums text-xs font-medium text-[var(--color-add-graphite)]">
             {safePage} / {totalPages}
           </span>
 

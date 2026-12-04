@@ -6,17 +6,32 @@ import type {
   ServiceInspection,
   SupportLog,
 } from '../types/admin';
+import {
+  getPendingReminderMilestone,
+  type ServiceContract,
+  type Warranty,
+} from '../types/contracts';
 import type { Vehicle } from '../types/fleet';
 import { collectAllAdminUrgentTasks, getTodayIso } from '../utils/adminUtils';
 import { authorizedFetch } from './apiClient';
 
+export type DigestModuleKey =
+  | 'fleet'
+  | 'hikvision'
+  | 'invoices'
+  | 'inspections'
+  | 'support'
+  | 'contracts';
+
 export interface DigestItemPayload {
+  moduleKey?: DigestModuleKey;
   moduleLabel: string;
   title: string;
   subtitle: string;
   dueDate: string;
   urgencyLabel: string;
   severity: 'overdue' | 'warning' | 'today';
+  dedupeKey?: string;
 }
 
 export const DEFAULT_BACKGROUND_REMINDER_SETTINGS: BackgroundReminderSettings = {
@@ -30,11 +45,33 @@ export const DEFAULT_BACKGROUND_REMINDER_SETTINGS: BackgroundReminderSettings = 
   includeInspections: true,
   includeHikvision: true,
   includeSupportCalls: true,
+  includeContracts: true,
+  contractReminderThresholds: [90, 60, 30, 7],
   lastDispatchedAt: '',
 };
 
+function mapTaskModuleToDigestKey(moduleLabel: string, sourceModule?: string): DigestModuleKey {
+  if (
+    sourceModule === 'fleet' ||
+    sourceModule === 'hikvision' ||
+    sourceModule === 'invoices' ||
+    sourceModule === 'inspections' ||
+    sourceModule === 'contracts'
+  ) {
+    return sourceModule;
+  }
+  const low = moduleLabel.trim().toLowerCase();
+  if (low.includes('flota')) return 'fleet';
+  if (low.includes('hik')) return 'hikvision';
+  if (low.includes('faktur')) return 'invoices';
+  if (low.includes('przegl')) return 'inspections';
+  if (low.includes('umow') || low.includes('gwaranc')) return 'contracts';
+  return 'support';
+}
+
 /**
  * Builds the sanitized operational deadline digest according to enabled module toggles.
+ * Contracts & warranties are strictly operational (zero financial figures) and deduplicated by milestone key.
  */
 export function buildBackgroundDigestItems(params: {
   settings: BackgroundReminderSettings;
@@ -43,6 +80,10 @@ export function buildBackgroundDigestItems(params: {
   recurringInvoices: RecurringInvoice[];
   serviceInspections: ServiceInspection[];
   supportLogs: SupportLog[];
+  serviceContracts?: ServiceContract[];
+  warranties?: Warranty[];
+  canAccessContracts?: boolean;
+  referenceDate?: Date;
 }): DigestItemPayload[] {
   const { settings } = params;
   const urgentTasks = collectAllAdminUrgentTasks({
@@ -53,6 +94,7 @@ export function buildBackgroundDigestItems(params: {
   });
 
   const items: DigestItemPayload[] = urgentTasks.map((t) => ({
+    moduleKey: mapTaskModuleToDigestKey(t.moduleLabel, t.module),
     moduleLabel: t.moduleLabel,
     title: t.title,
     subtitle: t.subtitle,
@@ -74,12 +116,77 @@ export function buildBackgroundDigestItems(params: {
 
     for (const call of upcomingCalls) {
       items.push({
+        moduleKey: 'support',
         moduleLabel: 'Wsparcie',
         title: `Zaplanowany call: ${call.clientName}`,
         subtitle: `${call.startTime ? `${call.startTime}–${call.endTime || ''}` : `${call.hours}h`} · ${call.description.slice(0, 90)}`,
         dueDate: call.date,
         urgencyLabel: call.date === today ? 'Dzisiaj' : 'W najbliższych 3 dniach',
         severity: call.date === today ? 'today' : 'warning',
+      });
+    }
+  }
+
+  if (settings.includeContracts !== false && params.canAccessContracts !== false) {
+    const defaultThresholds = settings.contractReminderThresholds;
+
+    for (const cnt of params.serviceContracts || []) {
+      const milestone = getPendingReminderMilestone({
+        validTo: cnt.validTo,
+        baseStatus: cnt.status,
+        thresholdsDays:
+          cnt.reminderThresholdsDays && cnt.reminderThresholdsDays.length > 0
+            ? cnt.reminderThresholdsDays
+            : defaultThresholds,
+        notifiedMilestones: cnt.notifiedMilestones,
+        referenceDate: params.referenceDate,
+      });
+      if (!milestone) continue;
+      items.push({
+        moduleKey: 'contracts',
+        moduleLabel: 'Umowy i Gwarancje',
+        title: `Umowa ${cnt.contractNumber} — ${cnt.clientName}`,
+        subtitle: `${cnt.title}${cnt.autoRenew ? ' · autoodnowienie' : ''}`,
+        dueDate: cnt.validTo,
+        urgencyLabel:
+          milestone.daysRemaining < 0
+            ? `Po terminie (${Math.abs(milestone.daysRemaining)} dni)`
+            : milestone.daysRemaining === 0
+              ? 'Wygasa dzisiaj'
+              : `Próg ≤ ${milestone.thresholdDays} dni (za ${milestone.daysRemaining} dni)`,
+        severity: milestone.severity,
+        dedupeKey: `contract:${cnt.id}:${milestone.milestoneKey}`,
+      });
+    }
+
+    for (const war of params.warranties || []) {
+      const milestone = getPendingReminderMilestone({
+        validTo: war.validTo,
+        baseStatus: war.status,
+        thresholdsDays:
+          war.reminderThresholdsDays && war.reminderThresholdsDays.length > 0
+            ? war.reminderThresholdsDays
+            : defaultThresholds,
+        notifiedMilestones: war.notifiedMilestones,
+        referenceDate: params.referenceDate,
+      });
+      if (!milestone) continue;
+      items.push({
+        moduleKey: 'contracts',
+        moduleLabel: 'Umowy i Gwarancje',
+        title: `Gwarancja ${war.warrantyNumber} — ${war.clientName}`,
+        subtitle: `${war.warrantyType === 'add_workmanship' ? 'Wykonawcza ADD' : 'Producenta'} · ${
+          war.installationScope || war.deviceName || war.title
+        }`,
+        dueDate: war.validTo,
+        urgencyLabel:
+          milestone.daysRemaining < 0
+            ? `Po terminie (${Math.abs(milestone.daysRemaining)} dni)`
+            : milestone.daysRemaining === 0
+              ? 'Wygasa dzisiaj'
+              : `Próg ≤ ${milestone.thresholdDays} dni (za ${milestone.daysRemaining} dni)`,
+        severity: milestone.severity,
+        dedupeKey: `warranty:${war.id}:${milestone.milestoneKey}`,
       });
     }
   }

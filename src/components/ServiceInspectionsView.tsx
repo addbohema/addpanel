@@ -50,6 +50,7 @@ interface ServiceInspectionsViewProps {
   inspections: ServiceInspection[];
   companies?: CompanyRecord[];
   canViewFinancials?: boolean;
+  canDeleteRecords?: boolean;
   loading: boolean;
   externalFilter?: InspectionBillingFilter;
   onFilterChange?: (filter: InspectionBillingFilter) => void;
@@ -93,6 +94,7 @@ export function ServiceInspectionsView({
   inspections,
   companies = [],
   canViewFinancials = true,
+  canDeleteRecords = true,
   loading,
   externalFilter,
   onFilterChange,
@@ -685,15 +687,17 @@ export function ServiceInspectionsView({
                                 >
                                   <Edit3 className="w-3.5 h-3.5" />
                                 </button>
-                                <button
-                                  type="button"
-                                  onClick={() => setDeleteTarget(item)}
-                                  className="w-8 h-8 inline-flex items-center justify-center text-[#4B5563] hover:text-[#B91C1C] hover:border-[#FECACA] hover:bg-[#FEF2F2] bg-white border border-[#E4E5E7] rounded-md transition-colors cursor-pointer"
-                                  title="Usuń przegląd"
-                                  aria-label={`Usuń przegląd ${item.clientName}`}
-                                >
-                                  <Trash2 className="w-3.5 h-3.5" />
-                                </button>
+                                {canDeleteRecords && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setDeleteTarget(item)}
+                                    className="w-8 h-8 inline-flex items-center justify-center text-[#4B5563] hover:text-[#B91C1C] hover:border-[#FECACA] hover:bg-[#FEF2F2] bg-white border border-[#E4E5E7] rounded-md transition-colors cursor-pointer"
+                                    title="Usuń przegląd"
+                                    aria-label={`Usuń przegląd ${item.clientName}`}
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                )}
                               </div>
                             </div>
                           </td>
@@ -772,14 +776,16 @@ export function ServiceInspectionsView({
                           >
                             <Edit3 className="w-3.5 h-3.5" />
                           </button>
-                          <button
-                            type="button"
-                            onClick={() => setDeleteTarget(item)}
-                            aria-label="Usuń"
-                            className="w-8 h-8 inline-flex items-center justify-center rounded-md border border-[#E4E5E7] text-[#4B5563] hover:text-[#B91C1C] cursor-pointer"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
+                          {canDeleteRecords && (
+                            <button
+                              type="button"
+                              onClick={() => setDeleteTarget(item)}
+                              aria-label="Usuń"
+                              className="w-8 h-8 inline-flex items-center justify-center rounded-md border border-[#E4E5E7] text-[#4B5563] hover:text-[#B91C1C] cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
                         </div>
                       </div>
                     </div>

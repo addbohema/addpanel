@@ -52,7 +52,7 @@ export function SortableHeader<K extends string = string>({
       <button
         type="button"
         onClick={() => onSort(sortKey)}
-        className={`inline-flex items-center gap-1 font-semibold transition-colors cursor-pointer select-none ${
+        className={`inline-flex items-center gap-1 font-medium transition-colors cursor-pointer select-none ${
           align === 'right' ? 'flex-row-reverse ml-auto' : ''
         } ${
           isActive
@@ -114,7 +114,7 @@ export function DataTable<T, K extends string = string>({
     <div className="overflow-x-auto">
       <table className={`w-full ${minWidthClass} text-left border-collapse`}>
         <thead>
-          <tr className="border-b border-[var(--color-add-border)] bg-[var(--color-add-surface-subtle)] text-[11px] font-semibold uppercase tracking-wide text-[var(--color-add-text-secondary)]">
+          <tr className="border-b border-[var(--color-add-border)] bg-[var(--color-add-canvas)] text-[12px] font-medium text-[var(--color-add-text-secondary)]">
             {columns.map((col) => {
               if (col.sortKey && onSort) {
                 return (
@@ -125,7 +125,7 @@ export function DataTable<T, K extends string = string>({
                     sort={sort}
                     onSort={onSort}
                     align={col.align}
-                    className={`py-3 px-4 whitespace-nowrap ${
+                    className={`py-2.5 px-4 whitespace-nowrap ${
                       col.align === 'right' ? 'text-right' : ''
                     } ${col.headerClassName || ''}`}
                   />
@@ -134,7 +134,7 @@ export function DataTable<T, K extends string = string>({
               return (
                 <th
                   key={col.id}
-                  className={`py-3 px-4 whitespace-nowrap ${
+                  className={`py-2.5 px-4 whitespace-nowrap ${
                     col.align === 'right' ? 'text-right' : ''
                   } ${col.headerClassName || ''}`}
                 >
@@ -144,19 +144,21 @@ export function DataTable<T, K extends string = string>({
             })}
           </tr>
         </thead>
-        <tbody className="divide-y divide-[#ECEEF1] text-xs">
+        <tbody className="divide-y divide-[var(--color-add-border)] text-[13px] font-normal text-[var(--color-add-graphite)] tabular-nums">
           {rows.map((row) => (
             <tr
               key={rowKey(row)}
               onClick={onRowClick ? () => onRowClick(row) : undefined}
               className={`transition-colors ${
-                onRowClick ? 'hover:bg-[#F9FAFB] cursor-pointer' : 'hover:bg-[#FAFAFB]'
+                onRowClick
+                  ? 'hover:bg-[var(--color-add-canvas)] cursor-pointer'
+                  : 'hover:bg-[var(--color-add-canvas)]/60'
               }`}
             >
               {columns.map((col) => (
                 <td
                   key={col.id}
-                  className={`py-3.5 px-4 align-top ${
+                  className={`py-3 px-4 align-top ${
                     col.align === 'right' ? 'text-right' : ''
                   } ${col.cellClassName || ''}`}
                 >

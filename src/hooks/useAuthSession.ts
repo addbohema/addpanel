@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
-  createUserWithEmailAndPassword,
   GoogleAuthProvider,
   onAuthStateChanged,
   sendEmailVerification,
@@ -8,7 +7,6 @@ import {
   signInWithEmailAndPassword,
   signInWithPopup,
   signOut,
-  updateProfile,
   type User,
 } from 'firebase/auth';
 import { auth, createGmailConsentProvider, googleProvider } from '../firebase';
@@ -19,6 +17,29 @@ import {
   setGmailSession,
   subscribeGmailSession,
 } from '../services/gmailService';
+import {
+  isGoogleLoginAllowedForEmail,
+  RESTRICT_GOOGLE_LOGIN_TO_BOOTSTRAPPED,
+  UNAUTHORIZED_ACCESS_MESSAGE,
+} from '../utils/adminUtils';
+
+async function isGoogleSignInSession(firebaseUser: User): Promise<boolean> {
+  try {
+    const tokenRes = await firebaseUser.getIdTokenResult();
+    if (tokenRes?.signInProvider === 'google.com') {
+      return true;
+    }
+    if (tokenRes?.signInProvider && tokenRes.signInProvider !== 'google.com') {
+      return false;
+    }
+  } catch {
+    // Fallback to providerData inspection
+  }
+  return (
+    firebaseUser.providerData.length > 0 &&
+    firebaseUser.providerData.every((p) => p.providerId === 'google.com')
+  );
+}
 
 function mapFirebaseAuthError(err: unknown): string {
   const code =
@@ -36,13 +57,13 @@ function mapFirebaseAuthError(err: unknown): string {
     case 'auth/invalid-email':
       return 'Podaj poprawny adres e-mail.';
     case 'auth/email-already-in-use':
-      return 'Konto z tym adresem e-mail już istnieje. Użyj zakładki Logowanie lub zresetuj hasło.';
+      return 'Konto z tym adresem e-mail już istnieje. Użyj logowania lub resetu hasła.';
     case 'auth/weak-password':
       return 'Hasło jest zbyt słabe — użyj co najmniej 6 znaków.';
     case 'auth/too-many-requests':
       return 'Zbyt wiele prób. Odczekaj chwilę i spróbuj ponownie.';
     case 'auth/user-disabled':
-      return 'To konto zostało zablokowane.';
+      return UNAUTHORIZED_ACCESS_MESSAGE;
     default:
       return err instanceof Error && err.message
         ? err.message
@@ -67,21 +88,56 @@ export function useAuthSession() {
   }, []);
 
   useEffect(() => {
-    const unsub = onAuthStateChanged(auth, (firebaseUser) => {
-      setUser(firebaseUser);
+    let cancelled = false;
+    const unsub = onAuthStateChanged(auth, async (firebaseUser) => {
       if (!firebaseUser) {
         clearGmailSession();
+        if (!cancelled) {
+          setUser(null);
+          setAuthReady(true);
+          setAuthTick((t) => t + 1);
+        }
+        return;
       }
-      setAuthReady(true);
-      setAuthTick((t) => t + 1);
+
+      if (
+        RESTRICT_GOOGLE_LOGIN_TO_BOOTSTRAPPED &&
+        !isGoogleLoginAllowedForEmail(firebaseUser.email) &&
+        (await isGoogleSignInSession(firebaseUser))
+      ) {
+        clearGmailSession();
+        await signOut(auth).catch(() => {});
+        if (!cancelled) {
+          setUser(null);
+          setAuthError(UNAUTHORIZED_ACCESS_MESSAGE);
+          setAuthReady(true);
+          setAuthTick((t) => t + 1);
+        }
+        return;
+      }
+
+      if (!cancelled) {
+        setUser(firebaseUser);
+        setAuthReady(true);
+        setAuthTick((t) => t + 1);
+      }
     });
-    return () => unsub();
+    return () => {
+      cancelled = true;
+      unsub();
+    };
   }, []);
 
   const signInWithGoogle = useCallback(async () => {
     setAuthError(null);
     try {
-      await signInWithPopup(auth, googleProvider);
+      const result = await signInWithPopup(auth, googleProvider);
+      if (!isGoogleLoginAllowedForEmail(result.user.email)) {
+        clearGmailSession();
+        await signOut(auth).catch(() => {});
+        setUser(null);
+        setAuthError(UNAUTHORIZED_ACCESS_MESSAGE);
+      }
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : '';
       if (!message.includes('popup-closed-by-user')) {
@@ -96,6 +152,9 @@ export function useAuthSession() {
     email: string;
     accessToken: string;
   }> => {
+    if (!auth.currentUser) {
+      throw new Error('Wymagane aktywne logowanie w ADD Panel.');
+    }
     setAuthError(null);
     const provider = createGmailConsentProvider();
     const result = await signInWithPopup(auth, provider);
@@ -124,27 +183,6 @@ export function useAuthSession() {
       throw new Error(msg);
     }
   }, []);
-
-  const registerWithEmail = useCallback(
-    async (displayName: string, email: string, password: string) => {
-      setAuthError(null);
-      try {
-        const cred = await createUserWithEmailAndPassword(auth, email.trim(), password);
-        const cleanName = displayName.trim().slice(0, 100);
-        if (cleanName) {
-          await updateProfile(cred.user, { displayName: cleanName });
-        }
-        await sendEmailVerification(cred.user);
-        setUser(auth.currentUser);
-        setAuthTick((t) => t + 1);
-      } catch (err: unknown) {
-        const msg = mapFirebaseAuthError(err);
-        setAuthError(msg);
-        throw new Error(msg);
-      }
-    },
-    []
-  );
 
   const sendPasswordReset = useCallback(async (email: string) => {
     setAuthError(null);
@@ -175,6 +213,16 @@ export function useAuthSession() {
     return auth.currentUser.emailVerified;
   }, []);
 
+  const terminateUnauthorizedSession = useCallback(
+    async (message: string = UNAUTHORIZED_ACCESS_MESSAGE) => {
+      clearGmailSession();
+      setAuthError(message);
+      setUser(null);
+      await signOut(auth).catch(() => {});
+    },
+    []
+  );
+
   const logout = useCallback(async () => {
     setAuthError(null);
     clearGmailSession();
@@ -193,10 +241,10 @@ export function useAuthSession() {
     connectGmailAccount,
     disconnectGmailAccount,
     signInWithEmail,
-    registerWithEmail,
     sendPasswordReset,
     resendVerificationEmail,
     refreshAuthUser,
+    terminateUnauthorizedSession,
     logout,
   };
 }

@@ -56,6 +56,7 @@ interface HikvisionOrdersViewProps {
   orders: HikvisionOrder[];
   companies?: CompanyRecord[];
   settings: HikvisionSettings;
+  canDeleteRecords?: boolean;
   loading: boolean;
   externalFilter?: HikvisionTabFilter;
   onFilterChange?: (filter: HikvisionTabFilter) => void;
@@ -88,6 +89,7 @@ interface OrderRowProps {
   order: HikvisionOrder;
   companies: CompanyRecord[];
   settings: HikvisionSettings;
+  canDelete: boolean;
   onPatch: (id: string, patch: HikvisionOrderPatch) => Promise<void>;
   onRequestDelete: (order: HikvisionOrder) => void;
   onNotifyBoss: (order: HikvisionOrder) => void;
@@ -98,6 +100,7 @@ function HikvisionOrderRow({
   order,
   companies,
   settings,
+  canDelete,
   onPatch,
   onRequestDelete,
   onNotifyBoss,
@@ -329,15 +332,17 @@ function HikvisionOrderRow({
           >
             <Pencil className="w-3.5 h-3.5" />
           </button>
-          <button
-            type="button"
-            onClick={() => onRequestDelete(order)}
-            className="p-1.5 text-[#6B7280] hover:text-[#E22322] rounded cursor-pointer"
-            aria-label={`Usuń zamówienie ${order.zdNumber}`}
-            title="Usuń"
-          >
-            <Trash2 className="w-4 h-4" />
-          </button>
+          {canDelete && (
+            <button
+              type="button"
+              onClick={() => onRequestDelete(order)}
+              className="p-1.5 text-[#6B7280] hover:text-[#E22322] rounded cursor-pointer"
+              aria-label={`Usuń zamówienie ${order.zdNumber}`}
+              title="Usuń"
+            >
+              <Trash2 className="w-4 h-4" />
+            </button>
+          )}
         </div>
       </div>
 
@@ -582,15 +587,17 @@ function HikvisionOrderRow({
           >
             <Pencil className="w-3.5 h-3.5" />
           </button>
-          <button
-            type="button"
-            onClick={() => onRequestDelete(order)}
-            className="p-1.5 text-[#6B7280] hover:text-[#B91C1C] rounded-md hover:bg-[#FEF2F2] cursor-pointer"
-            aria-label={`Usuń zamówienie ${order.zdNumber}`}
-            title="Usuń"
-          >
-            <Trash2 className="w-4 h-4" />
-          </button>
+          {canDelete && (
+            <button
+              type="button"
+              onClick={() => onRequestDelete(order)}
+              className="p-1.5 text-[#6B7280] hover:text-[#B91C1C] rounded-md hover:bg-[#FEF2F2] cursor-pointer"
+              aria-label={`Usuń zamówienie ${order.zdNumber}`}
+              title="Usuń"
+            >
+              <Trash2 className="w-4 h-4" />
+            </button>
+          )}
         </div>
       </div>
     </div>
@@ -601,6 +608,7 @@ export function HikvisionOrdersView({
   orders,
   companies = [],
   settings,
+  canDeleteRecords = true,
   loading,
   externalFilter,
   onFilterChange,
@@ -645,7 +653,7 @@ export function HikvisionOrdersView({
 
   const handleOpenShareModal = (order: HikvisionOrder) => {
     setShareOrderId(order.id);
-    setSharePublicLabel(order.note || '');
+    setSharePublicLabel('');
     setShareError(null);
     setShareCopied(false);
   };
@@ -996,6 +1004,7 @@ export function HikvisionOrdersView({
                   order={order}
                   companies={companies}
                   settings={settings}
+                  canDelete={canDeleteRecords}
                   onPatch={onPatchOrder}
                   onRequestDelete={setDeleteTargetOrder}
                   onNotifyBoss={onNotifyBoss}
@@ -1088,7 +1097,7 @@ export function HikvisionOrdersView({
                   className="w-full px-3 py-2 text-xs border border-[#D4D6DA] rounded-md text-[#1D1E20] focus:outline-none focus:border-[#E22322]"
                 />
                 <p className="text-[11px] text-[#6B7280] mt-1">
-                  Aktualny status widoczny w linku:{' '}
+                  Uwaga: ten opis jest widoczny publicznie pod linkiem (nie wpisuj tu uwag wewnętrznych ani danych kontaktowych). Aktualny status:{' '}
                   <strong className="text-[#1D1E20]">
                     {computePublicOrderTrackerState(shareOrder).statusTitle}
                   </strong>

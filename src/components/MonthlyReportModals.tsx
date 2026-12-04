@@ -415,6 +415,7 @@ interface InvoicesMonthlyReportModalProps {
   onClose: () => void;
   invoices: RecurringInvoice[];
   companies: CompanyRecord[];
+  canViewContractsFinance?: boolean;
 }
 
 export function InvoicesMonthlyReportModal({
@@ -422,6 +423,7 @@ export function InvoicesMonthlyReportModal({
   onClose,
   invoices,
   companies,
+  canViewContractsFinance = true,
 }: InvoicesMonthlyReportModalProps) {
   const [month, setMonth] = useState(getCurrentMonthKey());
   const [mode, setMode] = useState<'due_or_issued' | 'all_active'>('due_or_issued');
@@ -479,6 +481,27 @@ export function InvoicesMonthlyReportModal({
   }, [rows]);
 
   if (!open) return null;
+
+  if (!canViewContractsFinance) {
+    return (
+      <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4" onClick={onClose}>
+        <div
+          className="w-full max-w-md bg-white border border-[#E4E5E7] rounded-xl p-6 space-y-4 shadow-xl"
+          onClick={(e) => e.stopPropagation()}
+        >
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="font-display text-base font-bold text-[#1D1E20]">Brak dostępu do finansów</h2>
+            <button type="button" onClick={onClose} className="p-1 text-[#6B7280] hover:text-[#1D1E20] cursor-pointer">
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+          <p className="text-xs text-[#4B5563]">
+            Twoja rola nie posiada uprawnienia do podglądu kwot umów i raportu księgowego faktur okresowych.
+          </p>
+        </div>
+      </div>
+    );
+  }
 
   const handleExportAccountingCsv = () => {
     const headers = [

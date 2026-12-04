@@ -21,7 +21,7 @@ export function LoadingState({
         {Array.from({ length: rows }).map((_, idx) => (
           <div
             key={idx}
-            className="h-32 bg-white border border-[#E4E5E7] rounded-lg p-5 animate-pulse space-y-3"
+            className="h-32 bg-white border border-[var(--color-add-border)] rounded-lg p-5 animate-pulse space-y-3"
           >
             <div className="h-3.5 w-32 bg-[#EAECEF] rounded" />
             <div className="h-7 w-24 bg-[#F0F1F3] rounded" />
@@ -39,7 +39,7 @@ export function LoadingState({
           {[1, 2, 3, 4].map((i) => (
             <div
               key={i}
-              className="h-28 bg-white border border-[#E4E5E7] rounded-lg p-5 animate-pulse space-y-3"
+              className="h-28 bg-white border border-[var(--color-add-border)] rounded-lg p-5 animate-pulse space-y-3"
             >
               <div className="h-3.5 w-28 bg-[#EAECEF] rounded" />
               <div className="h-7 w-20 bg-[#F0F1F3] rounded" />
@@ -49,7 +49,7 @@ export function LoadingState({
         </div>
       )}
 
-      <div className="bg-white border border-[#E4E5E7] rounded-lg overflow-hidden divide-y divide-[#ECEEF1]">
+      <div className="bg-white border border-[var(--color-add-border)] rounded-lg overflow-hidden divide-y divide-[var(--color-add-border)]">
         {Array.from({ length: rows }).map((_, i) => (
           <div
             key={i}
