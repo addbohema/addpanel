@@ -423,7 +423,7 @@ export function InvoicesMonthlyReportModal({
   onClose,
   invoices,
   companies,
-  canViewContractsFinance = true,
+  canViewContractsFinance = false,
 }: InvoicesMonthlyReportModalProps) {
   const [month, setMonth] = useState(getCurrentMonthKey());
   const [mode, setMode] = useState<'due_or_issued' | 'all_active'>('due_or_issued');

@@ -55,6 +55,7 @@ interface RecurringInvoicesViewProps {
   invoices: RecurringInvoice[];
   companies?: CompanyRecord[];
   canDeleteRecords?: boolean;
+  canViewContractsFinance?: boolean;
   loading: boolean;
   externalFilter?: InvoiceCategoryFilter;
   onFilterChange?: (filter: InvoiceCategoryFilter) => void;
@@ -99,6 +100,7 @@ export function RecurringInvoicesView({
   invoices,
   companies = [],
   canDeleteRecords = true,
+  canViewContractsFinance = false,
   loading,
   externalFilter,
   onFilterChange,
@@ -257,7 +259,7 @@ export function RecurringInvoicesView({
       );
     });
 
-    if (!sort) return list;
+    if (!sort || (sort.key === 'netAmountPln' && !canViewContractsFinance)) return list;
 
     const dir = sort.direction === 'asc' ? 1 : -1;
     return [...list].sort((a, b) => {
@@ -269,7 +271,7 @@ export function RecurringInvoicesView({
       }
       return (a.invoice.nextDueDate || '').localeCompare(b.invoice.nextDueDate || '') * dir;
     });
-  }, [evaluated, search, filter, sort]);
+  }, [evaluated, search, filter, sort, canViewContractsFinance]);
 
   useEffect(() => {
     setPage(1);
@@ -417,12 +419,12 @@ export function RecurringInvoicesView({
           helper="W oknie przypomnień przed wystawieniem"
           onClick={warningCount > 0 ? () => handleSetFilter('urgent') : undefined}
         />
-        <KpiCard
+        {canViewContractsFinance && <KpiCard
           label="Roczny wolumen netto"
           value={formatPln(annualProjectedNet)}
           compactValue
           helper="Suma aktywnych cykli w skali 12 mies."
-        />
+        />}
       </section>
 
       {invoices.length === 0 ? (
@@ -540,14 +542,14 @@ export function RecurringInvoicesView({
                         className="py-3 px-5 whitespace-nowrap"
                       />
                       <th className="py-3 px-4 whitespace-nowrap">Typ, cykl i pakiet</th>
-                      <SortableHeader
+                      {canViewContractsFinance && <SortableHeader
                         label="Kwota netto"
                         sortKey="netAmountPln"
                         sort={sort}
                         onSort={(k) => setSort((prev) => toggleSortState(prev, k, 'desc'))}
                         align="right"
                         className="py-3 px-4 text-right whitespace-nowrap"
-                      />
+                      />}
                       <th className="py-3 px-4 whitespace-nowrap">Ostatnia faktura</th>
                       <SortableHeader
                         label="Następny termin"
@@ -600,9 +602,9 @@ export function RecurringInvoicesView({
                             ) : null}
                           </td>
 
-                          <td className="py-4 px-4 align-top text-right font-mono tabular-nums text-sm font-bold text-[#1D1E20] whitespace-nowrap">
+                          {canViewContractsFinance && <td className="py-4 px-4 align-top text-right font-mono tabular-nums text-sm font-bold text-[#1D1E20] whitespace-nowrap">
                             {formatPln(invoice.netAmountPln)}
-                          </td>
+                          </td>}
 
                           <td className="py-4 px-4 align-top font-mono tabular-nums whitespace-nowrap">
                             <p className="text-xs font-semibold text-[#1D1E20] whitespace-nowrap">
@@ -700,9 +702,9 @@ export function RecurringInvoicesView({
                           </p>
                           <p className="text-xs text-[#374151] mt-0.5">{invoice.title}</p>
                         </div>
-                        <span className="font-mono tabular-nums text-sm font-bold text-[#1D1E20] whitespace-nowrap">
+                        {canViewContractsFinance && <span className="font-mono tabular-nums text-sm font-bold text-[#1D1E20] whitespace-nowrap">
                           {formatPln(invoice.netAmountPln)}
-                        </span>
+                        </span>}
                       </div>
 
                       <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
@@ -843,7 +845,7 @@ export function RecurringInvoicesView({
                 <p className="font-semibold text-[#1D1E20]">{issuingInvoice.clientName}</p>
                 <p>{issuingInvoice.title}</p>
                 <p className="font-mono">
-                  {formatPln(issuingInvoice.netAmountPln)} netto ·{' '}
+                  {canViewContractsFinance && `${formatPln(issuingInvoice.netAmountPln)} netto · `}
                   {getBillingCycleLabel(issuingInvoice.billingCycle)}
                 </p>
               </div>
@@ -1021,7 +1023,7 @@ export function RecurringInvoicesView({
                     <option value="annual">Co rok (12 mies.)</option>
                   </select>
                 </div>
-                <div>
+                {canViewContractsFinance && <div>
                   <label className="block text-xs font-medium text-[#4B5563] mb-1">
                     Kwota netto (PLN)
                   </label>
@@ -1034,7 +1036,7 @@ export function RecurringInvoicesView({
                     onChange={(e) => setForm({ ...form, netAmountPln: Number(e.target.value) })}
                     className={`${inputClass} font-mono tabular-nums`}
                   />
-                </div>
+                </div>}
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
@@ -1163,6 +1165,7 @@ export function RecurringInvoicesView({
         onClose={() => setReportModalOpen(false)}
         invoices={invoices}
         companies={companies}
+        canViewContractsFinance={canViewContractsFinance}
       />
     </div>
   );

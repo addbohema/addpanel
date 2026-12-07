@@ -3365,6 +3365,7 @@ function AuthenticatedApp() {
             <RecurringInvoicesView
               invoices={recurringInvoices}
               companies={companies}
+              canViewContractsFinance={effectivePermissions.canViewContractsFinance}
               canDeleteRecords={effectivePermissions.modules.invoices.delete}
               loading={loadingInvoices}
               externalFilter={invoiceFilterMap[activeTab] || 'all'}

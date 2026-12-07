@@ -46,7 +46,11 @@ export function DesktopGoogleSignIn() {
       setDone(true);
       setMessage('Wróć do okna Panelu ADD. Możesz zamknąć tę kartę.');
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : 'Logowanie nie powiodło się. Spróbuj ponownie.');
+      if (typeof error === 'object' && error && 'code' in error && error.code === 'auth/unauthorized-domain') {
+        setMessage('Firebase blokuje logowanie z aplikacji Windows. Właściciel projektu musi dodać localhost w Authentication → Settings → Authorized domains. Możesz też wrócić do Panelu ADD i zalogować się e-mailem firmowym.');
+      } else {
+        setMessage(error instanceof Error ? error.message : 'Logowanie nie powiodło się. Spróbuj ponownie.');
+      }
     } finally {
       setBusy(false);
     }

@@ -210,6 +210,7 @@ export function CompaniesDirectoryView({
   const [deleting, setDeleting] = useState(false);
   const [discardDialogOpen, setDiscardDialogOpen] = useState(false);
 
+  const showCompanyKpis = canViewFinancials && (canViewCompanyKpis ?? canViewFinancials);
   const showSupportPackageInfo = canViewFinancials || canAccessInvoices;
   const canDeleteCompany = (company: CompanyRecord) =>
     canDeleteRecords && (isAdmin || (Boolean(currentUserUid) && company.ownerId === currentUserUid));
@@ -456,7 +457,7 @@ export function CompaniesDirectoryView({
       <PageHeader
         title="Firmy i Obiekty (B2B)"
         description={
-          canViewFinancials
+          showCompanyKpis
             ? 'Wspólna baza kontrahentów B2B, obiektów technicznych, ryczałtów MRR oraz rentowności umów serwisowych. Kliknij firmę, aby otworzyć Kartę klienta 360°.'
             : 'Wspólna baza kontrahentów B2B, obiektów technicznych oraz przypisanych zakresów systemów. Kliknij firmę, aby otworzyć Kartę klienta 360°.'
         }
@@ -465,14 +466,14 @@ export function CompaniesDirectoryView({
       {/* KPI Strip */}
       <section
         aria-label="Wskaźniki kartoteki B2B"
-        className={`grid grid-cols-1 sm:grid-cols-2 ${canViewFinancials ? 'xl:grid-cols-4' : 'xl:grid-cols-3'} gap-4`}
+        className={`grid grid-cols-1 sm:grid-cols-2 ${showCompanyKpis ? 'xl:grid-cols-4' : 'xl:grid-cols-3'} gap-4`}
       >
         <KpiCard
           label="Firmy B2B"
           value={loading ? '—' : formatNumberPl(companies.length)}
           helper={`Obiektów technicznych: ${formatNumberPl(totalSitesCount)}`}
         />
-        {canViewFinancials && (
+        {showCompanyKpis && (
           <KpiCard
             label="Łączny ryczałt (MRR)"
             value={loading ? '—' : formatPln(totalMrrNet)}
@@ -591,7 +592,7 @@ export function CompaniesDirectoryView({
                       onSort={handleSort}
                       className="py-3 px-4 whitespace-nowrap"
                     />
-                    {canViewFinancials && (
+                    {showCompanyKpis && (
                       <SortableHeader
                         label="Ryczałt (MRR)"
                         sortKey="mrrNet"
@@ -667,7 +668,7 @@ export function CompaniesDirectoryView({
                           )}
                         </td>
 
-                        {canViewFinancials && (
+                        {showCompanyKpis && (
                           <td className="py-3.5 px-4 align-top text-right whitespace-nowrap">
                             <p className="font-mono tabular-nums font-semibold text-[#1D1E20]">
                               {m && m.mrrNet > 0 ? formatPln(m.mrrNet) : '—'}
@@ -792,7 +793,7 @@ export function CompaniesDirectoryView({
                           {company.contractType ? ` · ${company.contractType}` : ''}
                         </p>
                       </div>
-                      {canViewFinancials && (
+                      {showCompanyKpis && (
                         <span className="font-mono tabular-nums text-xs font-semibold text-[#1D1E20] whitespace-nowrap shrink-0">
                           {m && m.mrrNet > 0 ? formatPln(m.mrrNet) : '—'}
                         </span>

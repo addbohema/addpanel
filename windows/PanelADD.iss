@@ -1,4 +1,4 @@
-#define PanelVersion "1.2.0"
+#define PanelVersion "1.2.1"
 
 [Setup]
 AppId={{9212B36B-C4DB-4DF7-80A4-0317AA030444}

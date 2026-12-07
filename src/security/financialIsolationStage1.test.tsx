@@ -974,7 +974,7 @@ describe('Etap 1 izolacji danych finansowych — macierz RBAC i regresja 5 obsza
       expect(text).not.toContain('14 999');
     });
 
-    it.fails('Obszar 3 [LUKA]: RecurringInvoicesView bez finance.contracts_services nie powinien wyświetlać kwot 33 333 i 399 996 (w tym w raporcie miesięcznym)', () => {
+    it('Dokumenty okresowe bez finance.contracts_services ukrywają kwoty i roczny wolumen', () => {
       const { container } = render(
         <RecurringInvoicesView
           invoices={[FICTIONAL_INVOICE]}
@@ -995,7 +995,7 @@ describe('Etap 1 izolacji danych finansowych — macierz RBAC i regresja 5 obsza
       expect(text).not.toContain('399 996');
     });
 
-    it.fails('Obszar 3 [LUKA]: InvoicesMonthlyReportModal wywoływany z RecurringInvoicesView domyślnie włącza kwoty (canViewContractsFinance=true) i ujawnia 33 333', () => {
+    it('Raport księgowy wymaga finance.contracts_services', () => {
       const { container } = render(
         <RecurringInvoicesView
           invoices={[FICTIONAL_INVOICE]}
@@ -1011,13 +1011,13 @@ describe('Etap 1 izolacji danych finansowych — macierz RBAC i regresja 5 obsza
         />
       );
       fireEvent.click(screen.getByRole('button', { name: /Raport miesięczny/i }));
-      fireEvent.click(screen.getByRole('button', { name: /Wszystkie aktywne/i }));
       const text = normalizeText(container.textContent);
-      expect(text).toContain('Zestawienie księgowe');
+      expect(text).toContain('Brak dostępu do finansów');
+      expect(text).not.toContain('Zestawienie księgowe');
       expect(text).not.toContain('33 333');
     });
 
-    it.fails('Obszar 5 [LUKA]: CompanyDetail360Drawer przy samym finance.company_kpis (bez finance.contracts_services) ujawnia MRR 33 333 i stawkę 3 333/h z faktur', () => {
+    it('Karta firmy z finance.company_kpis bez finance.contracts_services ukrywa MRR i stawki z faktur', () => {
       const { container } = render(
         <CompanyDetail360Drawer
           company={FICTIONAL_COMPANY}
@@ -1044,7 +1044,7 @@ describe('Etap 1 izolacji danych finansowych — macierz RBAC i regresja 5 obsza
       expect(text).not.toContain(FICTIONAL_AMOUNTS.kpiRealHourlyPrefix);
     });
 
-    it.fails('Obszar 5 [LUKA]: CompaniesDirectoryView przy finance.contracts_services bez finance.company_kpis wyświetla KPI Łączny ryczałt (MRR) i kwotę 33 333', () => {
+    it('Kartoteka firm z finance.contracts_services bez finance.company_kpis ukrywa KPI i MRR', () => {
       const { container } = render(
         <CompaniesDirectoryView
           companies={[FICTIONAL_COMPANY]}

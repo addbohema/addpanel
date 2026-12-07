@@ -189,7 +189,7 @@ export function CompanyDetail360Drawer({
   // Strict financial permission gates with safe fallback for legacy props
   const showContractsFinance = canViewContractsFinance ?? canViewFinancials;
   const showOffersPricing = canViewOffersPricing ?? canViewFinancials;
-  const showCompanyKpis = canViewCompanyKpis ?? canViewFinancials;
+  const showCompanyKpis = (canViewCompanyKpis ?? canViewFinancials) && showContractsFinance;
 
   const monthKey = getCurrentMonthKey();
 
