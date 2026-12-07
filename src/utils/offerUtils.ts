@@ -591,7 +591,8 @@ export function buildOfferCsvExport(
   options?: { canViewPricing?: boolean }
 ): string {
   const isPending = offer.pricingStatus === 'pending_repricing';
-  const showPricing = (options?.canViewPricing ?? false) && !isPending;
+  const canViewPricing = options?.canViewPricing ?? false;
+  const showPricing = canViewPricing && !isPending;
   const totals = computeSalesOfferTotals(offer);
   const groups = groupOfferEquipment(offer.equipmentItems);
   const esc = (v: string | number) => `"${String(v ?? '').replace(/"/g, '""')}"`;
@@ -605,7 +606,7 @@ export function buildOfferCsvExport(
     ['Instalacja', offer.installationType].map(esc).join(';'),
     ['System', offer.systemName].map(esc).join(';'),
     ['Opracował', offer.preparedBy].map(esc).join(';'),
-    ...(showPricing && offer.pricingStatus === 'pending_repricing'
+    ...(canViewPricing && isPending
       ? [['Status wyceny', 'Wymaga aktualizacji cen po zmianie zakresu'].map(esc).join(';')]
       : []),
     '',

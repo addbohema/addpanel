@@ -1,6 +1,10 @@
 node_modules/
 build/
 dist/
+release/
+/output/
+/dane-floty.json
+/.aistudio/artifacts/
 coverage/
 .DS_Store
 *.log

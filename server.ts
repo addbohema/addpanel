@@ -7,10 +7,10 @@ import express from 'express';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { createRequire } from 'module';
 import nodemailer from 'nodemailer';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
-import type webpushType from 'web-push';
+import * as webpush from 'web-push';
+import { desktopGoogleAuth } from './src/server/desktopGoogleAuth.ts';
 import type { EffectivePermissions } from './src/utils/rbac.ts';
 import {
   checkMemberRevocationStatus,
@@ -24,13 +24,11 @@ import {
   prepareEmailHtmlWithInlineLogo,
 } from './src/utils/emailTemplate.ts';
 
-const require = createRequire(import.meta.url);
-const webpush = require('web-push') as typeof webpushType;
-
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const PORT = Number(process.env.PORT) || 3000;
+const IS_DESKTOP = process.env.PANEL_ADD_DESKTOP === '1';
 const UNAUTHORIZED_ACCESS_MESSAGE =
   'Brak dostępu do ADD Panel. Aplikacja jest przeznaczona wyłącznie dla autoryzowanych pracowników firmy ADD. Skontaktuj się z administratorem.';
 
@@ -2417,7 +2415,19 @@ export function createServerApp(deps: ServerAppDeps = {}): express.Express {
   loadMilestoneDedupeKeys(activeMilestoneDedupeStorePath);
 
   const app = express();
+  if (IS_DESKTOP) {
+    app.use((req, res, next) => {
+      if (req.headers.host !== `localhost:${PORT}`) {
+        res.sendStatus(403);
+        return;
+      }
+      next();
+    });
+  }
   app.use(express.json({ limit: '1mb' }));
+  if (IS_DESKTOP && process.env.PANEL_ADD_AUTH_KEY) {
+    app.use('/api/desktop-google', desktopGoogleAuth(process.env.PANEL_ADD_AUTH_KEY, `http://localhost:${PORT}`));
+  }
 
   const requireAuthenticatedUser = createRequireAuthenticatedUser(deps);
   const {
@@ -2433,6 +2443,7 @@ export function createServerApp(deps: ServerAppDeps = {}): express.Express {
   } = createBackgroundHandlers(deps);
 
   app.get('/api/health', (_req, res) => {
+    if (IS_DESKTOP) res.set('X-Panel-ADD-Desktop', '1');
     res.json({ status: 'ok', service: 'add-administration' });
   });
 
@@ -2578,8 +2589,9 @@ async function startServer() {
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
-    console.log(`ADD Panel server listening on http://0.0.0.0:${PORT}`);
+  const bindHost = IS_DESKTOP ? '127.0.0.1' : '0.0.0.0';
+  app.listen(PORT, bindHost, () => {
+    console.log(`ADD Panel server listening on http://${bindHost}:${PORT}`);
   });
 }
 

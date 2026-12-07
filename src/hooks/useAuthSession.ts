@@ -4,6 +4,7 @@ import {
   onAuthStateChanged,
   sendEmailVerification,
   sendPasswordResetEmail,
+  signInWithCredential,
   signInWithEmailAndPassword,
   signInWithPopup,
   signOut,
@@ -22,6 +23,25 @@ import {
   RESTRICT_GOOGLE_LOGIN_TO_BOOTSTRAPPED,
   UNAUTHORIZED_ACCESS_MESSAGE,
 } from '../utils/adminUtils';
+
+declare global {
+  interface Window {
+    panelDesktop?: {
+      googleSignIn(type: 'login' | 'gmail'): Promise<{ idToken: string | null; accessToken: string | null }>;
+    };
+  }
+}
+
+async function signInWithGoogleProvider(type: 'login' | 'gmail') {
+  if (window.panelDesktop) {
+    const { idToken, accessToken } = await window.panelDesktop.googleSignIn(type);
+    const result = await signInWithCredential(auth, GoogleAuthProvider.credential(idToken, accessToken));
+    return { user: result.user, accessToken };
+  }
+  const provider = type === 'gmail' ? createGmailConsentProvider() : googleProvider;
+  const result = await signInWithPopup(auth, provider);
+  return { user: result.user, accessToken: GoogleAuthProvider.credentialFromResult(result)?.accessToken };
+}
 
 async function isGoogleSignInSession(firebaseUser: User): Promise<boolean> {
   try {
@@ -131,7 +151,7 @@ export function useAuthSession() {
   const signInWithGoogle = useCallback(async () => {
     setAuthError(null);
     try {
-      const result = await signInWithPopup(auth, googleProvider);
+      const result = await signInWithGoogleProvider('login');
       if (!isGoogleLoginAllowedForEmail(result.user.email)) {
         clearGmailSession();
         await signOut(auth).catch(() => {});
@@ -142,7 +162,7 @@ export function useAuthSession() {
       const message = err instanceof Error ? err.message : '';
       if (!message.includes('popup-closed-by-user')) {
         setAuthError(
-          'Logowanie Google nie powiodło się. Sprawdź, czy wyskakujące okna są dozwolone i spróbuj ponownie.'
+          window.panelDesktop && message ? message : 'Logowanie Google nie powiodło się. Sprawdź, czy wyskakujące okna są dozwolone i spróbuj ponownie.'
         );
       }
     }
@@ -156,17 +176,15 @@ export function useAuthSession() {
       throw new Error('Wymagane aktywne logowanie w ADD Panel.');
     }
     setAuthError(null);
-    const provider = createGmailConsentProvider();
-    const result = await signInWithPopup(auth, provider);
-    const credential = GoogleAuthProvider.credentialFromResult(result);
-    if (!credential?.accessToken) {
+    const { user, accessToken } = await signInWithGoogleProvider('gmail');
+    if (!accessToken) {
       throw new Error(
         'Nie udało się uzyskać uprawnień do wysyłki z konta Google (Gmail). Spróbuj ponownie.'
       );
     }
-    const email = result.user.email || '';
-    setGmailSession(credential.accessToken, email);
-    return { email, accessToken: credential.accessToken };
+    const email = user.email || '';
+    setGmailSession(accessToken, email);
+    return { email, accessToken };
   }, []);
 
   const disconnectGmailAccount = useCallback(() => {
