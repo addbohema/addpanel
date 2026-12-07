@@ -23,7 +23,7 @@ export function FormField({
     <div className={className}>
       <label
         htmlFor={htmlFor}
-        className="block text-xs font-semibold text-[var(--color-add-graphite)] mb-1.5"
+        className="block text-[12px] font-medium text-[var(--color-add-graphite)] mb-1.5"
       >
         {label}
         {required && (
@@ -34,11 +34,11 @@ export function FormField({
       </label>
       {children}
       {error ? (
-        <p role="alert" className="text-[11px] font-medium text-[var(--color-add-danger)] mt-1">
+        <p role="alert" className="text-[12px] font-medium text-[var(--color-add-danger)] mt-1">
           {error}
         </p>
       ) : helper ? (
-        <p className="text-[11px] text-[var(--color-add-text-secondary)] mt-1">{helper}</p>
+        <p className="text-[12px] font-normal text-[var(--color-add-text-secondary)] mt-1">{helper}</p>
       ) : null}
     </div>
   );

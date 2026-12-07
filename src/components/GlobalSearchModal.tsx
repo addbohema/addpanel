@@ -7,6 +7,7 @@ import {
   ClipboardCheck,
   Clock,
   Cpu,
+  FileCheck2,
   FileText,
   Package,
   Scale,
@@ -25,8 +26,10 @@ import type {
   SalesOffer,
   ServiceInspection,
   SupportLog,
+  UnbilledService,
 } from '../types/admin';
 import type { ServiceContract, Warranty } from '../types/contracts';
+import { getEffectiveUnbilledStatusLabel } from '../utils/unbilledServicesUtils';
 import type { Vehicle } from '../types/fleet';
 import {
   formatHours,
@@ -48,7 +51,8 @@ export type GlobalSearchModuleGroup =
   | 'Przeglądy serwisowe'
   | 'Wsparcie techniczne'
   | 'Paczki zagraniczne'
-  | 'Umowy i gwarancje';
+  | 'Umowy i gwarancje'
+  | 'Niezafakturowane usługi';
 
 export interface GlobalSearchResultItem {
   id: string;
@@ -76,6 +80,7 @@ interface GlobalSearchModalProps {
   foreignPackages: ForeignPackage[];
   serviceContracts?: ServiceContract[];
   warranties?: Warranty[];
+  unbilledServices?: UnbilledService[];
   onNavigate: (tab: AdminNavigationTarget) => void;
   onSelectVehicle: (vehicle: Vehicle) => void;
 }
@@ -121,6 +126,7 @@ export function GlobalSearchModal({
   foreignPackages,
   serviceContracts = [],
   warranties = [],
+  unbilledServices = [],
   onNavigate,
   onSelectVehicle,
 }: GlobalSearchModalProps) {
@@ -170,6 +176,9 @@ export function GlobalSearchModal({
     }
     if (permissions.canAccessContracts) {
       list.push({ id: 'Umowy i gwarancje', label: 'Umowy i Gwarancje' });
+    }
+    if (permissions.canAccessUnbilledServices) {
+      list.push({ id: 'Niezafakturowane usługi', label: 'Niezafakturowane' });
     }
     return list;
   }, [permissions]);
@@ -414,6 +423,23 @@ export function GlobalSearchModal({
       }
     }
 
+    if (permissions.canAccessUnbilledServices) {
+      for (const item of unbilledServices) {
+        const hay = `${item.zkNumber} ${item.clientName} ${item.serviceDescription} ${item.responsiblePerson} ${item.notes} ${item.invoiceNumberRef || ''}`.toLowerCase();
+        if (!q || hay.includes(q)) {
+          list.push({
+            id: `unbilled-${item.id}`,
+            group: 'Niezafakturowane usługi',
+            title: `${item.zkNumber} — ${item.clientName}`,
+            subtitle: [item.serviceDescription, item.responsiblePerson].filter(Boolean).join(' · '),
+            meta: `${getEffectiveUnbilledStatusLabel(item)} · ${formatPlDate(item.forecastCompletionDate)}`,
+            icon: FileCheck2,
+            targetTab: 'unbilled-services',
+          });
+        }
+      }
+    }
+
     return list;
   }, [
     query,
@@ -432,6 +458,7 @@ export function GlobalSearchModal({
     foreignPackages,
     serviceContracts,
     warranties,
+    unbilledServices,
   ]);
 
   const results = useMemo(() => {

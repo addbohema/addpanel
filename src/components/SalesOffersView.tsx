@@ -39,6 +39,8 @@ import type {
   SalesOffer,
   SalesOfferEquipmentItem,
   SalesOfferFormData,
+  SalesOfferPrivateMargins,
+  SalesOfferPrivatePricing,
   SalesOfferStatus,
 } from '../types/admin';
 import {
@@ -50,6 +52,7 @@ import {
   formatOfferPln,
   generateEquipmentRowId,
   getOfferStatusMeta,
+  mergeOfferPrivateData,
   parsePastedEquipmentRows,
   roundMoney,
   syncEquipmentWithCatalog,
@@ -62,7 +65,12 @@ import { SalesOfferRowMenu } from './SalesOfferRowMenu';
 export type SalesSubView = 'all' | 'draft' | 'sent' | 'accepted' | 'catalog';
 
 interface SalesOffersViewProps {
+  canViewOffersPricing?: boolean;
+  canViewOffersMargins?: boolean;
   canViewMargins?: boolean;
+  canCreateOffers?: boolean;
+  canEditOffers?: boolean;
+  canExportOffers?: boolean;
   canEditAcceptedOffers?: boolean;
   canManageCatalog?: boolean;
   canDeleteRecords?: boolean;
@@ -83,6 +91,8 @@ interface SalesOffersViewProps {
     site?: CompanySite;
     trigger: number;
   } | null;
+  onLoadOfferPricing?: (offerId: string) => Promise<SalesOfferPrivatePricing | null>;
+  onLoadOfferMargins?: (offerId: string) => Promise<SalesOfferPrivateMargins | null>;
   onCreateOffer: (data: SalesOfferFormData) => Promise<string>;
   onUpdateOffer: (offerId: string, data: SalesOfferFormData) => Promise<void>;
   onUpdateOfferStatus: (offerId: string, status: SalesOfferStatus) => Promise<void>;
@@ -137,7 +147,12 @@ function formatCompanyB2BDetails(company: CompanyRecord): string {
 }
 
 export function SalesOffersView({
-  canViewMargins = true,
+  canViewOffersPricing = false,
+  canViewOffersMargins,
+  canViewMargins = false,
+  canCreateOffers = true,
+  canEditOffers = true,
+  canExportOffers = true,
   canEditAcceptedOffers,
   canManageCatalog = true,
   canDeleteRecords = true,
@@ -154,6 +169,8 @@ export function SalesOffersView({
   externalCreateTrigger,
   externalCatalogCreateTrigger = 0,
   prefillCompanySite,
+  onLoadOfferPricing,
+  onLoadOfferMargins,
   onCreateOffer,
   onUpdateOffer,
   onUpdateOfferStatus,
@@ -169,6 +186,9 @@ export function SalesOffersView({
   onConvertToHikvisionOrder,
   onToast,
 }: SalesOffersViewProps) {
+  const allowPricing = Boolean(canViewOffersPricing);
+  const allowMargins = Boolean(canViewOffersMargins ?? canViewMargins);
+  const allowComputedMargin = allowPricing && allowMargins;
   // Editor state
   const [editorOpen, setEditorOpen] = useState(false);
   const [editingOfferId, setEditingOfferId] = useState<string | null>(null);
@@ -257,7 +277,13 @@ export function SalesOffersView({
     [companies]
   );
 
+  const showInternalMarginEffective = allowMargins && showInternalMargin;
+
   const openNewOfferEditor = () => {
+    if (!canCreateOffers) {
+      onToast('Brak uprawnień do tworzenia nowych ofert handlowych.', 'error');
+      return;
+    }
     setEditingOfferId(null);
     setForm(buildEmptySalesOfferForm(offers, defaultEmployeeName));
     setEditorSelectedCompanyId('');
@@ -268,11 +294,11 @@ export function SalesOffersView({
   };
 
   useEffect(() => {
-    if (externalCreateTrigger > 0) {
+    if (externalCreateTrigger > 0 && canCreateOffers) {
       openNewOfferEditor();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [externalCreateTrigger]);
+  }, [externalCreateTrigger, canCreateOffers]);
 
   const allowEditAccepted = canEditAcceptedOffers ?? isAdmin;
 
@@ -318,12 +344,34 @@ export function SalesOffersView({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [prefillCompanySite?.trigger]);
 
+  const hydrateOfferRecord = async (offer: SalesOffer): Promise<SalesOffer> => {
+    const [pricingDoc, marginsDoc] = await Promise.all([
+      allowPricing && onLoadOfferPricing ? onLoadOfferPricing(offer.id) : Promise.resolve(null),
+      allowMargins && onLoadOfferMargins ? onLoadOfferMargins(offer.id) : Promise.resolve(null),
+    ]);
+    return mergeOfferPrivateData(offer, pricingDoc, marginsDoc, {
+      canViewPricing: allowPricing,
+      canViewMargins: allowMargins,
+    });
+  };
+
+  const openPreviewOffer = (offer: SalesOffer) => {
+    setPreviewOffer(offer);
+    if ((allowPricing && onLoadOfferPricing) || (allowMargins && onLoadOfferMargins)) {
+      void hydrateOfferRecord(offer).then((hydrated) => {
+        setPreviewOffer((prev) => (prev && prev.id === offer.id ? hydrated : prev));
+      });
+    }
+  };
+
   const openEditOfferEditor = (
     offer: SalesOffer,
     initialMode: 'form' | 'split' | 'preview' = 'form'
   ) => {
     const resolvedCompanyId =
       offer.companyId || resolveCompanyIdByName(offer.clientName, companies) || '';
+    const safeMode =
+      !canEditOffers && initialMode === 'form' ? 'preview' : initialMode;
     setEditingOfferId(offer.id);
     setForm({
       refNumber: offer.refNumber,
@@ -332,6 +380,8 @@ export function SalesOffersView({
       documentDate: offer.documentDate,
       validDays: offer.validDays,
       status: offer.status,
+      pricingStatus: offer.pricingStatus,
+      pricingStatusNote: offer.pricingStatusNote,
       companyId: resolvedCompanyId || undefined,
       clientName: offer.clientName,
       clientDetails: offer.clientDetails,
@@ -341,22 +391,57 @@ export function SalesOffersView({
       systemName: offer.systemName,
       manufacturerCountry: offer.manufacturerCountry,
       preparedBy: offer.preparedBy,
-      installationMaterialsNet: offer.installationMaterialsNet,
-      cablingWorkNet: offer.cablingWorkNet,
-      mountingWorkNet: offer.mountingWorkNet,
-      commissioningWorkNet: offer.commissioningWorkNet,
-      trainingNet: offer.trainingNet,
-      designDocsNet: offer.designDocsNet,
-      asBuiltDocsNet: offer.asBuiltDocsNet,
-      equipmentItems: (offer.equipmentItems || []).map((i) => ({ ...i })),
+      installationMaterialsNet: allowPricing ? offer.installationMaterialsNet : 0,
+      cablingWorkNet: allowPricing ? offer.cablingWorkNet : 0,
+      mountingWorkNet: allowPricing ? offer.mountingWorkNet : 0,
+      commissioningWorkNet: allowPricing ? offer.commissioningWorkNet : 0,
+      trainingNet: allowPricing ? offer.trainingNet : 0,
+      designDocsNet: allowPricing ? offer.designDocsNet : 0,
+      asBuiltDocsNet: allowPricing ? offer.asBuiltDocsNet : 0,
+      equipmentItems: (offer.equipmentItems || []).map((i) => ({
+        ...i,
+        unitPriceNet: allowPricing ? i.unitPriceNet : 0,
+        purchasePriceNet: allowMargins ? i.purchasePriceNet : undefined,
+      })),
       commercialTerms: offer.commercialTerms,
       internalNotes: offer.internalNotes,
     });
     setEditorSelectedCompanyId(resolvedCompanyId);
     setEditorSelectedSiteId('');
     setAiFeedback(null);
-    setEditorMode(initialMode);
+    setEditorMode(safeMode);
     setEditorOpen(true);
+
+    if ((allowPricing && onLoadOfferPricing) || (allowMargins && onLoadOfferMargins)) {
+      void hydrateOfferRecord(offer).then((hydrated) => {
+        setForm((prev) => {
+          if (prev.refNumber !== offer.refNumber) return prev;
+          return {
+            ...prev,
+            pricingStatus: hydrated.pricingStatus ?? prev.pricingStatus,
+            pricingStatusNote: hydrated.pricingStatusNote ?? prev.pricingStatusNote,
+            installationMaterialsNet: allowPricing
+              ? hydrated.installationMaterialsNet
+              : 0,
+            cablingWorkNet: allowPricing ? hydrated.cablingWorkNet : 0,
+            mountingWorkNet: allowPricing ? hydrated.mountingWorkNet : 0,
+            commissioningWorkNet: allowPricing ? hydrated.commissioningWorkNet : 0,
+            trainingNet: allowPricing ? hydrated.trainingNet : 0,
+            designDocsNet: allowPricing ? hydrated.designDocsNet : 0,
+            asBuiltDocsNet: allowPricing ? hydrated.asBuiltDocsNet : 0,
+            equipmentItems: prev.equipmentItems.map((row) => {
+              const matchedHydrated = hydrated.equipmentItems.find((h) => h.id === row.id);
+              if (!matchedHydrated) return row;
+              return {
+                ...row,
+                unitPriceNet: allowPricing ? matchedHydrated.unitPriceNet : 0,
+                purchasePriceNet: allowMargins ? matchedHydrated.purchasePriceNet : undefined,
+              };
+            }),
+          };
+        });
+      });
+    }
   };
 
   const editingOfferObj = useMemo(
@@ -366,6 +451,9 @@ export function SalesOffersView({
   const isAcceptedLocked = Boolean(
     editingOfferObj && editingOfferObj.status === 'accepted' && !allowEditAccepted
   );
+  const canSaveActiveOffer = editingOfferId
+    ? canEditOffers && !isAcceptedLocked
+    : canCreateOffers;
 
   const editorTotals = useMemo(() => computeSalesOfferTotals(form), [form]);
 
@@ -467,7 +555,7 @@ export function SalesOffersView({
           description: catItem.description,
           symbol: catItem.symbol,
           quantity: 1,
-          unitPriceNet: catItem.unitPriceNet,
+          unitPriceNet: allowPricing ? catItem.unitPriceNet : 0,
         },
       ],
     }));
@@ -488,14 +576,14 @@ export function SalesOffersView({
 
   /**
    * When the sales rep types or picks a product symbol from the catalog autocomplete,
-   * automatically pull the unit price (if currently 0), full description (if empty), and category.
+   * automatically pull the unit price (if permitted & currently 0), full description (if empty), and category.
    */
   const handleSymbolChangeWithAutoPrice = (row: SalesOfferEquipmentItem, nextSymbol: string) => {
     const patch: Partial<SalesOfferEquipmentItem> = { symbol: nextSymbol };
     const matched = findMatchingCatalogItem({ symbol: nextSymbol, description: '' }, catalog);
 
     if (matched) {
-      if (!row.unitPriceNet || row.unitPriceNet <= 0) {
+      if (allowPricing && (!row.unitPriceNet || row.unitPriceNet <= 0)) {
         patch.unitPriceNet = roundMoney(matched.unitPriceNet);
       }
       if (!row.description.trim()) {
@@ -510,6 +598,7 @@ export function SalesOffersView({
   };
 
   const handleApplyCatalogPriceToRow = (rowId: string, matched: OfferCatalogItem) => {
+    if (!allowPricing) return;
     setForm((prev) => ({
       ...prev,
       equipmentItems: prev.equipmentItems.map((row) =>
@@ -528,6 +617,7 @@ export function SalesOffersView({
   };
 
   const handleSyncAllPricesFromCatalog = (overwriteExistingPrices = false) => {
+    if (!allowPricing) return;
     if (form.equipmentItems.length === 0) {
       onToast('Dodaj najpierw pozycje do zestawienia urządzeń.', 'error');
       return;
@@ -620,6 +710,7 @@ export function SalesOffersView({
   };
 
   const handleApplyPercentAdjustment = () => {
+    if (!allowPricing) return;
     const pct = Number(priceAdjustPct.replace(',', '.'));
     if (!Number.isFinite(pct) || pct === 0) {
       onToast('Wpisz wartość procentową (np. 15 dla +15% lub -5 dla rabatu 5%).', 'error');
@@ -654,23 +745,29 @@ export function SalesOffersView({
       overwriteExistingPrices: false,
       overwriteDescriptions: false,
     });
+    const sanitizedItems = synced.items.map((item) => ({
+      ...item,
+      unitPriceNet: allowPricing ? item.unitPriceNet : 0,
+    }));
     setForm((prev) => ({
       ...prev,
-      equipmentItems: [...prev.equipmentItems, ...synced.items].slice(0, 150),
+      equipmentItems: [...prev.equipmentItems, ...sanitizedItems].slice(0, 150),
     }));
     setPasteText('');
     setPasteModalOpen(false);
     onToast(
-      synced.pricedCount > 0
-        ? `Zaimportowano ${synced.items.length} poz. z Excela (automatycznie pobrano ${synced.pricedCount} cen z katalogu ADD).`
-        : `Zaimportowano ${synced.items.length} pozycji sprzętowych z Excela.`
+      allowPricing && synced.pricedCount > 0
+        ? `Zaimportowano ${sanitizedItems.length} poz. z Excela (automatycznie pobrano ${synced.pricedCount} cen z katalogu ADD).`
+        : `Zaimportowano ${sanitizedItems.length} pozycji sprzętowych z Excela.`
     );
   };
 
   const handleSaveOffer = async (switchToPreview = false) => {
-    if (isAcceptedLocked) {
+    if (!canSaveActiveOffer) {
       onToast(
-        'Zaakceptowana oferta jest zablokowana do edycji. Utwórz nową rewizję, aby wprowadzić zmiany.',
+        isAcceptedLocked
+          ? 'Zaakceptowana oferta jest zablokowana do edycji. Utwórz nową rewizję, aby wprowadzić zmiany.'
+          : 'Brak uprawnień do zapisu tej oferty.',
         'error'
       );
       return;
@@ -708,11 +805,15 @@ export function SalesOffersView({
   };
 
   const handleCreateRevisionFromOffer = async (offer: SalesOffer) => {
+    if (!canCreateOffers) {
+      onToast('Brak uprawnień do tworzenia nowej rewizji oferty.', 'error');
+      return;
+    }
     setBusyOfferId(offer.id);
     try {
-      const newId = await onDuplicateRevision(offer);
+      const hydrated = await hydrateOfferRecord(offer);
+      const newId = await onDuplicateRevision(hydrated);
       onToast(`Utworzono nową rewizję na bazie ${offer.refNumber}.`);
-      // Open newly created revision immediately if present, else open cloned data
       const nextRevNum = Math.min(99, (offer.revisionNumber || 1) + 1);
       const baseRef = offer.refNumber.replace(/_v\d+$/i, '');
       const resolvedCompanyId =
@@ -726,28 +827,34 @@ export function SalesOffersView({
         documentDate: new Date().toISOString().slice(0, 10),
         validDays: offer.validDays,
         status: 'draft',
+        pricingStatus: allowPricing ? hydrated.pricingStatus : 'pending_repricing',
+        pricingStatusNote: allowPricing
+          ? hydrated.pricingStatusNote
+          : 'Rewizja utworzona bez uprawnień do wyceny — wymaga uzupełnienia cen sprzedaży.',
         companyId: resolvedCompanyId || undefined,
-        clientName: offer.clientName,
-        clientDetails: offer.clientDetails,
-        clientEmail: offer.clientEmail,
-        siteName: offer.siteName,
-        installationType: offer.installationType,
-        systemName: offer.systemName,
-        manufacturerCountry: offer.manufacturerCountry,
-        preparedBy: offer.preparedBy || defaultEmployeeName,
-        installationMaterialsNet: offer.installationMaterialsNet,
-        cablingWorkNet: offer.cablingWorkNet,
-        mountingWorkNet: offer.mountingWorkNet,
-        commissioningWorkNet: offer.commissioningWorkNet,
-        trainingNet: offer.trainingNet,
-        designDocsNet: offer.designDocsNet,
-        asBuiltDocsNet: offer.asBuiltDocsNet,
-        equipmentItems: (offer.equipmentItems || []).map((i) => ({
+        clientName: hydrated.clientName,
+        clientDetails: hydrated.clientDetails,
+        clientEmail: hydrated.clientEmail,
+        siteName: hydrated.siteName,
+        installationType: hydrated.installationType,
+        systemName: hydrated.systemName,
+        manufacturerCountry: hydrated.manufacturerCountry,
+        preparedBy: hydrated.preparedBy || defaultEmployeeName,
+        installationMaterialsNet: allowPricing ? hydrated.installationMaterialsNet : 0,
+        cablingWorkNet: allowPricing ? hydrated.cablingWorkNet : 0,
+        mountingWorkNet: allowPricing ? hydrated.mountingWorkNet : 0,
+        commissioningWorkNet: allowPricing ? hydrated.commissioningWorkNet : 0,
+        trainingNet: allowPricing ? hydrated.trainingNet : 0,
+        designDocsNet: allowPricing ? hydrated.designDocsNet : 0,
+        asBuiltDocsNet: allowPricing ? hydrated.asBuiltDocsNet : 0,
+        equipmentItems: (hydrated.equipmentItems || []).map((i) => ({
           ...i,
           id: generateEquipmentRowId(),
+          unitPriceNet: allowPricing ? i.unitPriceNet : 0,
+          purchasePriceNet: allowMargins ? i.purchasePriceNet : undefined,
         })),
-        commercialTerms: offer.commercialTerms,
-        internalNotes: offer.internalNotes,
+        commercialTerms: hydrated.commercialTerms,
+        internalNotes: hydrated.internalNotes,
       });
       setEditorMode('form');
       setEditorOpen(true);
@@ -758,16 +865,36 @@ export function SalesOffersView({
     }
   };
 
-  const handleExportCsv = (offer: SalesOffer | SalesOfferFormData) => {
-    const totals = computeSalesOfferTotals(offer);
+  const handleExportCsv = async (offer: SalesOffer | SalesOfferFormData) => {
+    if (!canExportOffers) {
+      onToast('Brak uprawnień do eksportu ofert CSV.', 'error');
+      return;
+    }
+    if (offer.pricingStatus === 'pending_repricing') {
+      onToast('Przed eksportem przelicz ofertę', 'error');
+      return;
+    }
+    let resolvedSource: SalesOffer | SalesOfferFormData = offer;
+    if (allowPricing && onLoadOfferPricing && 'id' in offer && offer.id) {
+      const pricingDoc = await onLoadOfferPricing(offer.id);
+      resolvedSource = mergeOfferPrivateData(offer, pricingDoc, null, {
+        canViewPricing: true,
+        canViewMargins: false,
+      });
+    }
+    if (resolvedSource.pricingStatus === 'pending_repricing') {
+      onToast('Przed eksportem przelicz ofertę', 'error');
+      return;
+    }
+    const totals = computeSalesOfferTotals(resolvedSource);
     const fullOffer: SalesOffer = {
       id: 'export',
       ownerId: '',
-      equipmentTotalNet: totals.equipmentTotalNet,
-      totalNet: totals.totalNet,
-      ...offer,
+      equipmentTotalNet: allowPricing ? totals.equipmentTotalNet : 0,
+      totalNet: allowPricing ? totals.totalNet : 0,
+      ...resolvedSource,
     };
-    const csv = buildOfferCsvExport(fullOffer);
+    const csv = buildOfferCsvExport(fullOffer, { canViewPricing: allowPricing });
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -815,7 +942,7 @@ export function SalesOffersView({
       category: item.category,
       symbol: item.symbol,
       description: item.description,
-      unitPriceNet: item.unitPriceNet,
+      unitPriceNet: allowPricing ? item.unitPriceNet : 0,
       manufacturer: item.manufacturer,
     });
     setModalQuickText('');
@@ -824,6 +951,10 @@ export function SalesOffersView({
   };
 
   const handleSaveCatalogItem = async () => {
+    if (!canManageCatalog) {
+      onToast('Brak uprawnień do zarządzania katalogiem urządzeń.', 'error');
+      return;
+    }
     setSavingCatalog(true);
     try {
       if (editingCatalogId) {
@@ -887,7 +1018,7 @@ export function SalesOffersView({
           category: item.category || DEFAULT_OFFER_CATEGORIES[0],
           symbol: item.symbol || '',
           manufacturer: item.manufacturer || '',
-          unitPriceNet: roundMoney(item.unitPriceNet || 0),
+          unitPriceNet: allowPricing ? roundMoney(item.unitPriceNet || 0) : 0,
           description: item.description || '',
         }))
       );
@@ -932,7 +1063,7 @@ export function SalesOffersView({
           category: draft.category.trim() || DEFAULT_OFFER_CATEGORIES[0],
           symbol: draft.symbol.trim(),
           manufacturer: draft.manufacturer.trim(),
-          unitPriceNet: roundMoney(draft.unitPriceNet || 0),
+          unitPriceNet: allowPricing ? roundMoney(draft.unitPriceNet || 0) : 0,
           description: draft.description.trim(),
         });
       }
@@ -958,7 +1089,7 @@ export function SalesOffersView({
       category: draft.category || DEFAULT_OFFER_CATEGORIES[0],
       symbol: draft.symbol,
       manufacturer: draft.manufacturer,
-      unitPriceNet: roundMoney(draft.unitPriceNet || 0),
+      unitPriceNet: allowPricing ? roundMoney(draft.unitPriceNet || 0) : 0,
       description: draft.description,
     });
     setModalQuickText('');
@@ -987,7 +1118,10 @@ export function SalesOffersView({
         category: first.category || prev.category,
         symbol: first.symbol || prev.symbol,
         manufacturer: first.manufacturer || prev.manufacturer,
-        unitPriceNet: first.unitPriceNet > 0 ? roundMoney(first.unitPriceNet) : prev.unitPriceNet,
+        unitPriceNet:
+          allowPricing && first.unitPriceNet > 0
+            ? roundMoney(first.unitPriceNet)
+            : prev.unitPriceNet,
         description: first.description || prev.description,
       }));
       onToast(`Uzupełniono formularz na podstawie opisu (${first.symbol || 'urządzenie'}).`);
@@ -1019,18 +1153,23 @@ export function SalesOffersView({
         symbol: item.symbol || '',
         description: item.description || item.symbol || 'Urządzenie',
         quantity: Math.max(1, Math.round(item.quantity || 1)),
-        unitPriceNet: roundMoney(item.unitPriceNet || 0),
+        unitPriceNet: allowPricing ? roundMoney(item.unitPriceNet || 0) : 0,
       }));
 
-      // If any recognized item matches ADD catalog and lacked a price, auto-fill from catalog
+      // If any recognized item matches ADD catalog and lacked a price, auto-fill from catalog (only if pricing allowed)
       const synced = syncEquipmentWithCatalog(draftRows, catalog, {
         overwriteExistingPrices: false,
         overwriteDescriptions: false,
       });
 
+      const sanitizedDraftRows = synced.items.map((item) => ({
+        ...item,
+        unitPriceNet: allowPricing ? item.unitPriceNet : 0,
+      }));
+
       setForm((prev) => ({
         ...prev,
-        equipmentItems: [...prev.equipmentItems, ...synced.items],
+        equipmentItems: [...prev.equipmentItems, ...sanitizedDraftRows],
       }));
 
       let savedToCatalogCount = 0;
@@ -1241,7 +1380,7 @@ export function SalesOffersView({
             category: c.category,
             symbol: c.symbol,
             description: c.description,
-            unitPriceNet: c.unitPriceNet,
+            unitPriceNet: allowPricing ? c.unitPriceNet : 0,
             manufacturer: c.manufacturer,
           })),
           companies: activeCompanies.map((c) => ({
@@ -1282,8 +1421,8 @@ export function SalesOffersView({
           symbol: item.symbol || '',
           description: item.description || 'Urządzenie',
           quantity: Math.max(1, Math.round(Number(item.quantity) || 1)),
-          unitPriceNet: roundMoney(Number(item.unitPriceNet) || 0),
-          ...(item.purchasePriceNet && item.purchasePriceNet > 0
+          unitPriceNet: allowPricing ? roundMoney(Number(item.unitPriceNet) || 0) : 0,
+          ...(allowMargins && item.purchasePriceNet && item.purchasePriceNet > 0
             ? { purchasePriceNet: roundMoney(item.purchasePriceNet) }
             : {}),
         })
@@ -1294,7 +1433,10 @@ export function SalesOffersView({
         overwriteExistingPrices: false,
         overwriteDescriptions: false,
       });
-      const parsedEquipment = catalogSyncedAi.items;
+      const parsedEquipment = catalogSyncedAi.items.map((item) => ({
+        ...item,
+        unitPriceNet: allowPricing ? item.unitPriceNet : 0,
+      }));
 
       const resolvedAiClientName =
         parsed.clientName || selectedCompany?.companyName || baseForm.clientName;
@@ -1326,27 +1468,33 @@ export function SalesOffersView({
         manufacturerCountry: parsed.manufacturerCountry || baseForm.manufacturerCountry,
         preparedBy: parsed.preparedBy || baseForm.preparedBy || defaultEmployeeName,
         installationMaterialsNet:
-          parsed.installationMaterialsNet > 0
+          allowPricing && parsed.installationMaterialsNet > 0
             ? roundMoney(parsed.installationMaterialsNet)
             : baseForm.installationMaterialsNet,
         cablingWorkNet:
-          parsed.cablingWorkNet > 0
+          allowPricing && parsed.cablingWorkNet > 0
             ? roundMoney(parsed.cablingWorkNet)
             : baseForm.cablingWorkNet,
         mountingWorkNet:
-          parsed.mountingWorkNet > 0
+          allowPricing && parsed.mountingWorkNet > 0
             ? roundMoney(parsed.mountingWorkNet)
             : baseForm.mountingWorkNet,
         commissioningWorkNet:
-          parsed.commissioningWorkNet > 0
+          allowPricing && parsed.commissioningWorkNet > 0
             ? roundMoney(parsed.commissioningWorkNet)
             : baseForm.commissioningWorkNet,
         trainingNet:
-          parsed.trainingNet > 0 ? roundMoney(parsed.trainingNet) : baseForm.trainingNet,
+          allowPricing && parsed.trainingNet > 0
+            ? roundMoney(parsed.trainingNet)
+            : baseForm.trainingNet,
         designDocsNet:
-          parsed.designDocsNet > 0 ? roundMoney(parsed.designDocsNet) : baseForm.designDocsNet,
+          allowPricing && parsed.designDocsNet > 0
+            ? roundMoney(parsed.designDocsNet)
+            : baseForm.designDocsNet,
         asBuiltDocsNet:
-          parsed.asBuiltDocsNet > 0 ? roundMoney(parsed.asBuiltDocsNet) : baseForm.asBuiltDocsNet,
+          allowPricing && parsed.asBuiltDocsNet > 0
+            ? roundMoney(parsed.asBuiltDocsNet)
+            : baseForm.asBuiltDocsNet,
         commercialTerms: parsed.commercialTerms || baseForm.commercialTerms,
         equipmentItems:
           parsedEquipment.length > 0 ? parsedEquipment : baseForm.equipmentItems,
@@ -1573,11 +1721,17 @@ export function SalesOffersView({
   // RENDER 1: OFFER BUILDER / LIVE PREVIEW WORKSPACE
   // ============================================================================
   if (editorOpen) {
+    const activePricingPending = Boolean(
+      (form.pricingStatus ?? editingOfferObj?.pricingStatus) === 'pending_repricing'
+    );
+    const activePricingNote =
+      form.pricingStatusNote ?? editingOfferObj?.pricingStatusNote;
+    const commercialOutputBlocked = !allowPricing || activePricingPending;
     const activeOfferObj: SalesOffer = {
       id: editingOfferId || 'draft',
       ownerId: '',
-      equipmentTotalNet: editorTotals.equipmentTotalNet,
-      totalNet: editorTotals.totalNet,
+      equipmentTotalNet: allowPricing ? editorTotals.equipmentTotalNet : 0,
+      totalNet: allowPricing ? editorTotals.totalNet : 0,
       ...form,
     };
 
@@ -1599,24 +1753,35 @@ export function SalesOffersView({
                 {editingOfferId ? `Edycja oferty ${form.refNumber}` : `Nowa oferta ${form.refNumber}`}
               </h2>
               <p className="text-xs text-[#6B7280] font-mono tabular-nums">
-                Netto: <strong className="text-[#1D1E20]">{formatOfferPln(editorTotals.totalNet)}</strong>
-                {' · '}
-                Brutto: {formatOfferPln(editorTotals.totalGross)}
-                {' · '}
+                {allowPricing ? (
+                  <>
+                    Netto:{' '}
+                    <strong className="text-[#1D1E20]">
+                      {formatOfferPln(editorTotals.totalNet)}
+                    </strong>
+                    {' · '}
+                    Brutto: {formatOfferPln(editorTotals.totalGross)}
+                    {' · '}
+                  </>
+                ) : (
+                  <>Tryb techniczny (ceny ukryte) · </>
+                )}
                 Pozycji: {form.equipmentItems.length} ({editorTotals.totalUnitsCount} szt.)
               </p>
             </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={openAiSingleFieldModal}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#1D1E20] bg-[#FAFAFB] border border-[#D4D6DA] hover:border-[#E22322] hover:text-[#E22322] rounded-md transition-colors cursor-pointer whitespace-nowrap"
-            >
-              <Sparkles className="w-3.5 h-3.5 text-[#E22322]" />
-              Wklej w 1 pole (AI → PDF)
-            </button>
+            {canSaveActiveOffer && (
+              <button
+                type="button"
+                onClick={openAiSingleFieldModal}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#1D1E20] bg-[#FAFAFB] border border-[#D4D6DA] hover:border-[#E22322] hover:text-[#E22322] rounded-md transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <Sparkles className="w-3.5 h-3.5 text-[#E22322]" />
+                Wklej w 1 pole (AI → PDF)
+              </button>
+            )}
 
             {/* Mode Switcher: Editor | Split Live PDF | Full A4 Preview */}
             <div className="inline-flex items-center p-0.5 bg-[#F6F6F7] border border-[#E4E5E7] rounded-md">
@@ -1666,20 +1831,32 @@ export function SalesOffersView({
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-[#1D1E20] hover:bg-[#333333] rounded-md transition-colors cursor-pointer whitespace-nowrap"
                 >
                   <Printer className="w-3.5 h-3.5" />
-                  Drukuj / Zapisz PDF
+                  {commercialOutputBlocked
+                    ? 'Drukuj specyfikację techniczną (PDF)'
+                    : 'Drukuj / Zapisz PDF'}
                 </button>
+                {canExportOffers && (
+                  <button
+                    type="button"
+                    onClick={() => void handleExportCsv(form)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#333333] bg-white border border-[#D4D6DA] hover:bg-[#F6F6F7] rounded-md transition-colors cursor-pointer whitespace-nowrap"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    CSV
+                  </button>
+                )}
                 <button
                   type="button"
-                  onClick={() => handleExportCsv(form)}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#333333] bg-white border border-[#D4D6DA] hover:bg-[#F6F6F7] rounded-md transition-colors cursor-pointer whitespace-nowrap"
-                >
-                  <Download className="w-3.5 h-3.5" />
-                  CSV
-                </button>
-                <button
-                  type="button"
+                  disabled={commercialOutputBlocked}
+                  title={
+                    !allowPricing
+                      ? 'Wysyłka oferty handlowej wymaga uprawnienia do cen sprzedaży (finance.offers_pricing)'
+                      : activePricingPending
+                        ? 'Oferta wymaga ponownej wyceny po zmianie zakresu (pending_repricing)'
+                        : undefined
+                  }
                   onClick={() => onSendOfferEmail(activeOfferObj)}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#333333] bg-white border border-[#D4D6DA] hover:bg-[#F6F6F7] rounded-md transition-colors cursor-pointer whitespace-nowrap"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#333333] bg-white border border-[#D4D6DA] hover:bg-[#F6F6F7] disabled:opacity-45 disabled:cursor-not-allowed rounded-md transition-colors cursor-pointer whitespace-nowrap"
                 >
                   <Mail className="w-3.5 h-3.5" />
                   Gmail
@@ -1689,20 +1866,43 @@ export function SalesOffersView({
 
             <button
               type="button"
-              disabled={saving || isAcceptedLocked}
+              disabled={saving || !canSaveActiveOffer}
               title={
                 isAcceptedLocked
                   ? 'Brak uprawnień do edycji zaakceptowanej oferty — utwórz nową rewizję'
-                  : undefined
+                  : !canSaveActiveOffer
+                    ? 'Brak uprawnień do zapisu zmian w ofercie'
+                    : undefined
               }
               onClick={() => handleSaveOffer(false)}
               className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-white bg-[#E22322] hover:bg-[#C61D1C] disabled:opacity-50 rounded-md transition-colors cursor-pointer whitespace-nowrap"
             >
               <Save className="w-3.5 h-3.5" />
-              {saving ? 'Zapisywanie...' : isAcceptedLocked ? 'Zablokowana (zaakceptowana)' : 'Zapisz ofertę'}
+              {saving
+                ? 'Zapisywanie...'
+                : isAcceptedLocked
+                  ? 'Zablokowana (zaakceptowana)'
+                  : !canSaveActiveOffer
+                    ? 'Tylko do odczytu'
+                    : 'Zapisz ofertę'}
             </button>
           </div>
         </div>
+
+        {activePricingPending && (
+          <div className="no-print bg-amber-50 border border-amber-300 rounded-lg px-5 py-3 text-xs text-amber-950 flex items-start gap-2.5">
+            <AlertCircle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+            <div>
+              <p className="font-semibold">
+                Wymaga wyceny (pending_repricing) — dokument PDF działa w trybie specyfikacji technicznej bez kwot handlowych
+              </p>
+              <p className="text-amber-900 mt-0.5">
+                {activePricingNote ||
+                  'Zakres lub ilości zostały zmienione bez uprawnienia do wyceny. Osoba z uprawnieniem finance.offers_pricing musi zweryfikować ceny i zapisać ofertę, aby odblokować handlowy PDF oraz wysyłkę Gmail.'}
+              </p>
+            </div>
+          </div>
+        )}
 
         {isAcceptedLocked && editingOfferObj && (
           <div className="no-print bg-amber-50 border border-amber-200 rounded-lg px-5 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-amber-900">
@@ -1711,18 +1911,20 @@ export function SalesOffersView({
                 Oferta {editingOfferObj.refNumber} ma status „Zaakceptowana” — bezpośredni zapis zmian jest zablokowany.
               </p>
               <p className="text-amber-800 mt-0.5">
-                Możesz pobrać PDF/CSV, wysłać e-mail albo utworzyć nową rewizję (wersję roboczą) do dalszych zmian.
+                Możesz pobrać dokument lub utworzyć nową rewizję (wersję roboczą) do dalszych zmian.
               </p>
             </div>
-            <button
-              type="button"
-              disabled={busyOfferId === editingOfferObj.id}
-              onClick={() => handleCreateRevisionFromOffer(editingOfferObj)}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-[#1D1E20] bg-white border border-amber-300 hover:bg-amber-100 rounded-md cursor-pointer whitespace-nowrap shrink-0"
-            >
-              <Copy className="w-3.5 h-3.5" />
-              Utwórz nową rewizję
-            </button>
+            {canCreateOffers && (
+              <button
+                type="button"
+                disabled={busyOfferId === editingOfferObj.id}
+                onClick={() => handleCreateRevisionFromOffer(editingOfferObj)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-[#1D1E20] bg-white border border-amber-300 hover:bg-amber-100 rounded-md cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <Copy className="w-3.5 h-3.5" />
+                Utwórz nową rewizję
+              </button>
+            )}
           </div>
         )}
 
@@ -1732,7 +1934,7 @@ export function SalesOffersView({
             <div className="space-y-1.5 min-w-0">
               <p className="font-semibold text-[#1D1E20] flex items-center gap-1.5">
                 <Sparkles className="w-3.5 h-3.5 text-[#E22322] shrink-0" />
-                Uzupełniono ofertę z opisu — sprawdź dopasowane pozycje i kwoty przed wydrukiem
+                Uzupełniono ofertę z opisu — sprawdź dopasowane pozycje przed wydrukiem
               </p>
               {aiFeedback.detectedSummary.length > 0 && (
                 <p className="text-[#4B5563]">
@@ -1776,24 +1978,36 @@ export function SalesOffersView({
           <div className="space-y-4">
             <div className="no-print bg-white border border-[#E4E5E7] rounded-lg px-5 py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
               <div className="text-[#4B5563]">
-                Podgląd 2-stronicowego dokumentu A4 dopasowanego do identyfikacji ADD Panel.
-                Kliknij <strong>Drukuj / Zapisz PDF</strong>, aby wygenerować plik dla klienta.
+                {commercialOutputBlocked ? (
+                  <>
+                    Podgląd dokumentu A4 w trybie <strong>specyfikacji technicznej</strong> (bez cen handlowych A–G).
+                  </>
+                ) : (
+                  <>
+                    Podgląd 2-stronicowego dokumentu A4 dopasowanego do identyfikacji ADD Panel.
+                    Kliknij <strong>Drukuj / Zapisz PDF</strong>, aby wygenerować plik dla klienta.
+                  </>
+                )}
               </div>
-              <label className="inline-flex items-center gap-2 text-[#374151] cursor-pointer select-none whitespace-nowrap">
-                <input
-                  type="checkbox"
-                  checked={showLineTotalsOnPrint}
-                  onChange={(e) => setShowLineTotalsOnPrint(e.target.checked)}
-                  className="rounded border-[#D4D6DA] accent-[#E22322]"
-                />
-                Pokaż kolumnę „Wartość” przy urządzeniach
-              </label>
+              {!commercialOutputBlocked && (
+                <label className="inline-flex items-center gap-2 text-[#374151] cursor-pointer select-none whitespace-nowrap">
+                  <input
+                    type="checkbox"
+                    checked={showLineTotalsOnPrint}
+                    onChange={(e) => setShowLineTotalsOnPrint(e.target.checked)}
+                    className="rounded border-[#D4D6DA] accent-[#E22322]"
+                  />
+                  Pokaż kolumnę „Wartość” przy urządzeniach
+                </label>
+              )}
             </div>
 
             <div className="offer-print-shell">
               <SalesOfferPrintDocument
                 offer={form}
                 showLineTotalsColumn={showLineTotalsOnPrint}
+                canViewPricing={allowPricing}
+                pricingPending={activePricingPending}
               />
             </div>
           </div>
@@ -2123,7 +2337,7 @@ export function SalesOffersView({
                     <Package className="w-3.5 h-3.5" />
                     Dodaj z katalogu ({catalog.length})
                   </button>
-                  {form.equipmentItems.length > 0 && catalog.length > 0 && (
+                  {allowPricing && form.equipmentItems.length > 0 && catalog.length > 0 && (
                     <button
                       type="button"
                       onClick={() => handleSyncAllPricesFromCatalog(false)}
@@ -2256,11 +2470,11 @@ export function SalesOffersView({
 
               {/* Helper Bar: Margin Toggle + Bulk % Price Adjustment */}
               <div className="px-6 py-2.5 bg-[#FAFAFB] border-b border-[#E4E5E7] flex flex-wrap items-center justify-between gap-3 text-xs">
-                {canViewMargins ? (
+                {allowMargins ? (
                   <label className="inline-flex items-center gap-2 text-[#374151] cursor-pointer select-none">
                     <input
                       type="checkbox"
-                      checked={showInternalMargin}
+                      checked={showInternalMarginEffective}
                       onChange={(e) => setShowInternalMargin(e.target.checked)}
                       className="rounded border-[#D4D6DA] accent-[#E22322]"
                     />
@@ -2268,32 +2482,38 @@ export function SalesOffersView({
                       Kalkulator marży (ceny zakupu netto — <strong>ukryte na wydruku klienta</strong>)
                     </span>
                   </label>
-                ) : (
+                ) : allowPricing ? (
                   <span className="text-[#6B7280]">
                     Ceny jednostkowe netto do wydruku oferty klienta
                   </span>
+                ) : (
+                  <span className="text-[#6B7280]">
+                    Specyfikacja techniczna urządzeń (ceny sprzedaży i marże ukryte w tym profilu)
+                  </span>
                 )}
 
-                <div className="flex items-center gap-2">
-                  <span className="text-[#6B7280] flex items-center gap-1">
-                    <Calculator className="w-3.5 h-3.5" />
-                    Zmień wszystkie ceny o (%):
-                  </span>
-                  <input
-                    type="text"
-                    value={priceAdjustPct}
-                    onChange={(e) => setPriceAdjustPct(e.target.value)}
-                    placeholder="np. 10 lub -5"
-                    className="w-24 px-2 py-1 text-xs font-mono bg-white border border-[#D4D6DA] rounded focus:outline-none focus:border-[#E22322]"
-                  />
-                  <button
-                    type="button"
-                    onClick={handleApplyPercentAdjustment}
-                    className="px-2.5 py-1 text-xs font-medium text-[#333333] bg-white border border-[#D4D6DA] hover:bg-[#F6F6F7] rounded transition-colors cursor-pointer whitespace-nowrap"
-                  >
-                    Zastosuj
-                  </button>
-                </div>
+                {allowPricing && (
+                  <div className="flex items-center gap-2">
+                    <span className="text-[#6B7280] flex items-center gap-1">
+                      <Calculator className="w-3.5 h-3.5" />
+                      Zmień wszystkie ceny o (%):
+                    </span>
+                    <input
+                      type="text"
+                      value={priceAdjustPct}
+                      onChange={(e) => setPriceAdjustPct(e.target.value)}
+                      placeholder="np. 10 lub -5"
+                      className="w-24 px-2 py-1 text-xs font-mono bg-white border border-[#D4D6DA] rounded focus:outline-none focus:border-[#E22322]"
+                    />
+                    <button
+                      type="button"
+                      onClick={handleApplyPercentAdjustment}
+                      className="px-2.5 py-1 text-xs font-medium text-[#333333] bg-white border border-[#D4D6DA] hover:bg-[#F6F6F7] rounded transition-colors cursor-pointer whitespace-nowrap"
+                    >
+                      Zastosuj
+                    </button>
+                  </div>
+                )}
               </div>
 
               {/* Inline Collapsible Catalog Quick Picker */}
@@ -2344,9 +2564,11 @@ export function SalesOffersView({
                             </p>
                           </div>
                           <div className="flex items-center gap-3 shrink-0">
-                            <span className="text-xs font-mono tabular-nums font-semibold text-[#1D1E20]">
-                              {formatOfferPln(item.unitPriceNet)}
-                            </span>
+                            {allowPricing && (
+                              <span className="text-xs font-mono tabular-nums font-semibold text-[#1D1E20]">
+                                {formatOfferPln(item.unitPriceNet)}
+                              </span>
+                            )}
                             <button
                               type="button"
                               onClick={() => handleAddFromCatalog(item)}
@@ -2402,20 +2624,26 @@ export function SalesOffersView({
                         <th className="py-2.5 px-2 min-w-[260px]">Opis produktu</th>
                         <th className="py-2.5 px-2 min-w-[140px]">Symbol</th>
                         <th className="py-2.5 px-2 w-20 text-right">Ilość</th>
-                        {showInternalMargin && (
+                        {showInternalMarginEffective && (
                           <th className="py-2.5 px-2 w-28 text-right text-amber-700">
                             Zakup netto
                           </th>
                         )}
-                        <th className="py-2.5 px-2 w-28 text-right">Cena netto (zł)</th>
-                        <th className="py-2.5 px-2 w-28 text-right">Wartość netto</th>
+                        {allowPricing && (
+                          <>
+                            <th className="py-2.5 px-2 w-28 text-right">Cena netto (zł)</th>
+                            <th className="py-2.5 px-2 w-28 text-right">Wartość netto</th>
+                          </>
+                        )}
                         <th className="py-2.5 pl-2 pr-4 w-28 text-right">Akcje</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-[#E4E5E7] align-top">
                       {form.equipmentItems.map((row, idx) => {
                         const lineTotal = roundMoney(row.quantity * row.unitPriceNet);
-                        const catalogMatch = findMatchingCatalogItem(row, catalog);
+                        const catalogMatch = allowPricing
+                          ? findMatchingCatalogItem(row, catalog)
+                          : undefined;
                         const catalogPriceDiffers =
                           Boolean(catalogMatch) &&
                           catalogMatch!.unitPriceNet > 0 &&
@@ -2459,7 +2687,7 @@ export function SalesOffersView({
                                 placeholder="DS-2CD... (autouzupełnianie)"
                                 className="w-full px-2.5 py-1.5 text-xs font-mono bg-white border border-[#D4D6DA] rounded focus:outline-none focus:border-[#E22322]"
                               />
-                              {catalogMatch && (
+                              {allowPricing && catalogMatch && (
                                 <p className="mt-1 text-[10.5px] text-[#6B7280] font-mono tabular-nums truncate">
                                   Katalog: {formatOfferPln(catalogMatch.unitPriceNet)}
                                 </p>
@@ -2479,7 +2707,7 @@ export function SalesOffersView({
                                 className="w-full px-2 py-1.5 text-xs font-mono tabular-nums text-right bg-white border border-[#D4D6DA] rounded focus:outline-none focus:border-[#E22322]"
                               />
                             </td>
-                            {showInternalMargin && (
+                            {showInternalMarginEffective && (
                               <td className="py-2 px-2">
                                 <input
                                   type="number"
@@ -2498,32 +2726,36 @@ export function SalesOffersView({
                                 />
                               </td>
                             )}
-                            <td className="py-2 px-2">
-                              <input
-                                type="number"
-                                min={0}
-                                step="0.01"
-                                value={row.unitPriceNet}
-                                onChange={(e) =>
-                                  handleUpdateEquipmentRow(row.id, {
-                                    unitPriceNet: roundMoney(Number(e.target.value) || 0),
-                                  })
-                                }
-                                className="w-full px-2 py-1.5 text-xs font-mono tabular-nums text-right bg-white border border-[#D4D6DA] rounded focus:outline-none focus:border-[#E22322]"
-                              />
-                              {catalogMatch && catalogPriceDiffers && (
-                                <button
-                                  type="button"
-                                  onClick={() => handleApplyCatalogPriceToRow(row.id, catalogMatch)}
-                                  className="mt-1 w-full text-right text-[10.5px] font-medium text-[#E22322] hover:text-[#B81918] cursor-pointer whitespace-nowrap"
-                                >
-                                  Pobierz {formatOfferPln(catalogMatch.unitPriceNet, false)}
-                                </button>
-                              )}
-                            </td>
-                            <td className="py-2.5 px-2 text-right text-xs font-mono tabular-nums font-semibold text-[#1D1E20] whitespace-nowrap">
-                              {formatOfferPln(lineTotal)}
-                            </td>
+                            {allowPricing && (
+                              <>
+                                <td className="py-2 px-2">
+                                  <input
+                                    type="number"
+                                    min={0}
+                                    step="0.01"
+                                    value={row.unitPriceNet}
+                                    onChange={(e) =>
+                                      handleUpdateEquipmentRow(row.id, {
+                                        unitPriceNet: roundMoney(Number(e.target.value) || 0),
+                                      })
+                                    }
+                                    className="w-full px-2 py-1.5 text-xs font-mono tabular-nums text-right bg-white border border-[#D4D6DA] rounded focus:outline-none focus:border-[#E22322]"
+                                  />
+                                  {catalogMatch && catalogPriceDiffers && (
+                                    <button
+                                      type="button"
+                                      onClick={() => handleApplyCatalogPriceToRow(row.id, catalogMatch)}
+                                      className="mt-1 w-full text-right text-[10.5px] font-medium text-[#E22322] hover:text-[#B81918] cursor-pointer whitespace-nowrap"
+                                    >
+                                      Pobierz {formatOfferPln(catalogMatch.unitPriceNet, false)}
+                                    </button>
+                                  )}
+                                </td>
+                                <td className="py-2.5 px-2 text-right text-xs font-mono tabular-nums font-semibold text-[#1D1E20] whitespace-nowrap">
+                                  {formatOfferPln(lineTotal)}
+                                </td>
+                              </>
+                            )}
                             <td className="py-2 pl-2 pr-4">
                               <div className="flex items-center justify-end gap-1">
                                 <button
@@ -2552,14 +2784,16 @@ export function SalesOffersView({
                                 >
                                   <Copy className="w-3.5 h-3.5" />
                                 </button>
-                                <button
-                                  type="button"
-                                  title="Zapisz urządzenie w katalogu ADD"
-                                  onClick={() => handleSaveRowToCatalog(row)}
-                                  className="p-1 text-[#6B7280] hover:text-emerald-700 cursor-pointer"
-                                >
-                                  <BookmarkPlus className="w-3.5 h-3.5" />
-                                </button>
+                                {canManageCatalog && (
+                                  <button
+                                    type="button"
+                                    title="Zapisz urządzenie w katalogu ADD"
+                                    onClick={() => handleSaveRowToCatalog(row)}
+                                    className="p-1 text-[#6B7280] hover:text-emerald-700 cursor-pointer"
+                                  >
+                                    <BookmarkPlus className="w-3.5 h-3.5" />
+                                  </button>
+                                )}
                                 <button
                                   type="button"
                                   title="Usuń pozycję"
@@ -2585,7 +2819,11 @@ export function SalesOffersView({
                       <option
                         key={catItem.id}
                         value={catItem.symbol}
-                        label={`${catItem.category} · ${formatOfferPln(catItem.unitPriceNet)}`}
+                        label={
+                          allowPricing
+                            ? `${catItem.category} · ${formatOfferPln(catItem.unitPriceNet)}`
+                            : catItem.category
+                        }
                       />
                     ))}
                   </datalist>
@@ -2598,33 +2836,40 @@ export function SalesOffersView({
                   <span className="text-[#4B5563]">
                     Razem sztuk: <strong className="text-[#1D1E20]">{editorTotals.totalUnitsCount}</strong>
                   </span>
-                  {showInternalMargin && editorTotals.equipmentMarginPct !== null && (
+                  {showInternalMarginEffective && editorTotals.hasAnyPurchaseCost && (
                     <>
                       <span className="text-[#D1D5DB]">·</span>
                       <span className="text-amber-700">
                         Koszt zakupu: {formatOfferPln(editorTotals.equipmentPurchaseTotal)}
                       </span>
-                      <span className="text-[#D1D5DB]">·</span>
-                      <span
-                        className={
-                          editorTotals.equipmentMarginNet >= 0
-                            ? 'text-emerald-700 font-semibold'
-                            : 'text-[#E22322] font-semibold'
-                        }
-                      >
-                        Marża na sprzęcie: {formatOfferPln(editorTotals.equipmentMarginNet)} (
-                        {editorTotals.equipmentMarginPct}%)
-                      </span>
+                      {allowComputedMargin && editorTotals.equipmentMarginPct !== null && (
+                        <>
+                          <span className="text-[#D1D5DB]">·</span>
+                          <span
+                            className={
+                              editorTotals.equipmentMarginNet >= 0
+                                ? 'text-emerald-700 font-semibold'
+                                : 'text-[#E22322] font-semibold'
+                            }
+                          >
+                            Marża na sprzęcie: {formatOfferPln(editorTotals.equipmentMarginNet)} (
+                            {editorTotals.equipmentMarginPct}%)
+                          </span>
+                        </>
+                      )}
                     </>
                   )}
                 </div>
-                <div className="font-mono tabular-nums font-bold text-sm text-[#1D1E20]">
-                  Sekcja B (Urządzenia): {formatOfferPln(editorTotals.equipmentTotalNet)}
-                </div>
+                {allowPricing && (
+                  <div className="font-mono tabular-nums font-bold text-sm text-[#1D1E20]">
+                    Sekcja B (Urządzenia): {formatOfferPln(editorTotals.equipmentTotalNet)}
+                  </div>
+                )}
               </div>
             </section>
 
             {/* Section 3: Cost Summary A–G (Page 1) */}
+            {allowPricing ? (
             <section className="bg-white border border-[#E4E5E7] rounded-lg p-6 space-y-4">
               <div className="pb-3 border-b border-[#E4E5E7]">
                 <h3 className="font-display text-sm font-bold text-[#1D1E20]">
@@ -2837,6 +3082,17 @@ export function SalesOffersView({
                 </div>
               </div>
             </section>
+            ) : (
+              <section className="bg-[#FAFAFB] border border-[#E4E5E7] rounded-lg p-5 text-xs text-[#4B5563]">
+                <p className="font-semibold text-[#1D1E20]">
+                  3. Zestawienie finansowe (Sekcje A–G) — ukryte
+                </p>
+                <p className="mt-1 leading-relaxed">
+                  Twój profil nie posiada uprawnienia do cen sprzedaży (<span className="font-mono">finance.offers_pricing</span>).
+                  Dotychczasowe kwoty A–G oraz ceny urządzeń w bazie zostają bezpiecznie zachowane. Jeśli zmienisz zakres pozycji lub ilości i zapiszesz ofertę, otrzyma ona status <span className="font-mono">pending_repricing</span> („Wymaga wyceny”).
+                </p>
+              </section>
+            )}
 
             {/* Section 4: Commercial Terms & Internal Notes */}
             <section className="bg-white border border-[#E4E5E7] rounded-lg p-6 grid grid-cols-1 lg:grid-cols-2 gap-5">
@@ -2876,16 +3132,16 @@ export function SalesOffersView({
               </button>
               <button
                 type="button"
-                disabled={saving}
+                disabled={saving || !canSaveActiveOffer}
                 onClick={() => handleSaveOffer(true)}
-                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-[#1D1E20] bg-white border border-[#1D1E20] hover:bg-[#F6F6F7] rounded-md cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-[#1D1E20] bg-white border border-[#1D1E20] hover:bg-[#F6F6F7] disabled:opacity-50 rounded-md cursor-pointer"
               >
                 <Eye className="w-3.5 h-3.5" />
                 Zapisz i pokaż podgląd A4 / PDF
               </button>
               <button
                 type="button"
-                disabled={saving}
+                disabled={saving || !canSaveActiveOffer}
                 onClick={() => handleSaveOffer(false)}
                 className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-[#E22322] hover:bg-[#C61D1C] disabled:opacity-60 rounded-md cursor-pointer"
               >
@@ -2899,7 +3155,9 @@ export function SalesOffersView({
           {editorMode === 'split' && (
             <aside className="hidden xl:block print:block sticky top-20 print:static space-y-3 offer-print-shell">
               <div className="no-print bg-white border border-[#E4E5E7] rounded-lg px-4 py-2.5 flex items-center justify-between gap-2 text-xs">
-                <span className="font-semibold text-[#1D1E20]">Podgląd PDF A4 na żywo</span>
+                <span className="font-semibold text-[#1D1E20]">
+                  {commercialOutputBlocked ? 'Podgląd specyfikacji A4' : 'Podgląd PDF A4 na żywo'}
+                </span>
                 <div className="flex items-center gap-2">
                   <button
                     type="button"
@@ -2914,7 +3172,7 @@ export function SalesOffersView({
                     className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-white bg-[#1D1E20] hover:bg-[#333333] rounded cursor-pointer whitespace-nowrap"
                   >
                     <Printer className="w-3 h-3" />
-                    Drukuj PDF
+                    {commercialOutputBlocked ? 'Drukuj specyfikację' : 'Drukuj PDF'}
                   </button>
                 </div>
               </div>
@@ -2922,6 +3180,8 @@ export function SalesOffersView({
                 <SalesOfferPrintDocument
                   offer={form}
                   showLineTotalsColumn={showLineTotalsOnPrint}
+                  canViewPricing={allowPricing}
+                  pricingPending={activePricingPending}
                   compact
                 />
               </div>
@@ -3232,23 +3492,40 @@ export function SalesOffersView({
                           className="w-full px-2.5 py-1.5 text-xs bg-white border border-[#D4D6DA] rounded focus:outline-none focus:border-[#E22322]"
                         />
                       </div>
-                      <div>
-                        <label className="block text-[11px] font-medium text-[#4B5563] mb-1">
-                          Cena bazowa netto (zł)
-                        </label>
-                        <div className="flex items-center gap-1.5">
-                          <input
-                            type="number"
-                            min={0}
-                            step="0.01"
-                            value={draft.unitPriceNet}
-                            onChange={(e) =>
-                              handleUpdateQuickCatalogDraft(draft.draftId, {
-                                unitPriceNet: roundMoney(Number(e.target.value) || 0),
-                              })
-                            }
-                            className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums text-right bg-white border border-[#D4D6DA] rounded focus:outline-none focus:border-[#E22322]"
-                          />
+                      {allowPricing ? (
+                        <div>
+                          <label className="block text-[11px] font-medium text-[#4B5563] mb-1">
+                            Cena bazowa netto (zł)
+                          </label>
+                          <div className="flex items-center gap-1.5">
+                            <input
+                              type="number"
+                              min={0}
+                              step="0.01"
+                              value={draft.unitPriceNet}
+                              onChange={(e) =>
+                                handleUpdateQuickCatalogDraft(draft.draftId, {
+                                  unitPriceNet: roundMoney(Number(e.target.value) || 0),
+                                })
+                              }
+                              className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums text-right bg-white border border-[#D4D6DA] rounded focus:outline-none focus:border-[#E22322]"
+                            />
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setQuickCatalogDrafts((prev) =>
+                                  prev.filter((d) => d.draftId !== draft.draftId)
+                                )
+                              }
+                              className="p-1.5 text-[#6B7280] hover:text-[#E22322] border border-[#E4E5E7] bg-white rounded cursor-pointer"
+                              title="Usuń z listy"
+                            >
+                              <X className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </div>
+                      ) : (
+                        <div className="flex items-end justify-end">
                           <button
                             type="button"
                             onClick={() =>
@@ -3256,13 +3533,14 @@ export function SalesOffersView({
                                 prev.filter((d) => d.draftId !== draft.draftId)
                               )
                             }
-                            className="p-1.5 text-[#6B7280] hover:text-[#E22322] border border-[#E4E5E7] bg-white rounded cursor-pointer"
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs text-[#6B7280] hover:text-[#E22322] border border-[#E4E5E7] bg-white rounded cursor-pointer"
                             title="Usuń z listy"
                           >
                             <X className="w-3.5 h-3.5" />
+                            Usuń
                           </button>
                         </div>
-                      </div>
+                      )}
                     </div>
 
                     <div>
@@ -3353,9 +3631,11 @@ export function SalesOffersView({
                     className="flex items-center gap-2.5 shrink-0"
                     onClick={(e) => e.stopPropagation()}
                   >
-                    <span className="font-mono tabular-nums text-sm font-bold text-[#1D1E20] whitespace-nowrap">
-                      {formatOfferPln(item.unitPriceNet)}
-                    </span>
+                    {allowPricing && (
+                      <span className="font-mono tabular-nums text-sm font-bold text-[#1D1E20] whitespace-nowrap">
+                        {formatOfferPln(item.unitPriceNet)}
+                      </span>
+                    )}
                     <button
                       type="button"
                       onClick={() => setViewingCatalogItem(item)}
@@ -3451,20 +3731,22 @@ export function SalesOffersView({
               </div>
 
               <div className="flex-1 overflow-y-auto p-6 space-y-5">
-                <div className="grid grid-cols-2 gap-3">
-                  <div className="p-4 bg-[#FAFAFB] border border-[#E4E5E7] rounded-lg">
-                    <p className="text-xs text-[#525866]">Cena bazowa netto</p>
-                    <p className="font-mono tabular-nums text-lg font-bold text-[#1D1E20] mt-1">
-                      {formatOfferPln(viewingCatalogItem.unitPriceNet)}
-                    </p>
+                {allowPricing && (
+                  <div className="grid grid-cols-2 gap-3">
+                    <div className="p-4 bg-[#FAFAFB] border border-[#E4E5E7] rounded-lg">
+                      <p className="text-xs text-[#525866]">Cena bazowa netto</p>
+                      <p className="font-mono tabular-nums text-lg font-bold text-[#1D1E20] mt-1">
+                        {formatOfferPln(viewingCatalogItem.unitPriceNet)}
+                      </p>
+                    </div>
+                    <div className="p-4 bg-[#FAFAFB] border border-[#E4E5E7] rounded-lg">
+                      <p className="text-xs text-[#525866]">Cena bazowa brutto (23% VAT)</p>
+                      <p className="font-mono tabular-nums text-lg font-bold text-[#374151] mt-1">
+                        {formatOfferPln(roundMoney(viewingCatalogItem.unitPriceNet * 1.23))}
+                      </p>
+                    </div>
                   </div>
-                  <div className="p-4 bg-[#FAFAFB] border border-[#E4E5E7] rounded-lg">
-                    <p className="text-xs text-[#525866]">Cena bazowa brutto (23% VAT)</p>
-                    <p className="font-mono tabular-nums text-lg font-bold text-[#374151] mt-1">
-                      {formatOfferPln(roundMoney(viewingCatalogItem.unitPriceNet * 1.23))}
-                    </p>
-                  </div>
-                </div>
+                )}
 
                 <div>
                   <h4 className="text-xs font-semibold text-[#374151] uppercase tracking-wider mb-2">
@@ -3626,24 +3908,26 @@ export function SalesOffersView({
                     className="w-full px-3 py-2 text-sm bg-white border border-[#D4D6DA] rounded-md focus:outline-none focus:border-[#E22322]"
                   />
                 </div>
-                <div>
-                  <label className="block text-xs font-medium text-[#374151] mb-1">
-                    Cena bazowa netto (zł)
-                  </label>
-                  <input
-                    type="number"
-                    min={0}
-                    step="0.01"
-                    value={catalogForm.unitPriceNet}
-                    onChange={(e) =>
-                      setCatalogForm((p) => ({
-                        ...p,
-                        unitPriceNet: roundMoney(Number(e.target.value) || 0),
-                      }))
-                    }
-                    className="w-full px-3 py-2 text-sm font-mono tabular-nums text-right bg-white border border-[#D4D6DA] rounded-md focus:outline-none focus:border-[#E22322]"
-                  />
-                </div>
+                {allowPricing && (
+                  <div>
+                    <label className="block text-xs font-medium text-[#374151] mb-1">
+                      Cena bazowa netto (zł)
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      step="0.01"
+                      value={catalogForm.unitPriceNet}
+                      onChange={(e) =>
+                        setCatalogForm((p) => ({
+                          ...p,
+                          unitPriceNet: roundMoney(Number(e.target.value) || 0),
+                        }))
+                      }
+                      className="w-full px-3 py-2 text-sm font-mono tabular-nums text-right bg-white border border-[#D4D6DA] rounded-md focus:outline-none focus:border-[#E22322]"
+                    />
+                  </div>
+                )}
               </div>
 
               <div>
@@ -3702,14 +3986,16 @@ export function SalesOffersView({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={openAiSingleFieldModal}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-[#1D1E20] bg-white border border-[#D4D6DA] hover:border-[#1D1E20] hover:bg-[#F6F6F7] rounded-md transition-colors cursor-pointer whitespace-nowrap"
-            >
-              <Sparkles className="w-3.5 h-3.5 text-[#E22322]" />
-              Uzupełnij z 1 pola (AI → PDF)
-            </button>
+            {canCreateOffers && (
+              <button
+                type="button"
+                onClick={openAiSingleFieldModal}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-[#1D1E20] bg-white border border-[#D4D6DA] hover:border-[#1D1E20] hover:bg-[#F6F6F7] rounded-md transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <Sparkles className="w-3.5 h-3.5 text-[#E22322]" />
+                Uzupełnij z 1 pola (AI → PDF)
+              </button>
+            )}
           </div>
         </section>
 
@@ -3752,7 +4038,7 @@ export function SalesOffersView({
         <div className="bg-white border border-[#E4E5E7] rounded-lg p-5">
           <p className="text-xs text-[#6B7280]">Wartość ofert w toku (netto)</p>
           <p className="font-display text-2xl font-bold font-mono tabular-nums text-[#1D1E20] mt-2">
-            {loading ? '—' : formatOfferPln(kpi.pipelineNet, false)}
+            {loading ? '—' : allowPricing ? formatOfferPln(kpi.pipelineNet, false) : 'Ukryte'}
           </p>
           <p className="text-xs text-[#6B7280] mt-1.5 font-mono tabular-nums">
             Robocze: {kpi.draftCount} · Wysłane: {kpi.sentCount}
@@ -3762,7 +4048,7 @@ export function SalesOffersView({
         <div className="bg-white border border-[#E4E5E7] rounded-lg p-5">
           <p className="text-xs text-[#6B7280]">Zaakceptowane oferty (netto)</p>
           <p className="font-display text-2xl font-bold font-mono tabular-nums text-emerald-700 mt-2">
-            {loading ? '—' : formatOfferPln(kpi.acceptedNet, false)}
+            {loading ? '—' : allowPricing ? formatOfferPln(kpi.acceptedNet, false) : 'Ukryte'}
           </p>
           <p className="text-xs text-[#6B7280] mt-1.5 font-mono tabular-nums">
             Liczba wygranych: {kpi.acceptedCount}
@@ -3782,11 +4068,14 @@ export function SalesOffersView({
           <p className="font-display text-2xl font-bold font-mono tabular-nums text-[#1D1E20] mt-2">
             {loadingCatalog ? '—' : catalog.length}
           </p>
-          <p className="text-xs text-[#6B7280] mt-1.5">Gotowe opisy i ceny bazowe</p>
+          <p className="text-xs text-[#6B7280] mt-1.5">
+            {allowPricing ? 'Gotowe opisy i ceny bazowe' : 'Opisy techniczne urządzeń'}
+          </p>
         </div>
       </section>
 
       {/* Inline Single-Field Quick Composer (Loose brief -> Catalog prices -> Ready ADD PDF) */}
+      {canCreateOffers && (
       <section className="no-print bg-white border border-[#E4E5E7] rounded-lg p-5 space-y-4">
         <div className="flex flex-col md:flex-row md:items-start justify-between gap-3">
           <div>
@@ -3915,6 +4204,7 @@ export function SalesOffersView({
           </button>
         </div>
       </section>
+      )}
 
       {/* Main Offers List Card */}
       <section className="no-print bg-white border border-[#E4E5E7] rounded-lg overflow-hidden">
@@ -3979,41 +4269,47 @@ export function SalesOffersView({
               Utwórz pierwszą ofertę w nowym standardzie ADD lub wygeneruj przykładową ofertę CCTV
               Hikvision, aby zobaczyć gotowy wydruk PDF A4.
             </p>
-            <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
-              <button
-                type="button"
-                onClick={openAiSingleFieldModal}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-[#1D1E20] bg-white border border-[#D4D6DA] hover:bg-[#F6F6F7] rounded-md cursor-pointer"
-              >
-                <Sparkles className="w-3.5 h-3.5 text-[#E22322]" />
-                Uzupełnij z jednego pola (AI → PDF)
-              </button>
-              <button
-                type="button"
-                onClick={openNewOfferEditor}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-[#1D1E20] bg-white border border-[#D4D6DA] hover:bg-[#F6F6F7] rounded-md cursor-pointer"
-              >
-                <Plus className="w-3.5 h-3.5" />
-                Utwórz ręcznie
-              </button>
-              {offers.length === 0 && (
+            {canCreateOffers && (
+              <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
                 <button
                   type="button"
-                  disabled={seedingSample}
-                  onClick={handleSeedDemo}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-[#333333] bg-white border border-[#D4D6DA] hover:bg-[#F6F6F7] rounded-md cursor-pointer disabled:opacity-60"
+                  onClick={openAiSingleFieldModal}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-[#1D1E20] bg-white border border-[#D4D6DA] hover:bg-[#F6F6F7] rounded-md cursor-pointer"
                 >
-                  <Database className="w-3.5 h-3.5" />
-                  {seedingSample ? 'Tworzenie...' : 'Załaduj przykładową ofertę CCTV'}
+                  <Sparkles className="w-3.5 h-3.5 text-[#E22322]" />
+                  Uzupełnij z jednego pola (AI → PDF)
                 </button>
-              )}
-            </div>
+                <button
+                  type="button"
+                  onClick={openNewOfferEditor}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-[#1D1E20] bg-white border border-[#D4D6DA] hover:bg-[#F6F6F7] rounded-md cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  Utwórz ręcznie
+                </button>
+                {offers.length === 0 && (
+                  <button
+                    type="button"
+                    disabled={seedingSample}
+                    onClick={handleSeedDemo}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-[#333333] bg-white border border-[#D4D6DA] hover:bg-[#F6F6F7] rounded-md cursor-pointer disabled:opacity-60"
+                  >
+                    <Database className="w-3.5 h-3.5" />
+                    {seedingSample ? 'Tworzenie...' : 'Załaduj przykładową ofertę CCTV'}
+                  </button>
+                )}
+              </div>
+            )}
           </div>
         ) : (
           <div className="divide-y divide-[#E4E5E7]">
             {filteredOffers.map((offer) => {
               const statusMeta = getOfferStatusMeta(offer.status);
               const isBusy = busyOfferId === offer.id;
+              const isPendingRepricing = offer.pricingStatus === 'pending_repricing';
+              const rowCanEdit =
+                canEditOffers && !(offer.status === 'accepted' && !allowEditAccepted);
+              const rowCommercialBlocked = !allowPricing || isPendingRepricing;
               return (
                 <div
                   key={offer.id}
@@ -4024,7 +4320,7 @@ export function SalesOffersView({
                     onClick={() =>
                       openEditOfferEditor(
                         offer,
-                        offer.status === 'accepted' && !allowEditAccepted ? 'preview' : 'form'
+                        rowCanEdit ? 'form' : 'preview'
                       )
                     }
                   >
@@ -4036,6 +4332,11 @@ export function SalesOffersView({
                       <span className={`font-semibold whitespace-nowrap ${statusMeta.textClass}`}>
                         {statusMeta.label}
                       </span>
+                      {isPendingRepricing && (
+                        <span className="inline-flex items-center px-1.5 py-0.5 text-[10px] font-semibold bg-amber-100 text-amber-900 rounded whitespace-nowrap">
+                          Wymaga wyceny
+                        </span>
+                      )}
                       <span className="text-[#9CA3AF]">·</span>
                       <span className="font-mono tabular-nums text-[#525866] whitespace-nowrap">
                         {offer.documentDate}
@@ -4060,22 +4361,32 @@ export function SalesOffersView({
 
                   <div className="flex flex-wrap items-center justify-between xl:justify-end gap-3 shrink-0">
                     {/* Value & inline status */}
-                    <div className="text-left xl:text-right mr-1">
-                      <p className="font-mono tabular-nums text-sm font-bold text-[#1D1E20] whitespace-nowrap">
-                        {formatOfferPln(offer.totalNet)}
-                      </p>
-                      <p className="font-mono tabular-nums text-[11px] text-[#525866] whitespace-nowrap">
-                        Sprzęt: {formatOfferPln(offer.equipmentTotalNet, false)}
-                      </p>
-                    </div>
+                    {allowPricing ? (
+                      <div className="text-left xl:text-right mr-1">
+                        <p className="font-mono tabular-nums text-sm font-bold text-[#1D1E20] whitespace-nowrap">
+                          {formatOfferPln(offer.totalNet)}
+                        </p>
+                        <p className="font-mono tabular-nums text-[11px] text-[#525866] whitespace-nowrap">
+                          Sprzęt: {formatOfferPln(offer.equipmentTotalNet, false)}
+                        </p>
+                      </div>
+                    ) : (
+                      <div className="text-left xl:text-right mr-1">
+                        <p className="text-xs font-medium text-[#6B7280] whitespace-nowrap">
+                          Zakres techniczny
+                        </p>
+                      </div>
+                    )}
 
                     <select
                       aria-label={`Zmień status oferty ${offer.refNumber}`}
-                      disabled={offer.status === 'accepted' && !allowEditAccepted}
+                      disabled={!rowCanEdit}
                       title={
                         offer.status === 'accepted' && !allowEditAccepted
                           ? 'Brak uprawnień do zmiany statusu zaakceptowanej oferty'
-                          : undefined
+                          : !canEditOffers
+                            ? 'Brak uprawnień do edycji ofert'
+                            : undefined
                       }
                       value={offer.status}
                       onChange={async (e) => {
@@ -4097,7 +4408,20 @@ export function SalesOffersView({
                     <SalesOfferRowMenu
                       offer={offer}
                       busy={isBusy}
-                      canEdit={!(offer.status === 'accepted' && !allowEditAccepted)}
+                      canEdit={rowCanEdit}
+                      canCreate={canCreateOffers}
+                      canExport={canExportOffers}
+                      canSendEmail={!rowCommercialBlocked}
+                      emailDisabledReason={
+                        !allowPricing
+                          ? 'Wysyłka oferty handlowej wymaga uprawnienia do cen sprzedaży (finance.offers_pricing)'
+                          : 'Oferta wymaga ponownej wyceny po zmianie zakresu (pending_repricing)'
+                      }
+                      previewLabel={
+                        rowCommercialBlocked
+                          ? 'Specyfikacja techniczna A4'
+                          : 'Podgląd / PDF A4'
+                      }
                       canDelete={
                         canDeleteRecords &&
                         (isAdmin || (Boolean(currentUserUid) && offer.ownerId === currentUserUid))
@@ -4105,13 +4429,13 @@ export function SalesOffersView({
                       onEdit={(o) =>
                         openEditOfferEditor(
                           o,
-                          o.status === 'accepted' && !allowEditAccepted ? 'preview' : 'form'
+                          rowCanEdit ? 'form' : 'preview'
                         )
                       }
-                      onPreviewPdf={(o) => setPreviewOffer(o)}
+                      onPreviewPdf={(o) => openPreviewOffer(o)}
                       onDuplicateRevision={(o) => handleCreateRevisionFromOffer(o)}
                       onSendEmail={(o) => onSendOfferEmail(o)}
-                      onExportCsv={(o) => handleExportCsv(o)}
+                      onExportCsv={(o) => void handleExportCsv(o)}
                       onConvertToHikvisionOrder={
                         onConvertToHikvisionOrder
                           ? async (o) => {
@@ -4138,22 +4462,29 @@ export function SalesOffersView({
       </section>
 
       {/* Quick Print Preview Modal (from list view) */}
-      {previewOffer && (
+      {previewOffer && (() => {
+        const previewPending = previewOffer.pricingStatus === 'pending_repricing';
+        const previewCommercialBlocked = !allowPricing || previewPending;
+        return (
         <div className="fixed inset-0 z-50 bg-black/50 overflow-y-auto p-4 sm:p-8 offer-print-shell">
           <div className="no-print max-w-[820px] mx-auto mb-4 bg-white border border-[#E4E5E7] rounded-lg px-5 py-3 flex flex-wrap items-center justify-between gap-3">
             <div>
               <p className="font-display text-sm font-bold text-[#1D1E20]">
-                Podgląd oferty {previewOffer.refNumber}
+                {previewCommercialBlocked
+                  ? `Specyfikacja techniczna ${previewOffer.refNumber}`
+                  : `Podgląd oferty ${previewOffer.refNumber}`}
               </p>
-              <label className="inline-flex items-center gap-1.5 text-xs text-[#6B7280] mt-0.5 cursor-pointer select-none">
-                <input
-                  type="checkbox"
-                  checked={showLineTotalsOnPrint}
-                  onChange={(e) => setShowLineTotalsOnPrint(e.target.checked)}
-                  className="rounded border-[#D4D6DA] accent-[#E22322]"
-                />
-                Pokaż kolumnę „Wartość” w zestawieniu urządzeń
-              </label>
+              {!previewCommercialBlocked && (
+                <label className="inline-flex items-center gap-1.5 text-xs text-[#6B7280] mt-0.5 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={showLineTotalsOnPrint}
+                    onChange={(e) => setShowLineTotalsOnPrint(e.target.checked)}
+                    className="rounded border-[#D4D6DA] accent-[#E22322]"
+                  />
+                  Pokaż kolumnę „Wartość” w zestawieniu urządzeń
+                </label>
+              )}
             </div>
             <div className="flex flex-wrap items-center gap-2">
               <button
@@ -4162,24 +4493,36 @@ export function SalesOffersView({
                 className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-white bg-[#E22322] hover:bg-[#C61D1C] rounded-md cursor-pointer"
               >
                 <Printer className="w-3.5 h-3.5" />
-                Drukuj / Zapisz PDF
+                {previewCommercialBlocked
+                  ? 'Drukuj specyfikację techniczną (PDF)'
+                  : 'Drukuj / Zapisz PDF'}
               </button>
+              {canExportOffers && (
+                <button
+                  type="button"
+                  onClick={() => void handleExportCsv(previewOffer)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#333333] bg-white border border-[#D4D6DA] hover:bg-[#F6F6F7] rounded-md cursor-pointer"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  CSV
+                </button>
+              )}
               <button
                 type="button"
-                onClick={() => handleExportCsv(previewOffer)}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#333333] bg-white border border-[#D4D6DA] hover:bg-[#F6F6F7] rounded-md cursor-pointer"
-              >
-                <Download className="w-3.5 h-3.5" />
-                CSV
-              </button>
-              <button
-                type="button"
+                disabled={previewCommercialBlocked}
+                title={
+                  !allowPricing
+                    ? 'Wysyłka oferty handlowej wymaga uprawnienia do cen sprzedaży (finance.offers_pricing)'
+                    : previewPending
+                      ? 'Oferta wymaga ponownej wyceny po zmianie zakresu (pending_repricing)'
+                      : undefined
+                }
                 onClick={() => {
                   const target = previewOffer;
                   setPreviewOffer(null);
                   onSendOfferEmail(target);
                 }}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#333333] bg-white border border-[#D4D6DA] hover:bg-[#F6F6F7] rounded-md cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#333333] bg-white border border-[#D4D6DA] hover:bg-[#F6F6F7] disabled:opacity-45 disabled:cursor-not-allowed rounded-md cursor-pointer"
               >
                 <Mail className="w-3.5 h-3.5" />
                 Wyślij Gmail
@@ -4198,9 +4541,12 @@ export function SalesOffersView({
           <SalesOfferPrintDocument
             offer={previewOffer}
             showLineTotalsColumn={showLineTotalsOnPrint}
+            canViewPricing={allowPricing}
+            pricingPending={previewPending}
           />
         </div>
-      )}
+        );
+      })()}
       {aiSingleFieldModal}
     </div>
   );

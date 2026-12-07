@@ -76,14 +76,14 @@ export function DetailDrawer({
               {headerBadge && <div className="mb-1 flex flex-wrap items-center gap-2">{headerBadge}</div>}
               <h2
                 id={titleId}
-                className="font-display text-[18px] sm:text-[20px] font-semibold text-[var(--color-add-graphite)] truncate leading-snug"
+                className="font-display text-[18px] font-semibold text-[var(--color-add-graphite)] truncate leading-snug"
               >
                 {title}
               </h2>
               {subtitle && (
                 <p
                   id={subtitleId}
-                  className="text-xs text-[var(--color-add-text-secondary)] mt-0.5 truncate"
+                  className="text-[12px] font-normal text-[var(--color-add-text-secondary)] mt-0.5 truncate"
                 >
                   {subtitle}
                 </p>

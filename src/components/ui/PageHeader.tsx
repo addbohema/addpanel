@@ -18,11 +18,11 @@ export function PageHeader({
       className={`flex flex-col sm:flex-row sm:items-end justify-between gap-3 ${className}`}
     >
       <div className="min-w-0">
-        <h1 className="font-display text-[22px] sm:text-[26px] font-semibold text-[var(--color-add-graphite)] tracking-tight leading-tight">
+        <h1 className="font-display text-[22px] sm:text-[26px] font-semibold text-[var(--color-add-graphite)] leading-tight">
           {title}
         </h1>
         {description && (
-          <p className="text-[13px] sm:text-[14px] font-normal text-[var(--color-add-text-secondary)] mt-1 leading-relaxed max-w-3xl">
+          <p className="text-[12px] sm:text-[14px] font-normal text-[var(--color-add-text-secondary)] mt-1 leading-relaxed max-w-3xl">
             {description}
           </p>
         )}

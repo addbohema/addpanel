@@ -9,6 +9,8 @@ import {
 
 interface SalesOfferPrintDocumentProps {
   offer: SalesOfferFormData;
+  canViewPricing?: boolean;
+  pricingPending?: boolean;
   showLineTotalsColumn?: boolean;
   compact?: boolean;
 }
@@ -17,13 +19,17 @@ interface SalesOfferPrintDocumentProps {
  * Modern 2-page A4 ADD Offer Document styled in the exact visual language of ADD Panel:
  * crisp white canvas, subtle #E4E5E7 hairlines, #F6F6F7/#FAFAFB structural surfaces, #1D1E20 deep ink,
  * surgical #E22322 ADD Red accents, Plus Jakarta Sans + DM Sans + JetBrains Mono tabular numerals,
- * and the updated ADD SVG brand mark — preserving 100% of ADD's formal offer structure (A–G + Page 2 schedule).
+ * and the updated ADD SVG brand mark — preserving 100% of ADD's formal offer structure (A–G + Page 2 schedule)
+ * while remaining fail-closed (technical specification mode only) when canViewPricing !== true.
  */
 export function SalesOfferPrintDocument({
   offer,
+  canViewPricing = false,
+  pricingPending = false,
   showLineTotalsColumn = false,
   compact = false,
 }: SalesOfferPrintDocumentProps) {
+  const showCommercialPricing = canViewPricing && !pricingPending;
   const totals = computeSalesOfferTotals(offer);
   const groupedEquipment = groupOfferEquipment(offer.equipmentItems || []);
 
@@ -43,7 +49,7 @@ export function SalesOfferPrintDocument({
           <header className="flex items-start justify-between gap-6 pb-5">
             <div className="min-w-0">
               <div className="flex items-center gap-2 text-[11px] font-medium text-[#6B7280]">
-                <span>Oferta handlowa</span>
+                <span>{showCommercialPricing ? 'Oferta handlowa' : 'Zestawienie techniczne'}</span>
                 <span aria-hidden="true">·</span>
                 <span className="font-mono tabular-nums text-[#333333]">
                   Nr ref. {offer.refNumber || '—'}
@@ -58,7 +64,7 @@ export function SalesOfferPrintDocument({
                   compact ? 'text-xl' : 'text-[26px]'
                 } font-bold tracking-tight text-[#1D1E20] mt-1 leading-tight`}
               >
-                OFERTA
+                {showCommercialPricing ? 'OFERTA' : 'SPECYFIKACJA TECHNICZNA'}
               </h1>
             </div>
 
@@ -167,165 +173,180 @@ export function SalesOfferPrintDocument({
             )}
           </section>
 
-          {/* Executive Total Summary Band (matches ADD KPI strip aesthetic) */}
-          <section className="mt-4 bg-white border border-[#E4E5E7] rounded-md px-4 py-3.5 flex flex-wrap items-center justify-between gap-4">
-            <div>
-              <p className="text-[11px] font-medium text-[#6B7280]">
-                Całkowita wartość oferty netto
-              </p>
-              <p className="text-[11px] font-mono tabular-nums text-[#4B5563] mt-0.5">
-                Pozycji sprzętowych: {offer.equipmentItems?.length || 0} ({totals.totalUnitsCount}{' '}
-                szt.) · VAT 23%: {formatOfferPln(totals.vat23)}
-              </p>
-            </div>
-            <div className="text-right">
-              <p
-                className={`font-display ${
-                  compact ? 'text-lg' : 'text-2xl'
-                } font-bold font-mono tabular-nums text-[#E22322] leading-none`}
-              >
-                {formatOfferPln(totals.totalNet)}
-              </p>
-              <p className="text-[11px] font-mono tabular-nums text-[#6B7280] mt-1">
-                Brutto z 23% VAT: <strong className="text-[#1D1E20]">{formatOfferPln(totals.totalGross)}</strong>
-              </p>
-            </div>
-          </section>
+          {showCommercialPricing ? (
+            <>
+              {/* Executive Total Summary Band (matches ADD KPI strip aesthetic) */}
+              <section className="mt-4 bg-white border border-[#E4E5E7] rounded-md px-4 py-3.5 flex flex-wrap items-center justify-between gap-4">
+                <div>
+                  <p className="text-[11px] font-medium text-[#6B7280]">
+                    Całkowita wartość oferty netto
+                  </p>
+                  <p className="text-[11px] font-mono tabular-nums text-[#4B5563] mt-0.5">
+                    Pozycji sprzętowych: {offer.equipmentItems?.length || 0} ({totals.totalUnitsCount}{' '}
+                    szt.) · VAT 23%: {formatOfferPln(totals.vat23)}
+                  </p>
+                </div>
+                <div className="text-right">
+                  <p
+                    className={`font-display ${
+                      compact ? 'text-lg' : 'text-2xl'
+                    } font-bold font-mono tabular-nums text-[#E22322] leading-none`}
+                  >
+                    {formatOfferPln(totals.totalNet)}
+                  </p>
+                  <p className="text-[11px] font-mono tabular-nums text-[#6B7280] mt-1">
+                    Brutto z 23% VAT: <strong className="text-[#1D1E20]">{formatOfferPln(totals.totalGross)}</strong>
+                  </p>
+                </div>
+              </section>
 
-          {/* Cost Summary Table: Zestawienie kosztów (A–G) */}
-          <section className="mt-5">
-            <div className="flex items-baseline justify-between mb-2">
-              <h2 className="font-display text-sm font-bold text-[#1D1E20]">
-                Zestawienie kosztów
-              </h2>
-              <span className="text-[10.5px] font-mono text-[#6B7280]">
-                Wartości netto (PLN)
-              </span>
-            </div>
+              {/* Cost Summary Table: Zestawienie kosztów (A–G) */}
+              <section className="mt-5">
+                <div className="flex items-baseline justify-between mb-2">
+                  <h2 className="font-display text-sm font-bold text-[#1D1E20]">
+                    Zestawienie kosztów
+                  </h2>
+                  <span className="text-[10.5px] font-mono text-[#6B7280]">
+                    Wartości netto (PLN)
+                  </span>
+                </div>
 
-            <div className="border border-[#E4E5E7] rounded-md overflow-hidden">
-              <table className="offer-print-table w-full border-collapse text-[12px]">
-                <thead>
-                  <tr className="bg-[#F6F6F7] border-b border-[#E4E5E7] text-[#374151]">
-                    <th className="px-3 py-2 text-left font-semibold w-12">
-                      <div>L.p.</div>
-                      <div className="font-normal text-[10px] text-[#6B7280]">Item</div>
-                    </th>
-                    <th className="px-3 py-2 text-left font-semibold">
-                      <div>Wyszczególnienie</div>
-                      <div className="font-normal text-[10px] text-[#6B7280]">Description</div>
-                    </th>
-                    <th className="px-3 py-2 text-right font-semibold w-40">
-                      <div>Wartość netto</div>
-                      <div className="font-normal text-[10px] text-[#6B7280]">
-                        Ext. Value (zł)
-                      </div>
-                    </th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-[#E4E5E7]">
-                  <tr className="bg-[#1D1E20] text-white font-semibold">
-                    <td className="px-3 py-2.5 font-mono">A.</td>
-                    <td className="px-3 py-2.5 font-display tracking-tight">ŁĄCZNIE NETTO</td>
-                    <td className="px-3 py-2.5 text-right font-mono tabular-nums text-[13px] font-bold">
-                      {formatOfferPln(totals.totalNet)}
-                    </td>
-                  </tr>
-                  <tr className="bg-white">
-                    <td className="px-3 py-2 font-mono font-medium text-[#6B7280]">B.</td>
-                    <td className="px-3 py-2 font-medium text-[#1D1E20]">Urządzenia</td>
-                    <td className="px-3 py-2 text-right font-mono tabular-nums font-medium text-[#1D1E20]">
-                      {formatOfferPln(
-                        totals.equipmentTotalNet,
-                        totals.equipmentTotalNet % 1 !== 0
-                      )}
-                    </td>
-                  </tr>
-                  <tr className="bg-white">
-                    <td className="px-3 py-2 font-mono font-medium text-[#6B7280]">C.</td>
-                    <td className="px-3 py-2 text-[#1D1E20]">Materiały instalacyjne</td>
-                    <td className="px-3 py-2 text-right font-mono tabular-nums text-[#374151]">
-                      {formatOfferPln(
-                        totals.installationMaterialsNet,
-                        totals.installationMaterialsNet % 1 !== 0
-                      )}
-                    </td>
-                  </tr>
-                  <tr className="bg-[#FAFAFB]">
-                    <td className="px-3 py-2 font-mono font-semibold text-[#1D1E20]">D.</td>
-                    <td className="px-3 py-2 font-semibold text-[#1D1E20]">RAZEM ROBOTY</td>
-                    <td className="px-3 py-2 text-right font-mono tabular-nums font-semibold text-[#1D1E20]">
-                      {formatOfferPln(totals.totalWorkNet, totals.totalWorkNet % 1 !== 0)}
-                    </td>
-                  </tr>
-                  <tr className="bg-white">
-                    <td className="px-3 py-1.5" />
-                    <td className="pl-7 pr-3 py-1.5 text-[11.5px] text-[#4B5563]">
-                      Ułożenie okablowania
-                    </td>
-                    <td className="px-3 py-1.5 text-right font-mono tabular-nums text-[11.5px] text-[#4B5563]">
-                      {formatOfferPln(totals.cablingWorkNet, totals.cablingWorkNet % 1 !== 0)}
-                    </td>
-                  </tr>
-                  <tr className="bg-white">
-                    <td className="px-3 py-1.5" />
-                    <td className="pl-7 pr-3 py-1.5 text-[11.5px] text-[#4B5563]">
-                      Montaż urządzeń i podłączenia
-                    </td>
-                    <td className="px-3 py-1.5 text-right font-mono tabular-nums text-[11.5px] text-[#4B5563]">
-                      {formatOfferPln(totals.mountingWorkNet, totals.mountingWorkNet % 1 !== 0)}
-                    </td>
-                  </tr>
-                  <tr className="bg-white">
-                    <td className="px-3 py-1.5" />
-                    <td className="pl-7 pr-3 py-1.5 text-[11.5px] text-[#4B5563]">
-                      Uruchomienie, konfigurowanie, programowanie i testowanie
-                    </td>
-                    <td className="px-3 py-1.5 text-right font-mono tabular-nums text-[11.5px] text-[#4B5563]">
-                      {formatOfferPln(
-                        totals.commissioningWorkNet,
-                        totals.commissioningWorkNet % 1 !== 0
-                      )}
-                    </td>
-                  </tr>
-                  <tr className="bg-white">
-                    <td className="px-3 py-2 font-mono font-medium text-[#6B7280]">E.</td>
-                    <td className="px-3 py-2 text-[#1D1E20]">Szkolenie</td>
-                    <td className="px-3 py-2 text-right font-mono tabular-nums text-[#374151]">
-                      {formatOfferPln(totals.trainingNet, totals.trainingNet % 1 !== 0)}
-                    </td>
-                  </tr>
-                  <tr className="bg-white">
-                    <td className="px-3 py-2 font-mono font-medium text-[#6B7280]">F.</td>
-                    <td className="px-3 py-2 text-[#1D1E20]">
-                      Dokumentacja projektowa i submitale
-                    </td>
-                    <td className="px-3 py-2 text-right font-mono tabular-nums text-[#374151]">
-                      {formatOfferPln(totals.designDocsNet, totals.designDocsNet % 1 !== 0)}
-                    </td>
-                  </tr>
-                  <tr className="bg-white">
-                    <td className="px-3 py-2 font-mono font-medium text-[#6B7280]">G.</td>
-                    <td className="px-3 py-2 text-[#1D1E20]">
-                      Dokumentacja powykonawcza i instrukcje użytkowania
-                    </td>
-                    <td className="px-3 py-2 text-right font-mono tabular-nums text-[#374151]">
-                      {formatOfferPln(totals.asBuiltDocsNet, totals.asBuiltDocsNet % 1 !== 0)}
-                    </td>
-                  </tr>
-                </tbody>
-              </table>
-            </div>
-          </section>
+                <div className="border border-[#E4E5E7] rounded-md overflow-hidden">
+                  <table className="offer-print-table w-full border-collapse text-[12px]">
+                    <thead>
+                      <tr className="bg-[#F6F6F7] border-b border-[#E4E5E7] text-[#374151]">
+                        <th className="px-3 py-2 text-left font-semibold w-12">
+                          <div>L.p.</div>
+                          <div className="font-normal text-[10px] text-[#6B7280]">Item</div>
+                        </th>
+                        <th className="px-3 py-2 text-left font-semibold">
+                          <div>Wyszczególnienie</div>
+                          <div className="font-normal text-[10px] text-[#6B7280]">Description</div>
+                        </th>
+                        <th className="px-3 py-2 text-right font-semibold w-40">
+                          <div>Wartość netto</div>
+                          <div className="font-normal text-[10px] text-[#6B7280]">
+                            Ext. Value (zł)
+                          </div>
+                        </th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#E4E5E7]">
+                      <tr className="bg-[#1D1E20] text-white font-semibold">
+                        <td className="px-3 py-2.5 font-mono">A.</td>
+                        <td className="px-3 py-2.5 font-display tracking-tight">ŁĄCZNIE NETTO</td>
+                        <td className="px-3 py-2.5 text-right font-mono tabular-nums text-[13px] font-bold">
+                          {formatOfferPln(totals.totalNet)}
+                        </td>
+                      </tr>
+                      <tr className="bg-white">
+                        <td className="px-3 py-2 font-mono font-medium text-[#6B7280]">B.</td>
+                        <td className="px-3 py-2 font-medium text-[#1D1E20]">Urządzenia</td>
+                        <td className="px-3 py-2 text-right font-mono tabular-nums font-medium text-[#1D1E20]">
+                          {formatOfferPln(
+                            totals.equipmentTotalNet,
+                            totals.equipmentTotalNet % 1 !== 0
+                          )}
+                        </td>
+                      </tr>
+                      <tr className="bg-white">
+                        <td className="px-3 py-2 font-mono font-medium text-[#6B7280]">C.</td>
+                        <td className="px-3 py-2 text-[#1D1E20]">Materiały instalacyjne</td>
+                        <td className="px-3 py-2 text-right font-mono tabular-nums text-[#374151]">
+                          {formatOfferPln(
+                            totals.installationMaterialsNet,
+                            totals.installationMaterialsNet % 1 !== 0
+                          )}
+                        </td>
+                      </tr>
+                      <tr className="bg-[#FAFAFB]">
+                        <td className="px-3 py-2 font-mono font-semibold text-[#1D1E20]">D.</td>
+                        <td className="px-3 py-2 font-semibold text-[#1D1E20]">RAZEM ROBOTY</td>
+                        <td className="px-3 py-2 text-right font-mono tabular-nums font-semibold text-[#1D1E20]">
+                          {formatOfferPln(totals.totalWorkNet, totals.totalWorkNet % 1 !== 0)}
+                        </td>
+                      </tr>
+                      <tr className="bg-white">
+                        <td className="px-3 py-1.5" />
+                        <td className="pl-7 pr-3 py-1.5 text-[11.5px] text-[#4B5563]">
+                          Ułożenie okablowania
+                        </td>
+                        <td className="px-3 py-1.5 text-right font-mono tabular-nums text-[11.5px] text-[#4B5563]">
+                          {formatOfferPln(totals.cablingWorkNet, totals.cablingWorkNet % 1 !== 0)}
+                        </td>
+                      </tr>
+                      <tr className="bg-white">
+                        <td className="px-3 py-1.5" />
+                        <td className="pl-7 pr-3 py-1.5 text-[11.5px] text-[#4B5563]">
+                          Montaż urządzeń i podłączenia
+                        </td>
+                        <td className="px-3 py-1.5 text-right font-mono tabular-nums text-[11.5px] text-[#4B5563]">
+                          {formatOfferPln(totals.mountingWorkNet, totals.mountingWorkNet % 1 !== 0)}
+                        </td>
+                      </tr>
+                      <tr className="bg-white">
+                        <td className="px-3 py-1.5" />
+                        <td className="pl-7 pr-3 py-1.5 text-[11.5px] text-[#4B5563]">
+                          Uruchomienie, konfigurowanie, programowanie i testowanie
+                        </td>
+                        <td className="px-3 py-1.5 text-right font-mono tabular-nums text-[11.5px] text-[#4B5563]">
+                          {formatOfferPln(
+                            totals.commissioningWorkNet,
+                            totals.commissioningWorkNet % 1 !== 0
+                          )}
+                        </td>
+                      </tr>
+                      <tr className="bg-white">
+                        <td className="px-3 py-2 font-mono font-medium text-[#6B7280]">E.</td>
+                        <td className="px-3 py-2 text-[#1D1E20]">Szkolenie</td>
+                        <td className="px-3 py-2 text-right font-mono tabular-nums text-[#374151]">
+                          {formatOfferPln(totals.trainingNet, totals.trainingNet % 1 !== 0)}
+                        </td>
+                      </tr>
+                      <tr className="bg-white">
+                        <td className="px-3 py-2 font-mono font-medium text-[#6B7280]">F.</td>
+                        <td className="px-3 py-2 text-[#1D1E20]">
+                          Dokumentacja projektowa i submitale
+                        </td>
+                        <td className="px-3 py-2 text-right font-mono tabular-nums text-[#374151]">
+                          {formatOfferPln(totals.designDocsNet, totals.designDocsNet % 1 !== 0)}
+                        </td>
+                      </tr>
+                      <tr className="bg-white">
+                        <td className="px-3 py-2 font-mono font-medium text-[#6B7280]">G.</td>
+                        <td className="px-3 py-2 text-[#1D1E20]">
+                          Dokumentacja powykonawcza i instrukcje użytkowania
+                        </td>
+                        <td className="px-3 py-2 text-right font-mono tabular-nums text-[#374151]">
+                          {formatOfferPln(totals.asBuiltDocsNet, totals.asBuiltDocsNet % 1 !== 0)}
+                        </td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+              </section>
 
-          {/* Commercial Conditions */}
-          {offer.commercialTerms && (
-            <section className="mt-5 pt-4 border-t border-[#E4E5E7]">
-              <h3 className="font-display text-xs font-bold text-[#1D1E20] mb-1">
-                Warunki handlowe i ważność oferty ({offer.validDays || 14} dni)
-              </h3>
-              <p className="text-[11px] text-[#4B5563] whitespace-pre-line leading-relaxed">
-                {offer.commercialTerms}
+              {/* Commercial Conditions */}
+              {offer.commercialTerms && (
+                <section className="mt-5 pt-4 border-t border-[#E4E5E7]">
+                  <h3 className="font-display text-xs font-bold text-[#1D1E20] mb-1">
+                    Warunki handlowe i ważność oferty ({offer.validDays || 14} dni)
+                  </h3>
+                  <p className="text-[11px] text-[#4B5563] whitespace-pre-line leading-relaxed">
+                    {offer.commercialTerms}
+                  </p>
+                </section>
+              )}
+            </>
+          ) : (
+            <section className="mt-4 bg-[#FAFAFB] border border-[#E4E5E7] rounded-md px-4 py-4 space-y-2">
+              <p className="text-xs font-semibold text-[#1D1E20]">
+                {pricingPending
+                  ? 'Dokument techniczny — oczekuje na aktualizację wyceny handlowej'
+                  : 'Dokument techniczny (bez części finansowej)'}
+              </p>
+              <p className="text-[11.5px] text-[#4B5563]">
+                Pozycji sprzętowych w specyfikacji: <strong className="text-[#1D1E20]">{offer.equipmentItems?.length || 0}</strong> ({totals.totalUnitsCount} szt.). Szczegółowe zestawienie urządzeń znajduje się na stronie 2.
               </p>
             </section>
           )}
@@ -415,19 +436,23 @@ export function SalesOfferPrintDocument({
                         <div>Ilość</div>
                         <div className="font-normal text-[9.5px] text-[#6B7280]">Qty</div>
                       </th>
-                      <th className="px-2.5 py-2.5 text-right font-semibold w-28">
-                        <div>Cena netto</div>
-                        <div className="font-normal text-[9.5px] text-[#6B7280]">
-                          Unit price (zł)
-                        </div>
-                      </th>
-                      {showLineTotalsColumn && (
-                        <th className="px-2.5 py-2.5 text-right font-semibold w-28">
-                          <div>Wartość</div>
-                          <div className="font-normal text-[9.5px] text-[#6B7280]">
-                            Total (zł)
-                          </div>
-                        </th>
+                      {showCommercialPricing && (
+                        <>
+                          <th className="px-2.5 py-2.5 text-right font-semibold w-28">
+                            <div>Cena netto</div>
+                            <div className="font-normal text-[9.5px] text-[#6B7280]">
+                              Unit price (zł)
+                            </div>
+                          </th>
+                          {showLineTotalsColumn && (
+                            <th className="px-2.5 py-2.5 text-right font-semibold w-28">
+                              <div>Wartość</div>
+                              <div className="font-normal text-[9.5px] text-[#6B7280]">
+                                Total (zł)
+                              </div>
+                            </th>
+                          )}
+                        </>
                       )}
                     </tr>
                   </thead>
@@ -440,14 +465,22 @@ export function SalesOfferPrintDocument({
                             {group.groupIndex}.
                           </td>
                           <td
-                            colSpan={showLineTotalsColumn ? 4 : 3}
+                            colSpan={
+                              showCommercialPricing
+                                ? showLineTotalsColumn
+                                  ? 4
+                                  : 3
+                                : 3
+                            }
                             className="px-3 py-2 font-display font-bold text-[#1D1E20] text-[11.5px]"
                           >
                             {group.category}
                           </td>
-                          <td className="px-2.5 py-2 text-right font-mono tabular-nums text-[10.5px] font-medium text-[#6B7280] whitespace-nowrap">
-                            {formatOfferPln(group.sectionTotal)}
-                          </td>
+                          {showCommercialPricing && (
+                            <td className="px-2.5 py-2 text-right font-mono tabular-nums text-[10.5px] font-medium text-[#6B7280] whitespace-nowrap">
+                              {formatOfferPln(group.sectionTotal)}
+                            </td>
+                          )}
                         </tr>
 
                         {/* Items in Category */}
@@ -468,34 +501,40 @@ export function SalesOfferPrintDocument({
                             <td className="px-2 py-2.5 text-right font-mono tabular-nums font-semibold text-[#1D1E20]">
                               {item.quantity}
                             </td>
-                            <td className="px-2.5 py-2.5 text-right font-mono tabular-nums text-[#374151] whitespace-nowrap">
-                              {formatOfferPln(item.unitPriceNet)}
-                            </td>
-                            {showLineTotalsColumn && (
-                              <td className="px-2.5 py-2.5 text-right font-mono tabular-nums font-semibold text-[#1D1E20] whitespace-nowrap">
-                                {formatOfferPln(lineTotal)}
-                              </td>
+                            {showCommercialPricing && (
+                              <>
+                                <td className="px-2.5 py-2.5 text-right font-mono tabular-nums text-[#374151] whitespace-nowrap">
+                                  {formatOfferPln(item.unitPriceNet)}
+                                </td>
+                                {showLineTotalsColumn && (
+                                  <td className="px-2.5 py-2.5 text-right font-mono tabular-nums font-semibold text-[#1D1E20] whitespace-nowrap">
+                                    {formatOfferPln(lineTotal)}
+                                  </td>
+                                )}
+                              </>
                             )}
                           </tr>
                         ))}
                       </Fragment>
                     ))}
 
-                    {/* Grand Equipment Total Row (Section B) */}
+                    {/* Grand Equipment Total Row */}
                     <tr className="bg-[#1D1E20] text-white font-bold">
                       <td className="px-2.5 py-2.5 text-center font-mono">—</td>
                       <td colSpan={2} className="px-3 py-2.5 font-display text-[11.5px]">
-                        RAZEM URZĄDZENIA (Sekcja B)
+                        {showCommercialPricing ? 'RAZEM URZĄDZENIA (Sekcja B)' : 'RAZEM URZĄDZENIA (ilość)'}
                       </td>
                       <td className="px-2 py-2.5 text-right font-mono tabular-nums">
                         {totals.totalUnitsCount}
                       </td>
-                      <td
-                        colSpan={showLineTotalsColumn ? 2 : 1}
-                        className="px-2.5 py-2.5 text-right font-mono tabular-nums text-[12px] whitespace-nowrap"
-                      >
-                        {formatOfferPln(totals.equipmentTotalNet)}
-                      </td>
+                      {showCommercialPricing && (
+                        <td
+                          colSpan={showLineTotalsColumn ? 2 : 1}
+                          className="px-2.5 py-2.5 text-right font-mono tabular-nums text-[12px] whitespace-nowrap"
+                        >
+                          {formatOfferPln(totals.equipmentTotalNet)}
+                        </td>
+                      )}
                     </tr>
                   </tbody>
                 </table>
@@ -507,8 +546,9 @@ export function SalesOfferPrintDocument({
         {/* Quiet Editorial Document Footer */}
         <footer className="mt-6 pt-3 border-t border-[#E4E5E7] flex items-center justify-between gap-4 text-[10px] text-[#6B7280]">
           <span>
-            Oferta {offer.refNumber || '—'} · {ADD_COMPANY_OFFER_HEADER.companyName} · Wartość
-            urządzeń netto: {formatOfferPln(totals.equipmentTotalNet)}
+            {showCommercialPricing
+              ? `Oferta ${offer.refNumber || '—'} · ${ADD_COMPANY_OFFER_HEADER.companyName} · Wartość urządzeń netto: ${formatOfferPln(totals.equipmentTotalNet)}`
+              : `Specyfikacja ${offer.refNumber || '—'} · ${ADD_COMPANY_OFFER_HEADER.companyName} · Łącznie urządzeń: ${totals.totalUnitsCount} szt.`}
           </span>
           <span className="font-mono tabular-nums shrink-0">Strona 2 / 2</span>
         </footer>

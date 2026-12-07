@@ -1,9 +1,12 @@
 import type {
   OfferCatalogItem,
   OfferCatalogItemFormData,
+  OfferCatalogPrivatePricing,
   SalesOffer,
   SalesOfferEquipmentItem,
   SalesOfferFormData,
+  SalesOfferPrivateMargins,
+  SalesOfferPrivatePricing,
   SalesOfferStatus,
 } from '../types/admin';
 import { getTodayIso } from './adminUtils';
@@ -158,6 +161,7 @@ export interface SalesOfferTotals {
   equipmentPurchaseTotal: number;
   equipmentMarginNet: number;
   equipmentMarginPct: number | null;
+  hasAnyPurchaseCost: boolean;
   totalUnitsCount: number;
 }
 
@@ -244,6 +248,7 @@ export function computeSalesOfferTotals(
     equipmentPurchaseTotal,
     equipmentMarginNet,
     equipmentMarginPct,
+    hasAnyPurchaseCost: hasPurchaseData,
     totalUnitsCount,
   };
 }
@@ -585,7 +590,8 @@ export function buildOfferCsvExport(
   offer: SalesOffer,
   options?: { canViewPricing?: boolean }
 ): string {
-  const showPricing = options?.canViewPricing ?? false;
+  const isPending = offer.pricingStatus === 'pending_repricing';
+  const showPricing = (options?.canViewPricing ?? false) && !isPending;
   const totals = computeSalesOfferTotals(offer);
   const groups = groupOfferEquipment(offer.equipmentItems);
   const esc = (v: string | number) => `"${String(v ?? '').replace(/"/g, '""')}"`;
@@ -599,6 +605,9 @@ export function buildOfferCsvExport(
     ['Instalacja', offer.installationType].map(esc).join(';'),
     ['System', offer.systemName].map(esc).join(';'),
     ['Opracował', offer.preparedBy].map(esc).join(';'),
+    ...(showPricing && offer.pricingStatus === 'pending_repricing'
+      ? [['Status wyceny', 'Wymaga aktualizacji cen po zmianie zakresu'].map(esc).join(';')]
+      : []),
     '',
   ];
 
@@ -796,3 +805,190 @@ export function buildSampleSalesOffer(
     internalNotes: 'Przykładowa oferta CCTV Hikvision — można edytować lub powielić jako nową rewizję.',
   };
 }
+
+// ============================================================================
+// Stage 2A: Strict Operational vs Private Financial Separation Helpers
+// ============================================================================
+
+export interface OperationalSalesOfferEquipmentItem {
+  id: string;
+  category: string;
+  description: string;
+  symbol: string;
+  quantity: number;
+}
+
+export function stripOperationalEquipmentItem(
+  item: Pick<SalesOfferEquipmentItem, 'id' | 'category' | 'description' | 'symbol' | 'quantity'>
+): OperationalSalesOfferEquipmentItem {
+  return {
+    id: String(item.id || generateEquipmentRowId()).trim().slice(0, 64) || generateEquipmentRowId(),
+    category: String(item.category || 'Urządzenia').trim().slice(0, 120) || 'Urządzenia',
+    description: String(item.description || 'Urządzenie').trim().slice(0, 1000) || 'Urządzenie',
+    symbol: String(item.symbol || '').trim().slice(0, 80),
+    quantity: Math.max(1, Math.min(100000, Math.round(Number(item.quantity) || 1))),
+  };
+}
+
+export function extractOfferUnitPricesMap(
+  items: SalesOfferEquipmentItem[]
+): Record<string, number> {
+  const map: Record<string, number> = {};
+  for (const item of items || []) {
+    const val = roundMoney(Number(item.unitPriceNet) || 0);
+    if (item.id && val > 0) {
+      map[item.id] = val;
+    }
+  }
+  return map;
+}
+
+export function extractOfferPurchaseCostsMap(
+  items: SalesOfferEquipmentItem[]
+): Record<string, number> {
+  const map: Record<string, number> = {};
+  for (const item of items || []) {
+    const val = roundMoney(Number(item.purchasePriceNet) || 0);
+    if (item.id && val > 0) {
+      map[item.id] = val;
+    }
+  }
+  return map;
+}
+
+export function hasOperationalScopeChanged(
+  prev: Pick<SalesOffer, 'equipmentItems'>,
+  next: Pick<SalesOfferFormData, 'equipmentItems'>
+): boolean {
+  const prevItems = prev.equipmentItems || [];
+  const nextItems = next.equipmentItems || [];
+  if (prevItems.length !== nextItems.length) return true;
+  for (let i = 0; i < prevItems.length; i += 1) {
+    const a = prevItems[i];
+    const b = nextItems[i];
+    if (
+      a.id !== b.id ||
+      (a.symbol || '').trim() !== (b.symbol || '').trim() ||
+      (a.description || '').trim() !== (b.description || '').trim() ||
+      (a.category || '').trim() !== (b.category || '').trim() ||
+      Math.round(Number(a.quantity) || 0) !== Math.round(Number(b.quantity) || 0)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Combines an operational SalesOffer record with optional private pricing & margin subdocuments.
+ * Fail-closed: monetary values are NEVER populated unless the caller explicitly sets
+ * `canViewPricing: true` / `canViewMargins: true`.
+ */
+export function mergeOfferPrivateData(
+  offer: SalesOffer,
+  pricing: SalesOfferPrivatePricing | null | undefined,
+  margins: SalesOfferPrivateMargins | null | undefined,
+  options: { canViewPricing?: boolean; canViewMargins?: boolean } = {}
+): SalesOffer {
+  const allowPricing = options.canViewPricing === true;
+  const allowMargins = options.canViewMargins === true;
+
+  const baseItems: SalesOfferEquipmentItem[] = (offer.equipmentItems || []).map((rawItem) => {
+    const cleanOp = stripOperationalEquipmentItem(rawItem);
+    const resolvedUnitPrice = allowPricing
+      ? roundMoney(
+          pricing?.unitPricesByItemId && cleanOp.id in pricing.unitPricesByItemId
+            ? pricing.unitPricesByItemId[cleanOp.id]
+            : rawItem.unitPriceNet || 0
+        )
+      : 0;
+    const resolvedPurchase = allowMargins
+      ? margins?.purchaseCostsMap && cleanOp.id in margins.purchaseCostsMap
+        ? roundMoney(margins.purchaseCostsMap[cleanOp.id])
+        : typeof rawItem.purchasePriceNet === 'number' && rawItem.purchasePriceNet > 0
+          ? roundMoney(rawItem.purchasePriceNet)
+          : undefined
+      : undefined;
+
+    return {
+      ...cleanOp,
+      unitPriceNet: resolvedUnitPrice,
+      ...(resolvedPurchase !== undefined ? { purchasePriceNet: resolvedPurchase } : {}),
+    };
+  });
+
+  if (!allowPricing) {
+    return {
+      ...offer,
+      installationMaterialsNet: 0,
+      cablingWorkNet: 0,
+      mountingWorkNet: 0,
+      commissioningWorkNet: 0,
+      trainingNet: 0,
+      designDocsNet: 0,
+      asBuiltDocsNet: 0,
+      equipmentTotalNet: 0,
+      totalNet: 0,
+      equipmentItems: baseItems,
+    };
+  }
+
+  const installationMaterialsNet = roundMoney(
+    pricing ? pricing.installationMaterialsNet : offer.installationMaterialsNet || 0
+  );
+  const cablingWorkNet = roundMoney(pricing ? pricing.cablingWorkNet : offer.cablingWorkNet || 0);
+  const mountingWorkNet = roundMoney(pricing ? pricing.mountingWorkNet : offer.mountingWorkNet || 0);
+  const commissioningWorkNet = roundMoney(
+    pricing ? pricing.commissioningWorkNet : offer.commissioningWorkNet || 0
+  );
+  const trainingNet = roundMoney(pricing ? pricing.trainingNet : offer.trainingNet || 0);
+  const designDocsNet = roundMoney(pricing ? pricing.designDocsNet : offer.designDocsNet || 0);
+  const asBuiltDocsNet = roundMoney(pricing ? pricing.asBuiltDocsNet : offer.asBuiltDocsNet || 0);
+
+  const computed = computeSalesOfferTotals({
+    equipmentItems: baseItems,
+    installationMaterialsNet,
+    cablingWorkNet,
+    mountingWorkNet,
+    commissioningWorkNet,
+    trainingNet,
+    designDocsNet,
+    asBuiltDocsNet,
+  });
+
+  // Preserve legacy/subdoc equipmentTotalNet when unitPricesByItemId wasn't stored separately yet
+  const equipmentTotalNet =
+    baseItems.every((it) => it.unitPriceNet === 0) && pricing && pricing.equipmentTotalNet > 0
+      ? roundMoney(pricing.equipmentTotalNet)
+      : computed.equipmentTotalNet;
+  const totalNet =
+    baseItems.every((it) => it.unitPriceNet === 0) && pricing && pricing.totalNet > 0
+      ? roundMoney(pricing.totalNet)
+      : computed.totalNet;
+
+  return {
+    ...offer,
+    installationMaterialsNet,
+    cablingWorkNet,
+    mountingWorkNet,
+    commissioningWorkNet,
+    trainingNet,
+    designDocsNet,
+    asBuiltDocsNet,
+    equipmentTotalNet,
+    totalNet,
+    equipmentItems: baseItems,
+  };
+}
+
+export function mergeCatalogPrivatePricing(
+  item: OfferCatalogItem,
+  pricing: OfferCatalogPrivatePricing | null | undefined,
+  canViewPricing = false
+): OfferCatalogItem {
+  return {
+    ...item,
+    unitPriceNet: canViewPricing ? roundMoney(pricing ? pricing.unitPriceNet : item.unitPriceNet || 0) : 0,
+  };
+}
+

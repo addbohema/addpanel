@@ -84,6 +84,8 @@ export function getAuditModuleLabel(module: AuditLogModule): string {
       return 'Paczki zagraniczne';
     case 'contracts':
       return 'Umowy i Gwarancje';
+    case 'unbilledServices':
+      return 'Niezafakturowane usługi';
     case 'team':
       return 'Zespół i uprawnienia';
     case 'settings':

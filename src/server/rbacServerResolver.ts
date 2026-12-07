@@ -1,7 +1,7 @@
 import type {
   AuthorizedMemberRole,
   RbacRoleMatrix,
-} from '../types/admin';
+} from '../types/admin.ts';
 import {
   getEffectivePermissions,
   MAX_ROLES_PER_USER,
@@ -9,7 +9,7 @@ import {
   normalizeMemberRoles,
   sanitizeAnyPermissionKeys,
   type EffectivePermissions,
-} from '../utils/rbac';
+} from '../utils/rbac.ts';
 
 export interface FirestoreStringValue {
   stringValue?: string;

@@ -7,6 +7,7 @@ import {
   ClipboardCheck,
   Clock,
   Edit3,
+  FileCheck2,
   FileText,
   Layers,
   MapPin,
@@ -23,6 +24,7 @@ import type {
   SalesOffer,
   ServiceInspection,
   SupportLog,
+  UnbilledService,
 } from '../types/admin';
 import type { ServiceContract, Warranty } from '../types/contracts';
 import {
@@ -36,6 +38,7 @@ import {
   getHikvisionOrderGuidance,
   getInspectionBillingLabel,
   getSupportBillingLabel,
+  getTodayIso,
   isHikvisionOrderActive,
 } from '../utils/adminUtils';
 import {
@@ -44,6 +47,11 @@ import {
   type ContractProfitabilityStatus,
 } from '../utils/companyMetrics';
 import { formatNumberPl, formatPlDate, formatPln } from '../utils/fleetUtils';
+import {
+  evaluateUnbilledServiceDeadline,
+  getEffectiveUnbilledStatusLabel,
+  isUnbilledServiceOverdue,
+} from '../utils/unbilledServicesUtils';
 import {
   Button,
   DetailDrawer,
@@ -59,7 +67,8 @@ type DrawerTab =
   | 'offers_orders'
   | 'inspections_support'
   | 'invoices'
-  | 'contracts';
+  | 'contracts'
+  | 'unbilled';
 
 interface CompanyDetail360DrawerProps {
   company: CompanyRecord | null;
@@ -71,6 +80,7 @@ interface CompanyDetail360DrawerProps {
   recurringInvoices: RecurringInvoice[];
   serviceContracts?: ServiceContract[];
   warranties?: Warranty[];
+  unbilledServices?: UnbilledService[];
   canViewFinancials?: boolean;
   canViewOffersPricing?: boolean;
   canViewContractsFinance?: boolean;
@@ -81,6 +91,7 @@ interface CompanyDetail360DrawerProps {
   canAccessSupport?: boolean;
   canAccessHikvision?: boolean;
   canAccessContracts?: boolean;
+  canAccessUnbilledServices?: boolean;
   onUpdateCompany: (companyId: string, data: CompanyRecordFormData) => Promise<void>;
   onEditCompany: (company: CompanyRecord) => void;
   onStartOfferForSite?: (company: CompanyRecord, site?: CompanySite) => void;
@@ -141,6 +152,7 @@ export function CompanyDetail360Drawer({
   recurringInvoices,
   serviceContracts = [],
   warranties = [],
+  unbilledServices = [],
   canViewFinancials = false,
   canViewOffersPricing,
   canViewContractsFinance,
@@ -151,6 +163,7 @@ export function CompanyDetail360Drawer({
   canAccessSupport = false,
   canAccessHikvision = false,
   canAccessContracts = false,
+  canAccessUnbilledServices = false,
   onUpdateCompany,
   onEditCompany,
   onStartOfferForSite,
@@ -227,6 +240,26 @@ export function CompanyDetail360Drawer({
       .sort((a, b) => (b.validTo || '').localeCompare(a.validTo || ''));
   }, [company, warranties]);
 
+  const linkedUnbilledServices = useMemo(() => {
+    if (!company || !canAccessUnbilledServices) return [];
+    return unbilledServices
+      .filter((u) => u.companyId === company.id || matchRecordToCompany(u, company))
+      .sort((a, b) => (a.forecastCompletionDate || '').localeCompare(b.forecastCompletionDate || ''));
+  }, [company, unbilledServices, canAccessUnbilledServices]);
+
+  const todayIso = getTodayIso();
+  const activeUnbilledServicesCount = useMemo(
+    () =>
+      linkedUnbilledServices.filter(
+        (u) => u.status === 'open' || u.status === 'ready_for_invoice'
+      ).length,
+    [linkedUnbilledServices]
+  );
+  const overdueUnbilledServicesCount = useMemo(
+    () => linkedUnbilledServices.filter((u) => isUnbilledServiceOverdue(u, todayIso)).length,
+    [linkedUnbilledServices, todayIso]
+  );
+
   const metrics = useMemo(() => {
     if (!company) return null;
     return computeCompanyProfitability(company, recurringInvoices, supportLogs, monthKey);
@@ -248,7 +281,7 @@ export function CompanyDetail360Drawer({
     const candidates: Array<{
       date: string;
       label: string;
-      kind: 'inspection' | 'invoice' | 'contract';
+      kind: 'inspection' | 'invoice' | 'contract' | 'unbilled';
     }> = [];
     if (canAccessInspections) {
       linkedInspections
@@ -292,6 +325,17 @@ export function CompanyDetail360Drawer({
           })
         );
     }
+    if (canAccessUnbilledServices) {
+      linkedUnbilledServices
+        .filter((u) => u.status === 'open' && u.forecastCompletionDate)
+        .forEach((u) =>
+          candidates.push({
+            date: u.forecastCompletionDate,
+            label: `Niezafakturowane ZK: ${u.zkNumber}`,
+            kind: 'unbilled',
+          })
+        );
+    }
     candidates.sort((a, b) => a.date.localeCompare(b.date));
     return candidates[0] || null;
   }, [
@@ -299,9 +343,11 @@ export function CompanyDetail360Drawer({
     linkedInvoices,
     linkedContracts,
     linkedWarranties,
+    linkedUnbilledServices,
     canAccessInspections,
     showInvoicesSection,
     canAccessContracts,
+    canAccessUnbilledServices,
   ]);
 
   const recentEvents = useMemo(() => {
@@ -420,6 +466,20 @@ export function CompanyDetail360Drawer({
       });
     }
 
+    if (canAccessUnbilledServices) {
+      linkedUnbilledServices.forEach((u) => {
+        const evalRes = evaluateUnbilledServiceDeadline(u, todayIso);
+        events.push({
+          id: `unbilled-${u.id}`,
+          date: u.forecastCompletionDate || '',
+          module: 'Niezafakturowane',
+          title: `${u.zkNumber} — ${u.serviceDescription}`,
+          detail: `${evalRes.displayLabel}${evalRes.isOverdue ? ` (${evalRes.summaryText})` : ''} · Odp.: ${u.responsiblePerson}`,
+          targetTab: 'unbilled-services',
+        });
+      });
+    }
+
     return events.sort((a, b) => (b.date || '').localeCompare(a.date || '')).slice(0, 10);
   }, [
     linkedOffers,
@@ -429,6 +489,8 @@ export function CompanyDetail360Drawer({
     linkedInvoices,
     linkedContracts,
     linkedWarranties,
+    linkedUnbilledServices,
+    todayIso,
     canAccessSales,
     showOffersPricing,
     canAccessHikvision,
@@ -437,6 +499,7 @@ export function CompanyDetail360Drawer({
     showInvoicesSection,
     showContractsFinance,
     canAccessContracts,
+    canAccessUnbilledServices,
   ]);
 
   const handleSaveInlineSite = async (e: React.FormEvent) => {
@@ -517,6 +580,15 @@ export function CompanyDetail360Drawer({
             id: 'contracts' as const,
             label: 'Umowy i gwarancje',
             count: linkedContracts.length + linkedWarranties.length,
+          },
+        ]
+      : []),
+    ...(canAccessUnbilledServices
+      ? [
+          {
+            id: 'unbilled' as const,
+            label: 'Niezafakturowane usługi',
+            count: linkedUnbilledServices.length,
           },
         ]
       : []),
@@ -769,7 +841,8 @@ export function CompanyDetail360Drawer({
                 canAccessHikvision ||
                 canAccessInspections ||
                 showInvoicesSection ||
-                canAccessContracts) && (
+                canAccessContracts ||
+                canAccessUnbilledServices) && (
                 <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
                   {(canAccessSales || canAccessHikvision) && (
                     <div className="bg-white border border-[var(--color-add-border)] rounded-lg p-4 space-y-1">
@@ -795,7 +868,10 @@ export function CompanyDetail360Drawer({
                     </div>
                   )}
 
-                  {(canAccessInspections || showInvoicesSection || canAccessContracts) && (
+                  {(canAccessInspections ||
+                    showInvoicesSection ||
+                    canAccessContracts ||
+                    canAccessUnbilledServices) && (
                     <div className="bg-white border border-[var(--color-add-border)] rounded-lg p-4 space-y-1">
                       <p className="text-xs font-medium text-[var(--color-add-text-muted)]">
                         Najbliższy termin klienta
@@ -835,6 +911,35 @@ export function CompanyDetail360Drawer({
                         Umowy: {linkedContracts.length} · Gwarancje: {linkedWarranties.length}
                       </p>
                     </div>
+                  )}
+
+                  {canAccessUnbilledServices && (
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('unbilled')}
+                      className="text-left bg-white border border-[var(--color-add-border)] hover:border-[var(--color-add-border-input)] rounded-lg p-4 space-y-1 transition-colors cursor-pointer"
+                    >
+                      <p className="text-xs font-medium text-[var(--color-add-text-muted)]">
+                        Niezafakturowane usługi (ZK)
+                      </p>
+                      <p className="font-display text-[30px] sm:text-[32px] font-semibold tabular-nums text-[var(--color-add-graphite)] leading-tight">
+                        {formatNumberPl(activeUnbilledServicesCount)}
+                        <span className="text-[20px] sm:text-[22px] font-semibold text-[var(--color-add-text-secondary)] ml-1.5">
+                          poz.
+                        </span>
+                      </p>
+                      <p
+                        className={`text-xs tabular-nums ${
+                          overdueUnbilledServicesCount > 0
+                            ? 'text-[var(--color-add-danger)] font-medium'
+                            : 'text-[var(--color-add-text-secondary)]'
+                        }`}
+                      >
+                        {overdueUnbilledServicesCount > 0
+                          ? `Po terminie: ${overdueUnbilledServicesCount} · Wszystkie: ${linkedUnbilledServices.length}`
+                          : `Wszystkie w rejestrze: ${linkedUnbilledServices.length}`}
+                      </p>
+                    </button>
                   )}
                 </section>
               )}
@@ -1680,6 +1785,112 @@ export function CompanyDetail360Drawer({
                 )}
               </section>
             </div>
+          )}
+
+          {/* TAB 7: NIEZAFAKTUROWANE USŁUGI */}
+          {effectiveActiveTab === 'unbilled' && canAccessUnbilledServices && (
+            <section className="bg-white border border-[var(--color-add-border)] rounded-lg overflow-hidden">
+              <div className="px-4 py-3 border-b border-[var(--color-add-border)] flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <FileCheck2 className="w-4 h-4 text-[var(--color-add-red)]" />
+                  <h3 className="font-display text-sm font-semibold text-[var(--color-add-graphite)]">
+                    Niezafakturowane usługi ({linkedUnbilledServices.length})
+                  </h3>
+                </div>
+                {onNavigateModule && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onClose();
+                      onNavigateModule('unbilled-services');
+                    }}
+                    className="text-xs text-[var(--color-add-text-secondary)] hover:text-[var(--color-add-graphite)] inline-flex items-center gap-0.5 cursor-pointer"
+                  >
+                    Moduł niezafakturowanych <ArrowUpRight className="w-3 h-3" />
+                  </button>
+                )}
+              </div>
+
+              {linkedUnbilledServices.length === 0 ? (
+                <p className="p-6 text-xs text-[var(--color-add-text-secondary)] text-center">
+                  Brak pozycji niezafakturowanych usług przypisanych do tego klienta.
+                </p>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left border-collapse text-[13px]">
+                    <thead>
+                      <tr className="border-b border-[var(--color-add-border)] bg-[var(--color-add-canvas)] text-xs font-medium text-[var(--color-add-text-muted)]">
+                        <th className="py-2.5 px-4">Numer ZK</th>
+                        <th className="py-2.5 px-4">Usługa</th>
+                        <th className="py-2.5 px-4">Odpowiedzialny</th>
+                        <th className="py-2.5 px-4">Prognozowany termin</th>
+                        <th className="py-2.5 px-4 text-right">Status</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[var(--color-add-border)]">
+                      {linkedUnbilledServices.map((u) => {
+                        const evalRes = evaluateUnbilledServiceDeadline(u, todayIso);
+                        const label = getEffectiveUnbilledStatusLabel(u, todayIso);
+                        const tone: StatusTone = evalRes.isOverdue
+                          ? 'danger'
+                          : u.status === 'ready_for_invoice'
+                            ? 'warning'
+                            : u.status === 'closed'
+                              ? 'success'
+                              : u.status === 'cancelled'
+                                ? 'neutral'
+                                : 'info';
+                        return (
+                          <tr key={u.id} className="hover:bg-[var(--color-add-canvas)]">
+                            <td className="py-2.5 px-4 font-mono font-medium text-[var(--color-add-graphite)] whitespace-nowrap">
+                              {u.zkNumber}
+                            </td>
+                            <td className="py-2.5 px-4 text-[var(--color-add-graphite)]">
+                              <p className="font-medium leading-snug">{u.serviceDescription}</p>
+                              {u.notes && (
+                                <p className="text-xs text-[var(--color-add-text-secondary)] mt-0.5 line-clamp-1">
+                                  {u.notes}
+                                </p>
+                              )}
+                            </td>
+                            <td className="py-2.5 px-4 text-xs text-[var(--color-add-text-secondary)] whitespace-nowrap">
+                              {u.responsiblePerson}
+                            </td>
+                            <td className="py-2.5 px-4 tabular-nums text-xs whitespace-nowrap">
+                              <span
+                                className={
+                                  evalRes.isOverdue
+                                    ? 'font-medium text-[var(--color-add-danger)]'
+                                    : 'text-[var(--color-add-graphite)]'
+                                }
+                              >
+                                {formatPlDate(u.forecastCompletionDate)}
+                              </span>
+                              {u.status === 'open' && (
+                                <span
+                                  className={`block text-[11px] mt-0.5 ${
+                                    evalRes.isOverdue
+                                      ? 'text-[var(--color-add-danger)]'
+                                      : evalRes.isWarning
+                                        ? 'text-[var(--color-add-warning)]'
+                                        : 'text-[var(--color-add-text-secondary)]'
+                                  }`}
+                                >
+                                  {evalRes.summaryText}
+                                </span>
+                              )}
+                            </td>
+                            <td className="py-2.5 px-4 text-right whitespace-nowrap">
+                              <StatusBadge label={label} tone={tone} dot={evalRes.isOverdue} />
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </section>
           )}
         </>
       )}

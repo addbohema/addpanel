@@ -18,6 +18,7 @@ import type {
   SalesOffer,
   ServiceInspection,
   SupportLog,
+  UnbilledService,
 } from '../types/admin';
 import type { ServiceContract, Warranty } from '../types/contracts';
 import { calculateExpiryStatus } from '../types/contracts';
@@ -33,10 +34,12 @@ import {
   formatWeightKg,
   getCurrentMonthKey,
   getCycleMonths,
+  getTodayIso,
   isHikvisionOrderActive,
   isHikvisionOrderCompleted,
   isHikvisionOrderWatchOnHik,
 } from '../utils/adminUtils';
+import { evaluateUnbilledServiceDeadline } from '../utils/unbilledServicesUtils';
 import { computeAllCompaniesProfitability } from '../utils/companyMetrics';
 import {
   collectFleetDeadlines,
@@ -89,6 +92,7 @@ export type AdminNavigationTarget =
   | 'packages-archived'
   | 'companies'
   | 'service-contracts'
+  | 'unbilled-services'
   | 'settings';
 
 interface AdminHomeViewProps {
@@ -106,6 +110,7 @@ interface AdminHomeViewProps {
   foreignPackages: ForeignPackage[];
   serviceContracts?: ServiceContract[];
   warranties?: Warranty[];
+  unbilledServices?: UnbilledService[];
   loading: boolean;
   profile?: UserProfile | null;
   userEmail?: string;
@@ -120,7 +125,7 @@ interface AdminHomeViewProps {
   onQuickCreate?: () => void;
 }
 
-type DashboardQueueModule = AdminModuleKey | 'contracts';
+type DashboardQueueModule = AdminModuleKey | 'contracts' | 'unbilledServices';
 type QueueFilter = 'all' | DashboardQueueModule;
 type UrgencyQuickFilter = 'all' | 'overdue' | 'warning';
 
@@ -149,6 +154,7 @@ const DEFAULT_PERMISSIONS: RoleModulePermissions = {
   canAccessCompanies: true,
   canAccessPackages: true,
   canAccessContracts: true,
+  canAccessUnbilledServices: false,
   canViewMargins: true,
   canViewFinancials: true,
 };
@@ -161,7 +167,7 @@ function isEffectivePermissions(
 
 function isTechnicalIdMetaTag(module: DashboardQueueModule, metaTag: string): boolean {
   if (!metaTag) return false;
-  if (module === 'fleet' || module === 'contracts') return true;
+  if (module === 'fleet' || module === 'contracts' || module === 'unbilledServices') return true;
   if (module === 'hikvision') {
     return metaTag.startsWith('SAP ') || /^[A-Z0-9/-]{3,}$/i.test(metaTag);
   }
@@ -196,6 +202,7 @@ export function AdminHomeView({
   foreignPackages,
   serviceContracts = [],
   warranties = [],
+  unbilledServices = [],
   loading,
   onNavigate,
   onSelectVehicle,
@@ -237,6 +244,7 @@ export function AdminHomeView({
       canAccessCompanies: permsSource.canAccessCompanies,
       canAccessPackages: permsSource.canAccessPackages,
       canAccessContracts: permsSource.canAccessContracts,
+      canAccessUnbilledServices: permsSource.canAccessUnbilledServices,
       canViewContractsFinance,
       canViewCompanyKpis,
       canViewOffersPricing,
@@ -247,6 +255,7 @@ export function AdminHomeView({
   }, [permsSource]);
 
   const currentMonth = getCurrentMonthKey();
+  const todayIso = getTodayIso();
 
   // Fleet summary
   const activeVehicles = useMemo(
@@ -359,7 +368,47 @@ export function AdminHomeView({
       });
     }
     return items;
-  }, [activeContracts, activeWarranties]);
+  }, [activeContracts, activeWarranties, companies]);
+
+  // Unbilled Services summary (automatic Po terminie strictly for status === 'open')
+  const openUnbilledServices = useMemo(
+    () => (perms.canAccessUnbilledServices ? unbilledServices.filter((u) => u.status === 'open') : []),
+    [perms.canAccessUnbilledServices, unbilledServices]
+  );
+  const readyUnbilledServicesCount = useMemo(
+    () =>
+      perms.canAccessUnbilledServices
+        ? unbilledServices.filter((u) => u.status === 'ready_for_invoice').length
+        : 0,
+    [perms.canAccessUnbilledServices, unbilledServices]
+  );
+  const urgentUnbilledTasks = useMemo<DashboardUrgentItem[]>(() => {
+    if (!perms.canAccessUnbilledServices) return [];
+    const items: DashboardUrgentItem[] = [];
+    for (const u of openUnbilledServices) {
+      const evalRes = evaluateUnbilledServiceDeadline(u, todayIso);
+      if (!evalRes.isOverdue && !evalRes.isWarning) continue;
+      items.push({
+        id: `unbilled-${u.id}`,
+        module: 'unbilledServices',
+        moduleLabel: 'Niezafakturowane',
+        title: `${u.clientName} — ${u.serviceDescription}`,
+        subtitle: `Odp.: ${u.responsiblePerson}`,
+        dueDate: u.forecastCompletionDate,
+        daysRemaining: evalRes.daysRemaining ?? 0,
+        urgency: evalRes.isOverdue ? 'overdue' : 'warning',
+        summaryText: evalRes.summaryText,
+        metaTag: u.zkNumber,
+        isTechnicalIdTag: true,
+        recordId: u.id,
+      });
+    }
+    return items;
+  }, [perms.canAccessUnbilledServices, openUnbilledServices, todayIso]);
+  const unbilledOverdueCount = useMemo(
+    () => urgentUnbilledTasks.filter((t) => t.urgency === 'overdue').length,
+    [urgentUnbilledTasks]
+  );
 
   // Support Hours summary
   const monthSupportLogs = useMemo(
@@ -576,9 +625,11 @@ export function AdminHomeView({
       isTechnicalIdTag: isTechnicalIdMetaTag(t.module, t.metaTag),
     }));
 
-    const combined = perms.canAccessContracts
-      ? [...base, ...expiringContractsAndWarranties]
-      : base;
+    const combined = [
+      ...base,
+      ...(perms.canAccessContracts ? expiringContractsAndWarranties : []),
+      ...(perms.canAccessUnbilledServices ? urgentUnbilledTasks : []),
+    ];
 
     const weight = { overdue: 0, warning: 1 };
     return combined.sort((a, b) => {
@@ -593,12 +644,14 @@ export function AdminHomeView({
     perms.canAccessInvoices,
     perms.canAccessInspections,
     perms.canAccessContracts,
+    perms.canAccessUnbilledServices,
     perms.canViewContractsFinance,
     vehicles,
     hikvisionOrders,
     recurringInvoices,
     serviceInspections,
     expiringContractsAndWarranties,
+    urgentUnbilledTasks,
   ]);
 
   const hasDeadlineModules =
@@ -606,7 +659,8 @@ export function AdminHomeView({
     perms.canAccessHikvision ||
     perms.canAccessInvoices ||
     perms.canAccessInspections ||
-    perms.canAccessContracts;
+    perms.canAccessContracts ||
+    perms.canAccessUnbilledServices;
 
   const visibleQueueTabs = useMemo(() => {
     const list: Array<{ id: QueueFilter; label: string }> = [{ id: 'all', label: 'Wszystkie' }];
@@ -615,6 +669,9 @@ export function AdminHomeView({
     if (perms.canAccessInvoices) list.push({ id: 'invoices', label: 'Dokumenty' });
     if (perms.canAccessInspections) list.push({ id: 'inspections', label: 'Przeglądy' });
     if (perms.canAccessContracts) list.push({ id: 'contracts', label: 'Umowy i gwarancje' });
+    if (perms.canAccessUnbilledServices) {
+      list.push({ id: 'unbilledServices', label: 'Niezafakturowane' });
+    }
     return list;
   }, [perms]);
 
@@ -670,6 +727,10 @@ export function AdminHomeView({
     }
     if (task.module === 'contracts') {
       onNavigate('service-contracts');
+      return;
+    }
+    if (task.module === 'unbilledServices') {
+      onNavigate('unbilled-services');
     }
   };
 
@@ -679,6 +740,7 @@ export function AdminHomeView({
     if (perms.canAccessCompanies) scopeLabels.push('firmy B2B');
     if (perms.canAccessSales) scopeLabels.push('oferty handlowe');
     if (perms.canAccessContracts) scopeLabels.push('umowy i gwarancje');
+    if (perms.canAccessUnbilledServices) scopeLabels.push('niezafakturowane usługi');
     if (perms.canAccessHikvision) scopeLabels.push('zamówienia Hikvision');
     if (perms.canAccessInspections) scopeLabels.push('przeglądy serwisowe');
     if (perms.canAccessSupport) scopeLabels.push('wsparcie techniczne');
@@ -752,6 +814,23 @@ export function AdminHomeView({
         )} gwarancji`,
         tone: expiringCount > 0 ? 'warning' : 'default',
         onClick: () => onNavigate('service-contracts'),
+      });
+    }
+
+    if (perms.canAccessUnbilledServices) {
+      const activeUnbilledCount = openUnbilledServices.length + readyUnbilledServicesCount;
+      cards.push({
+        id: 'unbilled-services',
+        label: unbilledOverdueCount > 0 ? 'Niezafakturowane po terminie' : 'Niezafakturowane usługi',
+        value: loading
+          ? '—'
+          : formatNumberPl(unbilledOverdueCount > 0 ? unbilledOverdueCount : activeUnbilledCount),
+        unit: loading ? undefined : 'poz.',
+        helper: `Otwarte: ${formatNumberPl(openUnbilledServices.length)} · Do faktury: ${formatNumberPl(
+          readyUnbilledServicesCount
+        )}`,
+        tone: unbilledOverdueCount > 0 ? 'danger' : readyUnbilledServicesCount > 0 ? 'warning' : 'default',
+        onClick: () => onNavigate('unbilled-services'),
       });
     }
 
@@ -925,6 +1004,9 @@ export function AdminHomeView({
     fleetOverdue,
     fleetWarning,
     onNavigate,
+    openUnbilledServices.length,
+    readyUnbilledServicesCount,
+    unbilledOverdueCount,
   ]);
 
   const hasNoDeadlineRecords =
@@ -932,7 +1014,8 @@ export function AdminHomeView({
     (!perms.canAccessHikvision || hikvisionOrders.length === 0) &&
     (!perms.canAccessInvoices || recurringInvoices.length === 0) &&
     (!perms.canAccessInspections || serviceInspections.length === 0) &&
-    (!perms.canAccessContracts || (serviceContracts.length === 0 && warranties.length === 0));
+    (!perms.canAccessContracts || (serviceContracts.length === 0 && warranties.length === 0)) &&
+    (!perms.canAccessUnbilledServices || unbilledServices.length === 0);
 
   const hasActiveQueueFilter = effectiveQueueFilter !== 'all' || urgencyFilter !== 'all';
 
@@ -985,15 +1068,15 @@ export function AdminHomeView({
                     <div className="flex items-center gap-2.5">
                       <h2
                         id="urgent-queue-heading"
-                        className="font-display text-[18px] sm:text-[20px] font-semibold text-[var(--color-add-graphite)] leading-snug"
+                        className="font-display text-[18px] font-semibold text-[var(--color-add-graphite)] leading-snug"
                       >
                         Wymaga uwagi
                       </h2>
-                      <span className="inline-flex items-center px-2.5 py-0.5 rounded-full bg-[var(--color-add-canvas)] border border-[var(--color-add-border)] tabular-nums text-xs font-semibold text-[var(--color-add-graphite)]">
+                      <span className="inline-flex items-center px-2.5 py-0.5 rounded-full bg-[var(--color-add-canvas)] border border-[var(--color-add-border)] tabular-nums text-[12px] font-medium text-[var(--color-add-graphite)]">
                         {formatNumberPl(allUrgentTasks.length)}
                       </span>
                     </div>
-                    <p className="text-xs sm:text-[13.5px] text-[var(--color-add-text-secondary)] mt-1">
+                    <p className="text-[12px] sm:text-[13px] font-normal text-[var(--color-add-text-secondary)] mt-1">
                       Zaległe i najbliższe terminy z aktywnych modułów, uporządkowane według pilności.
                     </p>
                   </div>
@@ -1013,9 +1096,9 @@ export function AdminHomeView({
                       const isActive = urgencyFilter === item.id;
                       const countBadgeClass =
                         item.id === 'overdue' && item.count > 0
-                          ? 'bg-[#FEF2F2] text-[var(--color-add-danger)] font-semibold'
+                          ? 'bg-[#FEF2F2] text-[var(--color-add-danger)] font-medium'
                           : item.id === 'warning' && item.count > 0
-                            ? 'bg-[#FFFBEB] text-[var(--color-add-warning)] font-semibold'
+                            ? 'bg-[#FFFBEB] text-[var(--color-add-warning)] font-medium'
                             : 'bg-[var(--color-add-border)] text-[var(--color-add-text-secondary)]';
                       return (
                         <button
@@ -1026,15 +1109,15 @@ export function AdminHomeView({
                             setUrgencyFilter(item.id);
                             setUrgentExpanded(false);
                           }}
-                          className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs rounded transition-all whitespace-nowrap cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-add-graphite)]/30 ${
+                          className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-[13px] rounded transition-all whitespace-nowrap cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-add-graphite)]/30 ${
                             isActive
-                              ? 'bg-white text-[var(--color-add-graphite)] font-semibold border border-[var(--color-add-border)] shadow-sm'
+                              ? 'bg-white text-[var(--color-add-graphite)] font-medium border border-[var(--color-add-border)] shadow-sm'
                               : 'border border-transparent text-[var(--color-add-text-secondary)] font-normal hover:text-[var(--color-add-graphite)]'
                           }`}
                         >
                           <span>{item.label}</span>
                           <span
-                            className={`inline-flex items-center justify-center min-w-[20px] px-1.5 py-0.5 rounded-full tabular-nums text-[11px] leading-none ${countBadgeClass}`}
+                            className={`inline-flex items-center justify-center min-w-[20px] px-1.5 py-0.5 rounded-full tabular-nums text-[12px] leading-none ${countBadgeClass}`}
                           >
                             {formatNumberPl(item.count)}
                           </span>
@@ -1071,7 +1154,7 @@ export function AdminHomeView({
                             setQueueFilter(tab.id);
                             setUrgentExpanded(false);
                           }}
-                          className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border text-xs transition-colors whitespace-nowrap cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-add-graphite)]/30 ${
+                          className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border text-[13px] transition-colors whitespace-nowrap cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-add-graphite)]/30 ${
                             active
                               ? 'bg-[var(--color-add-graphite)] text-white border-[var(--color-add-graphite)] font-medium'
                               : 'bg-white text-[var(--color-add-text-secondary)] border-[var(--color-add-border)] font-normal hover:bg-[var(--color-add-canvas)] hover:text-[var(--color-add-graphite)]'
@@ -1079,7 +1162,7 @@ export function AdminHomeView({
                         >
                           <span>{tab.label}</span>
                           <span
-                            className={`inline-flex items-center justify-center px-1.5 py-0.5 rounded tabular-nums text-[11px] font-medium leading-none ${
+                            className={`inline-flex items-center justify-center px-1.5 py-0.5 rounded tabular-nums text-[12px] font-medium leading-none ${
                               active
                                 ? 'bg-white/20 text-white'
                                 : 'bg-[var(--color-add-canvas)] text-[var(--color-add-text-secondary)]'
@@ -1180,17 +1263,17 @@ export function AdminHomeView({
                           className="relative group px-5 sm:px-6 py-4 flex flex-col md:flex-row md:items-center justify-between gap-3 md:gap-5 hover:bg-[var(--color-add-canvas)] focus-within:bg-[var(--color-add-canvas)] transition-colors"
                         >
                           <div className="min-w-0 flex-1 space-y-1.5">
-                            <p className="font-display text-[15px] sm:text-[16px] font-semibold text-[var(--color-add-graphite)] group-hover:text-[var(--color-add-red)] transition-colors leading-snug truncate">
+                            <p className="font-display text-[15px] font-medium text-[var(--color-add-graphite)] group-hover:text-[var(--color-add-red)] transition-colors leading-snug truncate">
                               {task.title}
                             </p>
 
-                            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-[var(--color-add-text-secondary)]">
-                              <span className="inline-flex items-center px-2 py-0.5 rounded bg-[var(--color-add-canvas)] border border-[var(--color-add-border)] text-[11px] font-medium text-[var(--color-add-text-secondary)] whitespace-nowrap">
+                            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[12px] text-[var(--color-add-text-secondary)]">
+                              <span className="inline-flex items-center px-2 py-0.5 rounded bg-[var(--color-add-canvas)] border border-[var(--color-add-border)] text-[12px] font-medium text-[var(--color-add-text-secondary)] whitespace-nowrap">
                                 {task.moduleLabel}
                               </span>
                               {task.metaTag && (
                                 <span
-                                  className={`font-semibold text-[var(--color-add-graphite)] whitespace-nowrap tabular-nums ${
+                                  className={`font-medium text-[var(--color-add-graphite)] whitespace-nowrap tabular-nums ${
                                     task.isTechnicalIdTag ? 'font-mono' : ''
                                   }`}
                                 >
@@ -1212,11 +1295,11 @@ export function AdminHomeView({
 
                           <div className="flex flex-wrap sm:flex-nowrap items-center justify-between md:justify-end gap-3 sm:gap-4 shrink-0">
                             <div className="text-left md:text-right min-w-[120px]">
-                              <p className="text-xs tabular-nums font-semibold text-[var(--color-add-graphite)] whitespace-nowrap">
+                              <p className="text-[13px] tabular-nums font-medium text-[var(--color-add-graphite)] whitespace-nowrap">
                                 {formatPlDate(task.dueDate)}
                               </p>
                               <p
-                                className={`text-xs tabular-nums font-medium mt-0.5 whitespace-nowrap ${
+                                className={`text-[12px] tabular-nums font-medium mt-0.5 whitespace-nowrap ${
                                   task.urgency === 'overdue'
                                     ? 'text-[var(--color-add-danger)]'
                                     : 'text-[var(--color-add-warning)]'
@@ -1233,7 +1316,7 @@ export function AdminHomeView({
                             <button
                               type="button"
                               onClick={() => handleOpenUrgentTask(task)}
-                              className="inline-flex items-center justify-center gap-1.5 px-3.5 py-1.5 min-w-[88px] text-xs font-semibold text-[var(--color-add-graphite)] bg-white border border-[var(--color-add-border-input)] rounded-md group-hover:border-[var(--color-add-graphite)] group-hover:bg-white transition-colors whitespace-nowrap shrink-0 cursor-pointer after:absolute after:inset-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-add-graphite)]/30"
+                              className="inline-flex items-center justify-center gap-1.5 px-3.5 py-1.5 min-w-[88px] text-[13px] font-medium text-[var(--color-add-graphite)] bg-white border border-[var(--color-add-border-input)] rounded-md group-hover:border-[var(--color-add-graphite)] group-hover:bg-white transition-colors whitespace-nowrap shrink-0 cursor-pointer after:absolute after:inset-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-add-graphite)]/30"
                             >
                               <span>{task.module === 'fleet' ? 'Karta' : 'Otwórz'}</span>
                               <ArrowRight
@@ -1249,7 +1332,7 @@ export function AdminHomeView({
 
                   {filteredUrgentTasks.length > DEFAULT_URGENT_LIMIT && (
                     <div className="px-5 sm:px-6 py-3 border-t border-[var(--color-add-border)] bg-[var(--color-add-canvas)] flex items-center justify-between gap-4">
-                      <span className="text-xs text-[var(--color-add-text-secondary)] tabular-nums font-medium">
+                      <span className="text-[12px] text-[var(--color-add-text-secondary)] tabular-nums font-normal">
                         Wyświetlono {formatNumberPl(visibleUrgentTasks.length)} z{' '}
                         {formatNumberPl(filteredUrgentTasks.length)} spraw
                       </span>
@@ -1305,14 +1388,14 @@ export function AdminHomeView({
               <div className="px-5 py-4 border-b border-[var(--color-add-border)] flex items-center justify-between gap-3">
                 <div className="flex items-center gap-2">
                   <Clock className="w-4 h-4 text-[var(--color-add-red)]" aria-hidden="true" />
-                  <h2 className="font-display text-[15px] font-semibold text-[var(--color-add-graphite)]">
+                  <h2 className="font-display text-[15px] font-medium text-[var(--color-add-graphite)]">
                     Najbliższe zaplanowane calle ({formatNumberPl(plannedSupportLogs.length)})
                   </h2>
                 </div>
                 <button
                   type="button"
                   onClick={() => onNavigate('support-planned')}
-                  className="inline-flex items-center gap-1 text-xs font-semibold text-[var(--color-add-graphite)] hover:text-[var(--color-add-red)] transition-colors cursor-pointer whitespace-nowrap"
+                  className="inline-flex items-center gap-1 text-[13px] font-medium text-[var(--color-add-graphite)] hover:text-[var(--color-add-red)] transition-colors cursor-pointer whitespace-nowrap"
                 >
                   Wszystkie
                   <ArrowRight className="w-3 h-3" />
@@ -1325,25 +1408,25 @@ export function AdminHomeView({
                     className="px-5 py-3.5 flex items-start justify-between gap-3 hover:bg-[var(--color-add-canvas)] transition-colors"
                   >
                     <div className="min-w-0 space-y-1">
-                      <p className="text-xs font-semibold text-[var(--color-add-graphite)] truncate">
+                      <p className="text-[14px] font-medium text-[var(--color-add-graphite)] truncate">
                         {log.clientName}
                       </p>
-                      <div className="flex flex-wrap items-center gap-1.5 text-xs text-[var(--color-add-text-secondary)]">
-                        <span className="tabular-nums font-medium">
+                      <div className="flex flex-wrap items-center gap-1.5 text-[12px] text-[var(--color-add-text-secondary)]">
+                        <span className="tabular-nums font-normal">
                           {formatPlDate(log.date)}
                           {log.startTime ? ` ${log.startTime}` : ''}
                         </span>
                         {log.ticketRef && (
                           <>
                             <span className="text-[#9CA3AF]">·</span>
-                            <span className="font-mono text-[11px] text-[var(--color-add-graphite)]">
+                            <span className="font-mono text-[12px] text-[var(--color-add-graphite)]">
                               {log.ticketRef}
                             </span>
                           </>
                         )}
                       </div>
                       {log.description && (
-                        <p className="text-xs text-[var(--color-add-text-secondary)] line-clamp-1">
+                        <p className="text-[12px] font-normal text-[var(--color-add-text-secondary)] line-clamp-1">
                           {log.description}
                         </p>
                       )}
@@ -1351,7 +1434,7 @@ export function AdminHomeView({
                     <button
                       type="button"
                       onClick={() => onNavigate('support-planned')}
-                      className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium text-[var(--color-add-graphite)] hover:text-[var(--color-add-red)] border border-transparent hover:border-[var(--color-add-border)] rounded transition-colors cursor-pointer whitespace-nowrap shrink-0 mt-0.5"
+                      className="inline-flex items-center gap-1 px-2 py-1 text-[13px] font-medium text-[var(--color-add-graphite)] hover:text-[var(--color-add-red)] border border-transparent hover:border-[var(--color-add-border)] rounded transition-colors cursor-pointer whitespace-nowrap shrink-0 mt-0.5"
                     >
                       <span>Otwórz</span>
                       <ArrowRight className="w-3 h-3" />
@@ -1374,11 +1457,11 @@ export function AdminHomeView({
                   <div>
                     <h2
                       id="executive-kpi-heading"
-                      className="font-display text-[15px] font-semibold text-[var(--color-add-graphite)] leading-snug"
+                      className="font-display text-[15px] font-medium text-[var(--color-add-graphite)] leading-snug"
                     >
                       KPI zarządcze i bilans operacyjny
                     </h2>
-                    <p className="text-[11.5px] text-[var(--color-add-text-secondary)]">
+                    <p className="text-[12px] font-normal text-[var(--color-add-text-secondary)]">
                       Rozliczenia i wykorzystanie pakietów ({currentMonth})
                     </p>
                   </div>
@@ -1387,7 +1470,7 @@ export function AdminHomeView({
                   <button
                     type="button"
                     onClick={() => onNavigate('invoices-all')}
-                    className="inline-flex items-center gap-1 text-xs font-semibold text-[var(--color-add-graphite)] hover:text-[var(--color-add-red)] transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                    className="inline-flex items-center gap-1 text-[13px] font-medium text-[var(--color-add-graphite)] hover:text-[var(--color-add-red)] transition-colors cursor-pointer whitespace-nowrap shrink-0"
                   >
                     <span>Dokumenty</span>
                     <ArrowRight className="w-3 h-3" aria-hidden="true" />
@@ -1400,22 +1483,22 @@ export function AdminHomeView({
                 {canShowExecutiveMrr && (
                   <div className="p-5 space-y-3">
                     <div>
-                      <p className="text-xs font-semibold text-[var(--color-add-text-secondary)] uppercase tracking-wider">
+                      <p className="text-[13px] font-medium text-[var(--color-add-text-secondary)]">
                         Przychód miesięczny (MRR netto)
                       </p>
-                      <p className="font-display text-[28px] sm:text-[30px] leading-none font-semibold text-[var(--color-add-graphite)] tabular-nums mt-2 whitespace-nowrap">
+                      <p className="font-display text-[32px] leading-none font-semibold text-[var(--color-add-graphite)] tabular-nums mt-2 whitespace-nowrap">
                         {loading ? '—' : formatPln(mrrMetrics.invoicesMrr)}
                       </p>
-                      <p className="text-xs text-[var(--color-add-text-secondary)] mt-2 tabular-nums">
+                      <p className="text-[12px] font-normal text-[var(--color-add-text-secondary)] mt-2 tabular-nums">
                         Serwisowe: {formatPln(mrrMetrics.serviceMrr)} · Okresowe:{' '}
                         {formatPln(mrrMetrics.periodicMrr)}
                       </p>
                     </div>
                     <div className="pt-2.5 border-t border-[var(--color-add-border-subtle)] flex items-baseline justify-between gap-3">
-                      <span className="text-xs text-[var(--color-add-text-secondary)]">
+                      <span className="text-[12px] font-normal text-[var(--color-add-text-secondary)]">
                         Portfel roczny (ARR netto)
                       </span>
-                      <span className="tabular-nums text-sm font-semibold text-[var(--color-add-success)] whitespace-nowrap">
+                      <span className="tabular-nums text-[14px] font-semibold text-[var(--color-add-success)] whitespace-nowrap">
                         {loading ? '—' : formatPln(mrrMetrics.totalArr)}
                       </span>
                     </div>
@@ -1427,36 +1510,36 @@ export function AdminHomeView({
                   <div className="p-5 space-y-3">
                     <div className="flex items-start justify-between gap-3">
                       <div>
-                        <p className="text-xs font-semibold text-[var(--color-add-text-secondary)] uppercase tracking-wider">
+                        <p className="text-[13px] font-medium text-[var(--color-add-text-secondary)]">
                           Godziny wsparcia ({currentMonth})
                         </p>
-                        <p className="font-display text-[26px] sm:text-[28px] leading-none font-semibold text-[var(--color-add-graphite)] tabular-nums mt-2">
+                        <p className="font-display text-[32px] leading-none font-semibold text-[var(--color-add-graphite)] tabular-nums mt-2">
                           {loading ? '—' : formatHours(monthSupportHours)}
                         </p>
                       </div>
                       <div className="text-right">
-                        <p className="text-xs text-[var(--color-add-text-secondary)]">Poprzedni mies.</p>
-                        <p className="tabular-nums text-sm font-medium text-[var(--color-add-graphite)] mt-1">
+                        <p className="text-[12px] font-normal text-[var(--color-add-text-secondary)]">Poprzedni mies.</p>
+                        <p className="tabular-nums text-[14px] font-medium text-[var(--color-add-graphite)] mt-1">
                           {formatHours(prevMonthSupportHours)}
                         </p>
                       </div>
                     </div>
-                    <div className="pt-2.5 border-t border-[var(--color-add-border-subtle)] grid grid-cols-3 gap-2 text-xs tabular-nums">
+                    <div className="pt-2.5 border-t border-[var(--color-add-border-subtle)] grid grid-cols-3 gap-2 text-[12px] tabular-nums">
                       <div>
-                        <p className="text-[var(--color-add-text-secondary)]">Umowa</p>
-                        <p className="font-semibold text-[var(--color-add-graphite)] mt-0.5">
+                        <p className="text-[var(--color-add-text-secondary)] font-normal">Umowa</p>
+                        <p className="font-medium text-[var(--color-add-graphite)] mt-0.5 text-[13px]">
                           {formatHours(monthSupportContractHours)}
                         </p>
                       </div>
                       <div>
-                        <p className="text-[var(--color-add-text-secondary)]">Płatne</p>
-                        <p className="font-semibold text-[var(--color-add-danger)] mt-0.5">
+                        <p className="text-[var(--color-add-text-secondary)] font-normal">Płatne</p>
+                        <p className="font-medium text-[var(--color-add-danger)] mt-0.5 text-[13px]">
                           {formatHours(monthSupportBillableHours)}
                         </p>
                       </div>
                       <div>
-                        <p className="text-[var(--color-add-text-secondary)]">Gwarancja</p>
-                        <p className="font-semibold text-[var(--color-add-success)] mt-0.5">
+                        <p className="text-[var(--color-add-text-secondary)] font-normal">Gwarancja</p>
+                        <p className="font-medium text-[var(--color-add-success)] mt-0.5 text-[13px]">
                           {formatHours(monthSupportWarrantyHours)}
                         </p>
                       </div>
@@ -1468,7 +1551,7 @@ export function AdminHomeView({
                 <div className="p-5 space-y-3">
                   <div>
                     <div className="flex items-center justify-between gap-2">
-                      <p className="text-xs font-semibold text-[var(--color-add-text-secondary)] uppercase tracking-wider">
+                      <p className="text-[13px] font-medium text-[var(--color-add-text-secondary)]">
                         {canShowContractProfitability
                           ? `Pakiety wsparcia (${currentMonth})`
                           : `Wsparcie klientów (${currentMonth})`}
@@ -1566,17 +1649,17 @@ export function AdminHomeView({
                   {perms.canAccessSales && (
                     <div className="pt-2.5 border-t border-[var(--color-add-border-subtle)] flex items-baseline justify-between gap-3">
                       <div>
-                        <p className="text-xs font-semibold text-[var(--color-add-text-secondary)]">
+                        <p className="text-[13px] font-medium text-[var(--color-add-text-secondary)]">
                           Oferty handlowe (wygrane)
                         </p>
-                        <p className="text-xs text-[var(--color-add-text-secondary)] mt-0.5 tabular-nums">
+                        <p className="text-[12px] font-normal text-[var(--color-add-text-secondary)] mt-0.5 tabular-nums">
                           {salesConversionRate !== null
                             ? `Skuteczność: ${salesConversionRate}% (${salesAcceptedCount} wygr.)`
                             : `Zaakceptowanych: ${salesAcceptedCount}`}
                         </p>
                       </div>
                       {perms.canViewOffersPricing && (
-                        <p className="tabular-nums text-sm font-semibold text-[var(--color-add-graphite)] whitespace-nowrap">
+                        <p className="tabular-nums text-[14px] font-semibold text-[var(--color-add-graphite)] whitespace-nowrap">
                           {formatOfferPln(salesAcceptedNet, false)}
                         </p>
                       )}
@@ -1587,45 +1670,69 @@ export function AdminHomeView({
             </section>
           )}
 
-          {/* Operational Assets Overview Card (rendered when user does not have executive summary or has fleet/companies) */}
-          {!canShowExecutiveSummary && (perms.canAccessCompanies || perms.canAccessFleet || perms.canAccessContracts) && (
-            <section className="bg-white border border-[var(--color-add-border)] rounded-lg overflow-hidden shadow-[var(--shadow-subtle)]">
-              <div className="px-5 py-4 border-b border-[var(--color-add-border)]">
-                <h2 className="font-display text-[15px] font-semibold text-[var(--color-add-graphite)]">
-                  Podsumowanie operacyjne
-                </h2>
-                <p className="text-xs text-[var(--color-add-text-secondary)] mt-0.5">
-                  Bieżące zasoby pod opieką
-                </p>
-              </div>
-              <div className="p-5 divide-y divide-[var(--color-add-border-subtle)] space-y-3 text-xs">
-                {perms.canAccessCompanies && (
-                  <div className="flex items-center justify-between pb-3">
-                    <span className="text-[var(--color-add-text-secondary)] font-medium">Baza firm B2B</span>
-                    <span className="font-semibold text-[var(--color-add-graphite)] tabular-nums text-sm">
-                      {formatNumberPl(activeCompaniesCount)}
-                    </span>
-                  </div>
-                )}
-                {perms.canAccessContracts && (
-                  <div className="flex items-center justify-between py-3">
-                    <span className="text-[var(--color-add-text-secondary)] font-medium">Aktywne umowy SLA</span>
-                    <span className="font-semibold text-[var(--color-add-graphite)] tabular-nums text-sm">
-                      {formatNumberPl(activeContracts.length)}
-                    </span>
-                  </div>
-                )}
-                {perms.canAccessFleet && (
-                  <div className="flex items-center justify-between pt-3">
-                    <span className="text-[var(--color-add-text-secondary)] font-medium">Pojazdy we flocie</span>
-                    <span className="font-semibold text-[var(--color-add-graphite)] tabular-nums text-sm">
-                      {formatNumberPl(activeVehicles.length)}
-                    </span>
-                  </div>
-                )}
-              </div>
-            </section>
-          )}
+          {/* Operational Assets Overview Card (rendered when user does not have executive summary or has fleet/companies/unbilledServices) */}
+          {!canShowExecutiveSummary &&
+            (perms.canAccessCompanies ||
+              perms.canAccessFleet ||
+              perms.canAccessContracts ||
+              perms.canAccessUnbilledServices) && (
+              <section className="bg-white border border-[var(--color-add-border)] rounded-lg overflow-hidden shadow-[var(--shadow-subtle)]">
+                <div className="px-5 py-4 border-b border-[var(--color-add-border)]">
+                  <h2 className="font-display text-[15px] font-medium text-[var(--color-add-graphite)]">
+                    Podsumowanie operacyjne
+                  </h2>
+                  <p className="text-[12px] font-normal text-[var(--color-add-text-secondary)] mt-0.5">
+                    Bieżące zasoby pod opieką
+                  </p>
+                </div>
+                <div className="p-5 divide-y divide-[var(--color-add-border-subtle)] text-[13px]">
+                  {perms.canAccessCompanies && (
+                    <div className="flex items-center justify-between py-2.5 first:pt-0 last:pb-0">
+                      <span className="text-[var(--color-add-text-secondary)] font-normal">Baza firm B2B</span>
+                      <span className="font-medium text-[var(--color-add-graphite)] tabular-nums text-[14px]">
+                        {formatNumberPl(activeCompaniesCount)}
+                      </span>
+                    </div>
+                  )}
+                  {perms.canAccessContracts && (
+                    <div className="flex items-center justify-between py-2.5 first:pt-0 last:pb-0">
+                      <span className="text-[var(--color-add-text-secondary)] font-normal">Aktywne umowy SLA</span>
+                      <span className="font-medium text-[var(--color-add-graphite)] tabular-nums text-[14px]">
+                        {formatNumberPl(activeContracts.length)}
+                      </span>
+                    </div>
+                  )}
+                  {perms.canAccessUnbilledServices && (
+                    <button
+                      type="button"
+                      onClick={() => onNavigate('unbilled-services')}
+                      className="w-full flex items-center justify-between py-2.5 first:pt-0 last:pb-0 text-left hover:text-[var(--color-add-red)] transition-colors cursor-pointer"
+                    >
+                      <span className="text-[var(--color-add-text-secondary)] font-normal">
+                        Niezafakturowane usługi (aktywne)
+                      </span>
+                      <span
+                        className={`font-medium tabular-nums text-[14px] ${
+                          unbilledOverdueCount > 0
+                            ? 'text-[var(--color-add-danger)]'
+                            : 'text-[var(--color-add-graphite)]'
+                        }`}
+                      >
+                        {formatNumberPl(openUnbilledServices.length + readyUnbilledServicesCount)}
+                      </span>
+                    </button>
+                  )}
+                  {perms.canAccessFleet && (
+                    <div className="flex items-center justify-between py-2.5 first:pt-0 last:pb-0">
+                      <span className="text-[var(--color-add-text-secondary)] font-normal">Pojazdy we flocie</span>
+                      <span className="font-medium text-[var(--color-add-graphite)] tabular-nums text-[14px]">
+                        {formatNumberPl(activeVehicles.length)}
+                      </span>
+                    </div>
+                  )}
+                </div>
+              </section>
+            )}
         </div>
       </div>
     </div>

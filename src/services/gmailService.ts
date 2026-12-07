@@ -1,3 +1,8 @@
+import {
+  buildUnifiedAddEmailHtml,
+  prepareEmailHtmlWithInlineLogo,
+} from '../utils/emailTemplate';
+
 // Client-side Google Workspace Gmail API sender (strictly in-memory OAuth token cache).
 // Never persists OAuth access tokens in localStorage or sessionStorage.
 
@@ -57,6 +62,10 @@ function utf8ToBase64(input: string): string {
   return btoa(binary);
 }
 
+function wrapBase64(base64: string): string {
+  return base64.replace(/(.{1,76})/g, '$1\r\n').trimEnd();
+}
+
 function utf8ToBase64Url(input: string): string {
   return utf8ToBase64(input).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
 }
@@ -66,18 +75,10 @@ function encodeMimeHeaderUtf8(value: string): string {
   return `=?UTF-8?B?${utf8ToBase64(value)}?=`;
 }
 
-function escapeHtml(str: string): string {
-  return str
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
-}
-
 export interface AdminReminderEmailTemplateParams {
   moduleLabel: string;
   urgencyLabel: string;
+  isUrgent?: boolean;
   headline: string;
   message: string;
   details: { label: string; value: string; accent?: boolean }[];
@@ -85,71 +86,67 @@ export interface AdminReminderEmailTemplateParams {
 }
 
 export function buildAdminReminderEmailHtml(params: AdminReminderEmailTemplateParams): string {
-  const rowsHtml = params.details
-    .map(
-      (row) => `<tr>
-          <td style="padding:10px 0;border-bottom:1px solid #E5E7EB;color:#6B7280;font-size:13px;">${escapeHtml(row.label)}</td>
-          <td style="padding:10px 0;border-bottom:1px solid #E5E7EB;color:${row.accent ? '#E22322' : '#1D1E20'};font-size:13px;font-weight:${row.accent ? '700' : '600'};text-align:right;font-family:monospace;">${escapeHtml(row.value)}</td>
-        </tr>`
-    )
-    .join('');
+  return buildUnifiedAddEmailHtml({
+    documentTitle: `ADD Panel — ${params.moduleLabel}`,
+    moduleLabel: params.moduleLabel,
+    headerMeta: `${params.moduleLabel} · Przypomnienie`,
+    urgencyLabel: params.urgencyLabel,
+    isUrgent: params.isUrgent,
+    headline: params.headline,
+    message: params.message,
+    details: params.details,
+    actionLink: params.actionLink,
+    footerNote:
+      'Wiadomość wysłana z systemu firmowego ADD Panel za pośrednictwem podłączonego konta Google (Gmail).',
+  });
+}
 
-  const linkHtml =
-    params.actionLink && /^https?:\/\/[^\s]+$/i.test(params.actionLink.url)
-      ? `<div style="margin:0 0 20px 0;">
-          <a href="${escapeHtml(params.actionLink.url)}" style="display:inline-block;padding:10px 16px;background:#E22322;color:#FFFFFF;text-decoration:none;font-size:13px;font-weight:600;border-radius:6px;">
-            ${escapeHtml(params.actionLink.label)}
-          </a>
-        </div>`
-      : '';
+export function buildGmailMimeMessage(params: {
+  to: string;
+  cc?: string;
+  subject: string;
+  html: string;
+  boundary?: string;
+}): string {
+  const toClean = params.to.trim();
+  const headers: string[] = [`To: ${toClean}`];
+  if (params.cc && params.cc.trim().includes('@')) {
+    headers.push(`Cc: ${params.cc.trim()}`);
+  }
+  headers.push(
+    `Subject: ${encodeMimeHeaderUtf8(params.subject.trim().slice(0, 200))}`,
+    'MIME-Version: 1.0'
+  );
 
-  return `<!doctype html>
-<html lang="pl">
-<head>
-  <meta charset="utf-8" />
-  <title>ADD Panel — ${escapeHtml(params.moduleLabel)}</title>
-</head>
-<body style="margin:0;padding:24px;background-color:#F6F6F7;font-family:'DM Sans',Arial,sans-serif;color:#1D1E20;">
-  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:600px;margin:0 auto;background:#FFFFFF;border:1px solid #E5E7EB;border-radius:8px;overflow:hidden;">
-    <tr>
-      <td style="background:#222326;padding:20px 28px;border-bottom:3px solid #E22322;">
-        <table width="100%" cellpadding="0" cellspacing="0">
-          <tr>
-            <td style="color:#FFFFFF;font-size:20px;font-weight:700;letter-spacing:-0.02em;">
-              <span style="color:#E22322;">add</span> Panel
-            </td>
-            <td style="color:#D1D5DB;font-size:12px;text-align:right;">
-              ${escapeHtml(params.moduleLabel)} · Przypomnienie
-            </td>
-          </tr>
-        </table>
-      </td>
-    </tr>
-    <tr>
-      <td style="padding:28px;">
-        <p style="margin:0 0 8px 0;font-size:12px;font-weight:600;color:#E22322;letter-spacing:0.04em;text-transform:uppercase;">
-          ${escapeHtml(params.urgencyLabel)}
-        </p>
-        <h1 style="margin:0 0 16px 0;font-size:20px;line-height:1.3;color:#1D1E20;">
-          ${escapeHtml(params.headline)}
-        </h1>
-        <p style="margin:0 0 20px 0;font-size:14px;line-height:1.6;color:#374151;white-space:pre-line;">
-          ${escapeHtml(params.message)}
-        </p>
-        ${linkHtml}
-        ${
-          rowsHtml
-            ? `<table width="100%" cellpadding="0" cellspacing="0" style="border-top:1px solid #E5E7EB;margin-bottom:24px;">${rowsHtml}</table>`
-            : ''
-        }
-        <p style="margin:0;font-size:12px;color:#6B7280;line-height:1.5;">
-          Wiadomość wysłana z systemu firmowego ADD Panel za pośrednictwem podłączonego konta Google (Gmail).
-        </p>
-      </td>
-    </tr>
-  </table>
-</body>
-</html>`;
+  const prepared = prepareEmailHtmlWithInlineLogo(params.html);
+  const htmlBase64 = wrapBase64(utf8ToBase64(prepared.html));
+
+  if (!prepared.logoBase64) {
+    headers.push('Content-Type: text/html; charset="UTF-8"', 'Content-Transfer-Encoding: base64');
+    return `${headers.join('\r\n')}\r\n\r\n${htmlBase64}`;
+  }
+
+  const boundary = params.boundary || `add-panel-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+  headers.push(`Content-Type: multipart/related; boundary="${boundary}"`);
+
+  const logoBase64Wrapped = wrapBase64(prepared.logoBase64);
+  return [
+    headers.join('\r\n'),
+    '',
+    `--${boundary}`,
+    'Content-Type: text/html; charset="UTF-8"',
+    'Content-Transfer-Encoding: base64',
+    '',
+    htmlBase64,
+    `--${boundary}`,
+    'Content-Type: image/png; name="add-logo.png"',
+    'Content-Disposition: inline; filename="add-logo.png"',
+    'Content-Transfer-Encoding: base64',
+    `Content-ID: <${prepared.cid}>`,
+    '',
+    logoBase64Wrapped,
+    `--${boundary}--`,
+  ].join('\r\n');
 }
 
 export interface SendGmailResult {
@@ -177,21 +174,12 @@ export async function sendEmailViaGmail(params: {
     throw new Error('Podaj poprawny adres e-mail odbiorcy.');
   }
 
-  const headers: string[] = [
-    `To: ${toClean}`,
-  ];
-  if (params.cc && params.cc.trim().includes('@')) {
-    headers.push(`Cc: ${params.cc.trim()}`);
-  }
-  headers.push(
-    `Subject: ${encodeMimeHeaderUtf8(params.subject.trim().slice(0, 200))}`,
-    'MIME-Version: 1.0',
-    'Content-Type: text/html; charset="UTF-8"',
-    'Content-Transfer-Encoding: base64'
-  );
-
-  const htmlBase64 = utf8ToBase64(params.html);
-  const rawMime = `${headers.join('\r\n')}\r\n\r\n${htmlBase64}`;
+  const rawMime = buildGmailMimeMessage({
+    to: toClean,
+    cc: params.cc,
+    subject: params.subject,
+    html: params.html,
+  });
   const rawEncoded = utf8ToBase64Url(rawMime);
 
   const response = await fetch('https://gmail.googleapis.com/gmail/v1/users/me/messages/send', {

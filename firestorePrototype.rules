@@ -1,0 +1,195 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isVerified() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    function memberDocPath() {
+      return /databases/$(database)/documents/authorizedMembers/$(request.auth.token.email.lower());
+    }
+
+    function isActiveMemberDocRaw() {
+      return exists(memberDocPath()) && get(memberDocPath()).data.status == 'active';
+    }
+
+    function memberData() {
+      return get(memberDocPath()).data;
+    }
+
+    function memberRolesFromDoc(m) {
+      return 'roles' in m && m.roles is list ? m.roles : ('role' in m && m.role is string ? [m.role] : []);
+    }
+
+    function isDynamicRbacInitialized() {
+      return exists(/databases/$(database)/documents/rbacConfig/roleMatrix) &&
+        get(/databases/$(database)/documents/rbacConfig/roleMatrix).data.initialized == true;
+    }
+
+    function roleMatrixData() {
+      return get(/databases/$(database)/documents/rbacConfig/roleMatrix).data;
+    }
+
+    function dynamicRolesMatchPerm(roles, permKey, rm) {
+      let permRolesMap = 'permRoles' in rm && rm.permRoles is map ? rm.permRoles : {};
+      let allowedList = permKey in permRolesMap && permRolesMap[permKey] is list ? permRolesMap[permKey] : [];
+      return roles.hasAny(allowedList);
+    }
+
+    function docHasPermission(m, roles, init, rm, permKey, legacyModRoles) {
+      let hasDenies = 'denies' in m && m.denies is list;
+      let hasGrants = 'grants' in m && m.grants is list;
+      return !(hasDenies && m.denies.hasAny([permKey, 'module.sales'])) && (
+        (init ? dynamicRolesMatchPerm(roles, permKey, rm) : roles.hasAny(legacyModRoles)) ||
+        (hasGrants && m.grants.hasAny([permKey, 'module.sales']))
+      );
+    }
+
+    function canReadSales() {
+      let m = memberData();
+      let roles = memberRolesFromDoc(m);
+      let init = isDynamicRbacInitialized();
+      let rm = init ? roleMatrixData() : {};
+      return docHasPermission(m, roles, init, rm, 'sales.view', ['admin', 'member', 'sales']);
+    }
+
+    function canCreateSales() {
+      let m = memberData();
+      let roles = memberRolesFromDoc(m);
+      let init = isDynamicRbacInitialized();
+      let rm = init ? roleMatrixData() : {};
+      return docHasPermission(m, roles, init, rm, 'sales.create', ['admin', 'member', 'sales']);
+    }
+
+    function canEditSales() {
+      let m = memberData();
+      let roles = memberRolesFromDoc(m);
+      let init = isDynamicRbacInitialized();
+      let rm = init ? roleMatrixData() : {};
+      return docHasPermission(m, roles, init, rm, 'sales.edit', ['admin', 'member', 'sales']);
+    }
+
+    function canManagePricing() {
+      let m = memberData();
+      let roles = memberRolesFromDoc(m);
+      let init = isDynamicRbacInitialized();
+      let rm = init ? roleMatrixData() : {};
+      return docHasPermission(m, roles, init, rm, 'finance.offers_pricing', ['admin']);
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128;
+    }
+
+    function isEmailOrEmpty(val) {
+      return val is string && (val.size() == 0 || (val.size() >= 5 && val.size() <= 120 && val.matches('^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$')));
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidPrototypeHeader(data) {
+      return data.keys().hasAll([
+          'ownerId', 'refNumber', 'revisionNumber', 'revisionDescription',
+          'documentDate', 'validDays', 'status', 'pricingStatus',
+          'clientName', 'clientDetails', 'clientEmail', 'siteName',
+          'installationType', 'systemName', 'manufacturerCountry', 'preparedBy',
+          'commercialTerms', 'internalNotes', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerId', 'refNumber', 'revisionNumber', 'revisionDescription',
+          'documentDate', 'validDays', 'status', 'pricingStatus', 'pricingStatusNote',
+          'clientName', 'clientDetails', 'clientEmail', 'siteName',
+          'installationType', 'systemName', 'manufacturerCountry', 'preparedBy',
+          'commercialTerms', 'internalNotes', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.ownerId) &&
+        data.refNumber is string && data.refNumber.size() >= 1 && data.refNumber.size() <= 60 &&
+        data.revisionNumber is number && data.revisionNumber >= 1 && data.revisionNumber <= 99 &&
+        data.revisionDescription is string && data.revisionDescription.size() <= 300 &&
+        data.documentDate is string &&
+        data.validDays is number && data.validDays >= 1 && data.validDays <= 365 &&
+        data.status in ['draft', 'sent', 'accepted', 'rejected'] &&
+        data.pricingStatus in ['priced', 'pending_repricing'] &&
+        (!('pricingStatusNote' in data) || (data.pricingStatusNote is string && data.pricingStatusNote.size() <= 240)) &&
+        data.clientName is string && data.clientName.size() >= 1 && data.clientName.size() <= 160 &&
+        data.clientDetails is string && data.clientDetails.size() <= 400 &&
+        isEmailOrEmpty(data.clientEmail) &&
+        data.siteName is string && data.siteName.size() <= 240 &&
+        data.installationType is string && data.installationType.size() <= 160 &&
+        data.systemName is string && data.systemName.size() <= 120 &&
+        data.manufacturerCountry is string && data.manufacturerCountry.size() <= 120 &&
+        data.preparedBy is string && data.preparedBy.size() >= 1 && data.preparedBy.size() <= 120 &&
+        data.commercialTerms is string && data.commercialTerms.size() <= 1500 &&
+        data.internalNotes is string && data.internalNotes.size() <= 1000 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidPrototypeItem(data) {
+      return data.keys().hasAll(['category', 'symbol', 'description', 'quantity']) &&
+        data.keys().hasOnly(['category', 'symbol', 'description', 'quantity']) &&
+        data.category is string && data.category.size() >= 1 && data.category.size() <= 120 &&
+        data.symbol is string && data.symbol.size() >= 1 && data.symbol.size() <= 80 &&
+        data.description is string && data.description.size() >= 1 && data.description.size() <= 1000 &&
+        data.quantity is number && data.quantity >= 1 && data.quantity <= 1000;
+    }
+
+    match /salesOfferHeaders/{offerId} {
+      allow get, list: if isVerified() && isActiveMemberDocRaw() && canReadSales();
+      allow create: if isVerified() && isActiveMemberDocRaw() && canCreateSales() &&
+        isValidId(offerId) &&
+        isValidPrototypeHeader(incoming()) &&
+        incoming().ownerId == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isVerified() && isActiveMemberDocRaw() && canEditSales() &&
+        isValidId(offerId) &&
+        isValidPrototypeHeader(incoming()) &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          existing().pricingStatus != 'pending_repricing' ||
+          incoming().pricingStatus != 'priced' ||
+          canManagePricing()
+        ) &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'revisionNumber', 'revisionDescription', 'documentDate', 'validDays',
+          'status', 'pricingStatus', 'pricingStatusNote', 'clientName', 'clientDetails',
+          'clientEmail', 'siteName', 'installationType', 'systemName', 'manufacturerCountry',
+          'preparedBy', 'commercialTerms', 'internalNotes', 'updatedAt'
+        ]);
+      allow delete: if isVerified() && isActiveMemberDocRaw() && canEditSales() && isValidId(offerId);
+
+      match /items/{itemId} {
+        allow get, list: if isVerified() && isActiveMemberDocRaw() && canReadSales() && isValidId(itemId);
+        allow create, update: if isVerified() && isActiveMemberDocRaw() && canEditSales() &&
+          isValidId(itemId) &&
+          isValidPrototypeItem(incoming()) &&
+          existsAfter(/databases/$(database)/documents/salesOfferHeaders/$(offerId)) &&
+          getAfter(/databases/$(database)/documents/salesOfferHeaders/$(offerId)).data.pricingStatus == 'pending_repricing';
+        allow delete: if isVerified() && isActiveMemberDocRaw() && canEditSales() && isValidId(itemId);
+      }
+    }
+
+    match /authorizedMembers/{memberId} {
+      allow get, list: if isVerified();
+    }
+
+    match /rbacConfig/{configId} {
+      allow get, list: if isVerified();
+    }
+
+    // Fallback block for other docs
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

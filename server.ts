@@ -11,12 +11,18 @@ import { createRequire } from 'module';
 import nodemailer from 'nodemailer';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import type webpushType from 'web-push';
-import type { EffectivePermissions } from './src/utils/rbac';
+import type { EffectivePermissions } from './src/utils/rbac.ts';
 import {
   checkMemberRevocationStatus,
   fetchLiveServerMemberAccess,
   sanitizeParsedOfferByPermissions,
-} from './src/server/rbacServerResolver';
+} from './src/server/rbacServerResolver.ts';
+import {
+  ADD_EMAIL_LOGO_CID,
+  buildUnifiedAddEmailHtml,
+  isUrgentEmailLabel,
+  prepareEmailHtmlWithInlineLogo,
+} from './src/utils/emailTemplate.ts';
 
 const require = createRequire(import.meta.url);
 const webpush = require('web-push') as typeof webpushType;
@@ -587,15 +593,6 @@ function isSmtpConfigured(): boolean {
   return Boolean(process.env.SMTP_HOST && process.env.SMTP_USER && process.env.SMTP_PASS);
 }
 
-function escapeHtml(str: string): string {
-  return str
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
-}
-
 function buildCorporateEmailHtml(params: {
   plateNumber: string;
   vehicleLabel: string;
@@ -609,78 +606,31 @@ function buildCorporateEmailHtml(params: {
 }): string {
   const formatServerKm = (val: number) =>
     `${Math.round(val).toString().replace(/\B(?=(\d{3})+(?!\d))/g, '\u00A0')} km`;
-  const mileageBlock =
-    params.targetMileage && params.currentMileage !== undefined
-      ? `<tr>
-          <td style="padding:10px 0;border-bottom:1px solid #E5E7EB;color:#4B5563;font-size:13px;">Przebieg / Limit oleju</td>
-          <td style="padding:10px 0;border-bottom:1px solid #E5E7EB;color:#1D1E20;font-size:13px;font-weight:600;text-align:right;font-family:monospace;">
-            ${formatServerKm(params.currentMileage)} / ${formatServerKm(params.targetMileage)}
-          </td>
-        </tr>`
-      : '';
+  const urgent = isUrgentEmailLabel(params.urgencyLabel);
+  const details: { label: string; value: string; accent?: boolean }[] = [
+    { label: 'Pojazd', value: `${params.vehicleLabel} (${params.plateNumber})` },
+    { label: 'Kierowca', value: params.driverName || 'Nieprzypisany' },
+    { label: 'Termin realizacji', value: params.dueDate, accent: true },
+  ];
+  if (params.targetMileage && params.currentMileage !== undefined) {
+    details.push({
+      label: 'Przebieg / Limit oleju',
+      value: `${formatServerKm(params.currentMileage)} / ${formatServerKm(params.targetMileage)}`,
+    });
+  }
 
-  return `<!doctype html>
-<html lang="pl">
-<head>
-  <meta charset="utf-8" />
-  <title>ADD Panel — Przypomnienie (Flota)</title>
-</head>
-<body style="margin:0;padding:24px;background-color:#F6F6F7;font-family:'DM Sans',Arial,sans-serif;color:#1D1E20;">
-  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:600px;margin:0 auto;background:#FFFFFF;border:1px solid #E5E7EB;border-radius:8px;overflow:hidden;">
-    <tr>
-      <td style="background:#333333;padding:20px 28px;border-bottom:3px solid #E22322;">
-        <table width="100%" cellpadding="0" cellspacing="0">
-          <tr>
-            <td style="color:#FFFFFF;font-size:20px;font-weight:700;letter-spacing:-0.02em;">
-              <span style="color:#E22322;">add</span> Panel
-            </td>
-            <td style="color:#D1D5DB;font-size:12px;text-align:right;">
-              Moduł Flota · Powiadomienie
-            </td>
-          </tr>
-        </table>
-      </td>
-    </tr>
-    <tr>
-      <td style="padding:28px;">
-        <p style="margin:0 0 8px 0;font-size:12px;font-weight:600;color:#E22322;letter-spacing:0.04em;text-transform:uppercase;">
-          ${escapeHtml(params.urgencyLabel)}
-        </p>
-        <h1 style="margin:0 0 16px 0;font-size:20px;line-height:1.3;color:#1D1E20;">
-          ${escapeHtml(params.reminderTypeLabel)} — ${escapeHtml(params.plateNumber)}
-        </h1>
-        <p style="margin:0 0 20px 0;font-size:14px;line-height:1.6;color:#374151;">
-          ${escapeHtml(params.message)}
-        </p>
-        <table width="100%" cellpadding="0" cellspacing="0" style="border-top:1px solid #E5E7EB;margin-bottom:24px;">
-          <tr>
-            <td style="padding:10px 0;border-bottom:1px solid #E5E7EB;color:#6B7280;font-size:13px;">Pojazd</td>
-            <td style="padding:10px 0;border-bottom:1px solid #E5E7EB;color:#1D1E20;font-size:13px;font-weight:600;text-align:right;">
-              ${escapeHtml(params.vehicleLabel)} (${escapeHtml(params.plateNumber)})
-            </td>
-          </tr>
-          <tr>
-            <td style="padding:10px 0;border-bottom:1px solid #E5E7EB;color:#6B7280;font-size:13px;">Kierowca</td>
-            <td style="padding:10px 0;border-bottom:1px solid #E5E7EB;color:#1D1E20;font-size:13px;font-weight:600;text-align:right;">
-              ${escapeHtml(params.driverName || 'Nieprzypisany')}
-            </td>
-          </tr>
-          <tr>
-            <td style="padding:10px 0;border-bottom:1px solid #E5E7EB;color:#6B7280;font-size:13px;">Termin realizacji</td>
-            <td style="padding:10px 0;border-bottom:1px solid #E5E7EB;color:#E22322;font-size:13px;font-weight:700;text-align:right;font-family:monospace;">
-              ${escapeHtml(params.dueDate)}
-            </td>
-          </tr>
-          ${mileageBlock}
-        </table>
-        <p style="margin:0;font-size:12px;color:#6B7280;line-height:1.5;">
-          Wiadomość wygenerowana automatycznie przez system firmowy ADD Panel (moduł Flota). Po wykonaniu czynności zaktualizuj termin w panelu.
-        </p>
-      </td>
-    </tr>
-  </table>
-</body>
-</html>`;
+  return buildUnifiedAddEmailHtml({
+    documentTitle: 'ADD Panel — Przypomnienie (Flota)',
+    moduleLabel: 'Flota',
+    headerMeta: 'Moduł Flota · Powiadomienie',
+    urgencyLabel: params.urgencyLabel,
+    isUrgent: urgent,
+    headline: `${params.reminderTypeLabel} — ${params.plateNumber}`,
+    message: params.message,
+    details,
+    footerNote:
+      'Wiadomość wygenerowana automatycznie przez system firmowy ADD Panel (moduł Flota). Po wykonaniu czynności zaktualizuj termin w panelu.',
+  });
 }
 
 // ============================================================================
@@ -953,6 +903,7 @@ function createNotificationHandlers(deps: ServerAppDeps = {}) {
       targetMileage: typeof targetMileage === 'number' ? targetMileage : undefined,
     });
 
+    const cidMail = prepareEmailHtmlWithInlineLogo(html);
     const fromAddress = process.env.SMTP_FROM || 'ADD Panel <admin@add-firma.pl>';
     const mailOptions = {
       from: fromAddress,
@@ -960,7 +911,17 @@ function createNotificationHandlers(deps: ServerAppDeps = {}) {
       cc: cc && typeof cc === 'string' && cc.includes('@') ? cc.trim() : undefined,
       subject: String(subject).slice(0, 200),
       text: `${subject}\n\n${message}\n\nPojazd: ${vehicleLabel} (${plateNumber})\nTermin: ${dueDate}\n\nADD Panel · Flota`,
-      html,
+      html: cidMail.html,
+      attachments: cidMail.logoBase64
+        ? [
+            {
+              filename: 'add-logo.png',
+              content: Buffer.from(cidMail.logoBase64, 'base64'),
+              cid: ADD_EMAIL_LOGO_CID,
+              contentDisposition: 'inline' as const,
+            },
+          ]
+        : undefined,
     };
 
     try {
@@ -1805,7 +1766,8 @@ type DigestModuleKey =
   | 'invoices'
   | 'inspections'
   | 'support'
-  | 'contracts';
+  | 'contracts'
+  | 'unbilledServices';
 
 interface ServerDigestItem {
   moduleKey: DigestModuleKey;
@@ -1927,7 +1889,8 @@ function resolveDigestModuleKey(rawKey: unknown, rawLabel: unknown): DigestModul
     rawKey === 'invoices' ||
     rawKey === 'inspections' ||
     rawKey === 'support' ||
-    rawKey === 'contracts'
+    rawKey === 'contracts' ||
+    rawKey === 'unbilledServices'
   ) {
     return rawKey;
   }
@@ -1937,6 +1900,7 @@ function resolveDigestModuleKey(rawKey: unknown, rawLabel: unknown): DigestModul
   if (label === 'faktury' || label.includes('faktur')) return 'invoices';
   if (label === 'przeglądy' || label.includes('przegl')) return 'inspections';
   if (label.includes('umow') || label.includes('gwaranc')) return 'contracts';
+  if (label.includes('niezafakturow')) return 'unbilledServices';
   if (label === 'wsparcie' || label.includes('wsparc') || label.includes('support')) return 'support';
   return null;
 }
@@ -1992,93 +1956,40 @@ function buildBackgroundDigestEmailHtml(params: {
 }): string {
   const overdueItems = params.items.filter((i) => i.severity === 'overdue' || i.severity === 'today');
   const warningItems = params.items.filter((i) => i.severity === 'warning');
-
-  const renderRows = (list: ServerDigestItem[]) =>
-    list
-      .map(
-        (item) => `
-        <tr>
-          <td style="padding:10px 12px;border-bottom:1px solid #E5E7EB;font-size:12px;font-weight:600;color:#374151;white-space:nowrap;">
-            ${escapeHtml(item.moduleLabel)}
-          </td>
-          <td style="padding:10px 12px;border-bottom:1px solid #E5E7EB;font-size:13px;color:#1D1E20;">
-            <div style="font-weight:600;">${escapeHtml(item.title)}</div>
-            ${item.subtitle ? `<div style="font-size:12px;color:#6B7280;margin-top:2px;">${escapeHtml(item.subtitle)}</div>` : ''}
-          </td>
-          <td style="padding:10px 12px;border-bottom:1px solid #E5E7EB;font-size:12px;font-family:monospace;white-space:nowrap;text-align:right;color:${item.severity === 'warning' ? '#B45309' : '#E22322'};font-weight:700;">
-            ${escapeHtml(item.dueDate)}<br/>
-            <span style="font-weight:500;font-size:11px;">${escapeHtml(item.urgencyLabel)}</span>
-          </td>
-        </tr>`
-      )
-      .join('');
-
   const dateLabel = new Date(params.generatedAtIso).toLocaleString('pl-PL', {
     dateStyle: 'medium',
     timeStyle: 'short',
   });
 
-  return `<!doctype html>
-<html lang="pl">
-<head>
-  <meta charset="utf-8" />
-  <title>ADD Panel — Raport terminów w tle</title>
-</head>
-<body style="margin:0;padding:24px;background-color:#F6F6F7;font-family:'DM Sans',Arial,sans-serif;color:#1D1E20;">
-  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:680px;margin:0 auto;background:#FFFFFF;border:1px solid #E5E7EB;border-radius:8px;overflow:hidden;">
-    <tr>
-      <td style="background:#333333;padding:20px 28px;border-bottom:3px solid #E22322;">
-        <table width="100%" cellpadding="0" cellspacing="0">
-          <tr>
-            <td style="color:#FFFFFF;font-size:20px;font-weight:700;letter-spacing:-0.02em;">
-              <span style="color:#E22322;">add</span> Panel
-            </td>
-            <td style="color:#D1D5DB;font-size:12px;text-align:right;">
-              Automatyczny raport terminów · ${escapeHtml(dateLabel)}
-            </td>
-          </tr>
-        </table>
-      </td>
-    </tr>
-    <tr>
-      <td style="padding:26px 28px;">
-        <h1 style="margin:0 0 8px 0;font-size:19px;color:#1D1E20;">
-          Podsumowanie pilnych terminów i zadań operacyjnych
-        </h1>
-        <p style="margin:0 0 20px 0;font-size:13px;color:#4B5563;line-height:1.5;">
-          Wykryto <strong>${params.items.length}</strong> aktywnych pozycji wymagających uwagi
-          (<span style="color:#E22322;font-weight:600;">${overdueItems.length} pilnych / po terminie</span>,
-          <span style="color:#B45309;font-weight:600;">${warningItems.length} zbliżających się</span>).
-        </p>
+  const urgentSpan =
+    overdueItems.length > 0
+      ? `<span class="add-urgent-text" style="color:#E22322;font-weight:700;">${overdueItems.length} pilnych / po terminie</span>`
+      : `<span class="add-muted-text" style="color:#525866;font-weight:600;">0 pilnych</span>`;
+  const warningSpan =
+    warningItems.length > 0
+      ? `<span class="add-warning-text" style="color:#92400E;font-weight:600;">${warningItems.length} zbliżających się</span>`
+      : `<span class="add-muted-text" style="color:#525866;font-weight:600;">0 zbliżających się</span>`;
 
-        ${
-          params.items.length === 0
-            ? `<div style="padding:18px;background:#F9FAFB;border:1px solid #E5E7EB;border-radius:6px;font-size:13px;color:#374151;">
-                Brak zaległych i zbliżających się terminów w monitorowanych modułach.
-              </div>`
-            : `<table width="100%" cellpadding="0" cellspacing="0" style="border:1px solid #E5E7EB;border-radius:6px;overflow:hidden;">
-                <thead>
-                  <tr style="background:#FAFAFB;">
-                    <th style="padding:9px 12px;text-align:left;font-size:11px;color:#6B7280;border-bottom:1px solid #E5E7EB;">Moduł</th>
-                    <th style="padding:9px 12px;text-align:left;font-size:11px;color:#6B7280;border-bottom:1px solid #E5E7EB;">Zadanie / Obiekt</th>
-                    <th style="padding:9px 12px;text-align:right;font-size:11px;color:#6B7280;border-bottom:1px solid #E5E7EB;">Termin</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  ${renderRows([...overdueItems, ...warningItems])}
-                </tbody>
-              </table>`
-        }
-
-        <p style="margin:22px 0 0 0;font-size:12px;color:#4B5563;line-height:1.5;">
-          Wiadomość wysłana automatycznie przez harmonogram działający w tle systemu ADD Panel.
-          ${params.appUrl ? `Panel: <a href="${escapeHtml(params.appUrl)}" style="color:#E22322;text-decoration:none;">${escapeHtml(params.appUrl)}</a>` : ''}
-        </p>
-      </td>
-    </tr>
-  </table>
-</body>
-</html>`;
+  return buildUnifiedAddEmailHtml({
+    documentTitle: 'ADD Panel — Raport terminów w tle',
+    moduleLabel: 'Raport terminów',
+    headerMeta: `Raport terminów · ${dateLabel}`,
+    isUrgent: overdueItems.length > 0,
+    headline: 'Podsumowanie terminów i zadań operacyjnych',
+    digestSummaryHtml: `Wykryto <strong>${params.items.length}</strong> aktywnych pozycji wymagających uwagi (${urgentSpan}, ${warningSpan}).`,
+    digestItems: params.items.map((item) => ({
+      moduleLabel: item.moduleLabel,
+      title: item.title,
+      subtitle: item.subtitle,
+      dueDate: item.dueDate,
+      urgencyLabel: item.urgencyLabel,
+      severity: item.severity,
+    })),
+    emptyDigestText: 'Brak zaległych i zbliżających się terminów w monitorowanych modułach.',
+    appUrl: params.appUrl,
+    footerNote:
+      'Wiadomość wysłana automatycznie przez harmonogram działający w tle systemu ADD Panel.',
+  });
 }
 
 function getBackgroundStatusPayload(memberPerms?: EffectivePermissions) {
@@ -2233,6 +2144,7 @@ async function executeBackgroundDigestDispatch(
   );
   const text = `${subject}\n\n${plainLines.length > 0 ? plainLines.join('\n') : 'Brak zaległych i zbliżających się terminów.'}\n\nADD Panel`;
 
+  const cidDigestMail = prepareEmailHtmlWithInlineLogo(html);
   const fromAddress = process.env.SMTP_FROM || 'ADD Panel <admin@add-firma.pl>';
   const mailOptions = {
     from: fromAddress,
@@ -2243,7 +2155,17 @@ async function executeBackgroundDigestDispatch(
         : undefined,
     subject,
     text,
-    html,
+    html: cidDigestMail.html,
+    attachments: cidDigestMail.logoBase64
+      ? [
+          {
+            filename: 'add-logo.png',
+            content: Buffer.from(cidDigestMail.logoBase64, 'base64'),
+            cid: ADD_EMAIL_LOGO_CID,
+            contentDisposition: 'inline' as const,
+          },
+        ]
+      : undefined,
   };
 
   try {

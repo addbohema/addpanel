@@ -283,32 +283,30 @@ service cloud.firestore {
     function canDeleteSales() { return checkModAction('sales', 'delete', ['admin', 'member', 'sales']); }
     function canEditAcceptedOffers() { return checkModOp('sales', 'ops.edit_accepted_offers', ['admin', 'member', 'sales'], ['admin']); }
     function canManageCatalog() { return checkModOp('sales', 'ops.manage_catalog', ['admin', 'member', 'sales'], ['admin', 'member', 'sales']); }
-    function evalOfferFinancialsViewCaller() {
+    function evalOfferFinViewCaller(perm, legacyAlias) {
       let m = memberData();
       let roles = memberRolesFromDoc(m);
       let init = isDynamicRbacInitialized();
       let rm = init ? roleMatrixData() : {};
-      return docHoldsModViewCtx(m, roles, init, rm, 'sales', ['admin', 'member', 'sales']) && (
-        docHasFinPerm(m, roles, init, rm, 'finance.offers_pricing', 'data.financials', ['admin', 'member', 'sales']) ||
-        docHasFinPerm(m, roles, init, rm, 'finance.offers_margins', 'data.margins', ['admin', 'member', 'sales'])
-      );
+      return docHoldsModViewCtx(m, roles, init, rm, 'sales', ['admin', 'member', 'sales']) &&
+        docHasFinPerm(m, roles, init, rm, perm, legacyAlias, ['admin', 'member', 'sales']);
     }
-    function evalOfferFinancialsWriteCaller() {
+    function evalOfferFinWriteCaller(perm, legacyAlias) {
       let m = memberData();
       let roles = memberRolesFromDoc(m);
       let init = isDynamicRbacInitialized();
       let rm = init ? roleMatrixData() : {};
+      let hasDenies = 'denies' in m && m.denies is list;
       let hasGrants = 'grants' in m && m.grants is list;
-      return docHoldsModViewCtx(m, roles, init, rm, 'sales', ['admin', 'member', 'sales']) && (
-        init
-          ? (dynamicRolesMatchPerm(roles, 'sales.create', rm) || dynamicRolesMatchPerm(roles, 'sales.edit', rm) || (hasGrants && m.grants.hasAny(['sales.create', 'sales.edit', 'module.sales'])))
-          : (roles.hasAny(['admin', 'member', 'sales']) || (hasGrants && m.grants.hasAny(['sales.create', 'sales.edit', 'module.sales'])))
-      ) && (
-        docHasFinPerm(m, roles, init, rm, 'finance.offers_pricing', 'data.financials', ['admin', 'member', 'sales']) ||
-        docHasFinPerm(m, roles, init, rm, 'finance.offers_margins', 'data.margins', ['admin', 'member', 'sales'])
-      );
+      return docHoldsModViewCtx(m, roles, init, rm, 'sales', ['admin', 'member', 'sales']) &&
+        docHasFinPerm(m, roles, init, rm, perm, legacyAlias, ['admin', 'member', 'sales']) && (
+          init
+            ? (dynamicRolesMatchPerm(roles, 'sales.create', rm) || dynamicRolesMatchPerm(roles, 'sales.edit', rm) || (hasGrants && m.grants.hasAny(['sales.create', 'sales.edit', 'module.sales'])))
+            : (roles.hasAny(['admin', 'member', 'sales']) || (hasGrants && m.grants.hasAny(['sales.create', 'sales.edit', 'module.sales'])))
+        ) &&
+        !(hasDenies && 'sales.create' in m.denies && 'sales.edit' in m.denies);
     }
-    function evalOfferFinancialsDeleteCaller() {
+    function evalOfferFinDeleteCaller(perm, legacyAlias) {
       let m = memberData();
       let roles = memberRolesFromDoc(m);
       let init = isDynamicRbacInitialized();
@@ -317,14 +315,79 @@ service cloud.firestore {
       let hasGrants = 'grants' in m && m.grants is list;
       return docHoldsModViewCtx(m, roles, init, rm, 'sales', ['admin', 'member', 'sales']) &&
         !(hasDenies && m.denies.hasAny(['sales.delete', 'module.sales', 'ops.delete_records'])) &&
-        ((init ? dynamicRolesMatchPerm(roles, 'sales.delete', rm) : roles.hasAny(['admin', 'member', 'sales'])) || (hasGrants && m.grants.hasAny(['sales.delete', 'module.sales', 'ops.delete_records']))) && (
-          docHasFinPerm(m, roles, init, rm, 'finance.offers_pricing', 'data.financials', ['admin', 'member', 'sales']) ||
-          docHasFinPerm(m, roles, init, rm, 'finance.offers_margins', 'data.margins', ['admin', 'member', 'sales'])
-        );
+        ((init ? dynamicRolesMatchPerm(roles, 'sales.delete', rm) : roles.hasAny(['admin', 'member', 'sales'])) || (hasGrants && m.grants.hasAny(['sales.delete', 'module.sales', 'ops.delete_records']))) &&
+        docHasFinPerm(m, roles, init, rm, perm, legacyAlias, ['admin', 'member', 'sales']);
     }
-    function canViewOfferFinancials() { return isVerified() && (hasBootstrapOverrideRaw() || (isActiveMemberDocRaw() && evalOfferFinancialsViewCaller())); }
-    function canWriteOfferFinancials() { return isVerified() && (hasBootstrapOverrideRaw() || (isActiveMemberDocRaw() && evalOfferFinancialsWriteCaller())); }
-    function canDeleteOfferFinancials() { return isVerified() && (hasBootstrapOverrideRaw() || (isActiveMemberDocRaw() && evalOfferFinancialsDeleteCaller())); }
+    function evalCatalogPricingWriteCaller() {
+      let m = memberData();
+      let roles = memberRolesFromDoc(m);
+      let init = isDynamicRbacInitialized();
+      let rm = init ? roleMatrixData() : {};
+      let hasDenies = 'denies' in m && m.denies is list;
+      let hasGrants = 'grants' in m && m.grants is list;
+      return docHoldsModViewCtx(m, roles, init, rm, 'sales', ['admin', 'member', 'sales']) &&
+        !(hasDenies && 'ops.manage_catalog' in m.denies) &&
+        ((init ? dynamicRolesMatchPerm(roles, 'ops.manage_catalog', rm) : roles.hasAny(['admin', 'member', 'sales'])) || (hasGrants && m.grants.hasAny(['ops.manage_catalog', 'module.sales']))) &&
+        docHasFinPerm(m, roles, init, rm, 'finance.offers_pricing', 'data.financials', ['admin', 'member', 'sales']);
+    }
+    function evalCatalogPricingDeleteCaller() {
+      let m = memberData();
+      let roles = memberRolesFromDoc(m);
+      let init = isDynamicRbacInitialized();
+      let rm = init ? roleMatrixData() : {};
+      let hasDenies = 'denies' in m && m.denies is list;
+      let hasGrants = 'grants' in m && m.grants is list;
+      return docHoldsModViewCtx(m, roles, init, rm, 'sales', ['admin', 'member', 'sales']) &&
+        !(hasDenies && m.denies.hasAny(['ops.manage_catalog', 'sales.delete', 'module.sales', 'ops.delete_records'])) &&
+        ((init ? dynamicRolesMatchPerm(roles, 'ops.manage_catalog', rm) : roles.hasAny(['admin', 'member', 'sales'])) || (hasGrants && m.grants.hasAny(['ops.manage_catalog', 'module.sales']))) &&
+        ((init ? dynamicRolesMatchPerm(roles, 'sales.delete', rm) : roles.hasAny(['admin', 'member', 'sales'])) || (hasGrants && m.grants.hasAny(['sales.delete', 'module.sales', 'ops.delete_records']))) &&
+        docHasFinPerm(m, roles, init, rm, 'finance.offers_pricing', 'data.financials', ['admin', 'member', 'sales']);
+    }
+    function isCleanOperationalSalesOffer(data) {
+      return !data.keys().hasAny([
+        'installationMaterialsNet', 'cablingWorkNet', 'mountingWorkNet',
+        'commissioningWorkNet', 'trainingNet', 'designDocsNet',
+        'asBuiltDocsNet', 'equipmentTotalNet', 'totalNet'
+      ]) && (
+        !('equipmentItems' in data) ||
+        !(data.equipmentItems is list) ||
+        data.equipmentItems.size() == 0 ||
+        !(data.equipmentItems[0] is map) ||
+        !data.equipmentItems[0].keys().hasAny(['unitPriceNet', 'purchasePriceNet'])
+      );
+    }
+    function evalSalesOfferRead(data) {
+      let m = memberData();
+      let roles = memberRolesFromDoc(m);
+      let init = isDynamicRbacInitialized();
+      let rm = init ? roleMatrixData() : {};
+      return docHoldsModViewCtx(m, roles, init, rm, 'sales', ['admin', 'member', 'sales']) && (
+        isCleanOperationalSalesOffer(data) || (
+          docHasFinPerm(m, roles, init, rm, 'finance.offers_pricing', 'data.financials', ['admin', 'member', 'sales']) &&
+          docHasFinPerm(m, roles, init, rm, 'finance.offers_margins', 'data.margins', ['admin', 'member', 'sales'])
+        )
+      );
+    }
+    function evalOfferCatalogRead(data) {
+      let m = memberData();
+      let roles = memberRolesFromDoc(m);
+      let init = isDynamicRbacInitialized();
+      let rm = init ? roleMatrixData() : {};
+      return docHoldsModViewCtx(m, roles, init, rm, 'sales', ['admin', 'member', 'sales']) && (
+        !('unitPriceNet' in data) ||
+        docHasFinPerm(m, roles, init, rm, 'finance.offers_pricing', 'data.financials', ['admin', 'member', 'sales'])
+      );
+    }
+    function canReadSalesOffer(data) { return isVerified() && (hasBootstrapOverrideRaw() || (isActiveMemberDocRaw() && evalSalesOfferRead(data))); }
+    function canReadOfferCatalog(data) { return isVerified() && (hasBootstrapOverrideRaw() || (isActiveMemberDocRaw() && evalOfferCatalogRead(data))); }
+    function canViewOfferPricing() { return isVerified() && (hasBootstrapOverrideRaw() || (isActiveMemberDocRaw() && evalOfferFinViewCaller('finance.offers_pricing', 'data.financials'))); }
+    function canWriteOfferPricing() { return isVerified() && (hasBootstrapOverrideRaw() || (isActiveMemberDocRaw() && evalOfferFinWriteCaller('finance.offers_pricing', 'data.financials'))); }
+    function canDeleteOfferPricing() { return isVerified() && (hasBootstrapOverrideRaw() || (isActiveMemberDocRaw() && evalOfferFinDeleteCaller('finance.offers_pricing', 'data.financials'))); }
+    function canViewOfferMargins() { return isVerified() && (hasBootstrapOverrideRaw() || (isActiveMemberDocRaw() && evalOfferFinViewCaller('finance.offers_margins', 'data.margins'))); }
+    function canWriteOfferMargins() { return isVerified() && (hasBootstrapOverrideRaw() || (isActiveMemberDocRaw() && evalOfferFinWriteCaller('finance.offers_margins', 'data.margins'))); }
+    function canDeleteOfferMargins() { return isVerified() && (hasBootstrapOverrideRaw() || (isActiveMemberDocRaw() && evalOfferFinDeleteCaller('finance.offers_margins', 'data.margins'))); }
+    function canWriteCatalogPricing() { return isVerified() && (hasBootstrapOverrideRaw() || (isActiveMemberDocRaw() && evalCatalogPricingWriteCaller())); }
+    function canDeleteCatalogPricing() { return isVerified() && (hasBootstrapOverrideRaw() || (isActiveMemberDocRaw() && evalCatalogPricingDeleteCaller())); }
 
     function canViewInvoices() { return checkModView('invoices', ['admin', 'member']); }
     function canCreateInvoices() { return checkModAction('invoices', 'create', ['admin', 'member']); }
@@ -412,6 +475,12 @@ service cloud.firestore {
     function canCreateContracts() { return checkModAction('contracts', 'create', ['admin', 'member', 'service', 'ops']); }
     function canEditContracts() { return checkModAction('contracts', 'edit', ['admin', 'member', 'service', 'ops']); }
     function canDeleteContracts() { return checkModAction('contracts', 'delete', ['admin', 'member', 'service', 'ops']); }
+
+    // Default-deny for non-admin roles unless granted via RBAC role matrix or individual grants
+    function canViewUnbilledServices() { return checkModView('unbilledServices', ['admin']); }
+    function canCreateUnbilledServices() { return checkModAction('unbilledServices', 'create', ['admin']); }
+    function canEditUnbilledServices() { return checkModAction('unbilledServices', 'edit', ['admin']); }
+    function canDeleteUnbilledServices() { return checkModAction('unbilledServices', 'delete', ['admin']); }
 
     function evalAdminPermCaller(perm) {
       let init = isDynamicRbacInitialized();
@@ -582,7 +651,7 @@ service cloud.firestore {
 
     function isValidPermissionList(arr) {
       return arr is list &&
-        arr.size() <= 70 &&
+        arr.size() <= 95 &&
         arr.hasOnly([
           'companies.view', 'companies.create', 'companies.edit', 'companies.delete', 'companies.export',
           'sales.view', 'sales.create', 'sales.edit', 'sales.delete', 'sales.export',
@@ -593,6 +662,7 @@ service cloud.firestore {
           'fleet.view', 'fleet.create', 'fleet.edit', 'fleet.delete', 'fleet.export',
           'packages.view', 'packages.create', 'packages.edit', 'packages.delete', 'packages.export',
           'contracts.view', 'contracts.create', 'contracts.edit', 'contracts.delete', 'contracts.export',
+          'unbilledServices.view', 'unbilledServices.create', 'unbilledServices.edit', 'unbilledServices.delete', 'unbilledServices.export',
           'finance.offers_pricing', 'finance.offers_margins', 'finance.contracts_services',
           'finance.fleet_costs', 'finance.company_kpis',
           'ops.edit_accepted_offers', 'ops.manage_catalog', 'ops.manage_support_clients',
@@ -600,6 +670,7 @@ service cloud.firestore {
           'admin.manage_team', 'admin.manage_roles', 'admin.manage_scheduler', 'admin.view_audit',
           'module.companies', 'module.sales', 'module.hikvision', 'module.inspections',
           'module.support', 'module.invoices', 'module.fleet', 'module.packages', 'module.contracts',
+          'module.unbilledServices',
           'data.financials', 'data.margins', 'ops.delete_records'
         ]);
     }
@@ -1058,20 +1129,14 @@ service cloud.firestore {
           'ownerId', 'refNumber', 'revisionNumber', 'revisionDescription',
           'documentDate', 'validDays', 'status', 'clientName', 'clientDetails',
           'clientEmail', 'siteName', 'installationType', 'systemName',
-          'manufacturerCountry', 'preparedBy', 'installationMaterialsNet',
-          'cablingWorkNet', 'mountingWorkNet', 'commissioningWorkNet',
-          'trainingNet', 'designDocsNet', 'asBuiltDocsNet',
-          'equipmentTotalNet', 'totalNet', 'equipmentItems',
+          'manufacturerCountry', 'preparedBy', 'equipmentItems',
           'commercialTerms', 'internalNotes', 'createdAt', 'updatedAt'
         ]) &&
         data.keys().hasOnly([
           'ownerId', 'companyId', 'refNumber', 'revisionNumber', 'revisionDescription',
-          'documentDate', 'validDays', 'status', 'clientName', 'clientDetails',
-          'clientEmail', 'siteName', 'installationType', 'systemName',
-          'manufacturerCountry', 'preparedBy', 'installationMaterialsNet',
-          'cablingWorkNet', 'mountingWorkNet', 'commissioningWorkNet',
-          'trainingNet', 'designDocsNet', 'asBuiltDocsNet',
-          'equipmentTotalNet', 'totalNet', 'equipmentItems',
+          'documentDate', 'validDays', 'status', 'pricingStatus', 'pricingStatusNote',
+          'clientName', 'clientDetails', 'clientEmail', 'siteName', 'installationType',
+          'systemName', 'manufacturerCountry', 'preparedBy', 'equipmentItems',
           'commercialTerms', 'internalNotes', 'createdAt', 'updatedAt'
         ]) &&
         isValidId(data.ownerId) &&
@@ -1082,6 +1147,8 @@ service cloud.firestore {
         isDateStr(data.documentDate) &&
         data.validDays is number && data.validDays >= 1 && data.validDays <= 365 &&
         data.status in ['draft', 'sent', 'accepted', 'rejected'] &&
+        (!('pricingStatus' in data) || data.pricingStatus in ['priced', 'pending_repricing']) &&
+        (!('pricingStatusNote' in data) || (data.pricingStatusNote is string && data.pricingStatusNote.size() <= 240)) &&
         data.clientName is string && data.clientName.size() >= 1 && data.clientName.size() <= 160 &&
         data.clientDetails is string && data.clientDetails.size() <= 400 &&
         isEmailOrEmpty(data.clientEmail) &&
@@ -1090,17 +1157,13 @@ service cloud.firestore {
         data.systemName is string && data.systemName.size() <= 120 &&
         data.manufacturerCountry is string && data.manufacturerCountry.size() <= 120 &&
         data.preparedBy is string && data.preparedBy.size() >= 1 && data.preparedBy.size() <= 120 &&
-        data.installationMaterialsNet is number && data.installationMaterialsNet >= 0 && data.installationMaterialsNet <= 10000000 &&
-        data.cablingWorkNet is number && data.cablingWorkNet >= 0 && data.cablingWorkNet <= 10000000 &&
-        data.mountingWorkNet is number && data.mountingWorkNet >= 0 && data.mountingWorkNet <= 10000000 &&
-        data.commissioningWorkNet is number && data.commissioningWorkNet >= 0 && data.commissioningWorkNet <= 10000000 &&
-        data.trainingNet is number && data.trainingNet >= 0 && data.trainingNet <= 10000000 &&
-        data.designDocsNet is number && data.designDocsNet >= 0 && data.designDocsNet <= 10000000 &&
-        data.asBuiltDocsNet is number && data.asBuiltDocsNet >= 0 && data.asBuiltDocsNet <= 10000000 &&
-        data.equipmentTotalNet is number && data.equipmentTotalNet >= 0 && data.equipmentTotalNet <= 50000000 &&
-        data.totalNet is number && data.totalNet >= 0 && data.totalNet <= 100000000 &&
         data.equipmentItems is list && data.equipmentItems.size() <= 150 &&
-        (data.equipmentItems.size() == 0 || data.equipmentItems[0] is map) &&
+        (
+          data.equipmentItems.size() == 0 || (
+            data.equipmentItems[0] is map &&
+            data.equipmentItems[0].keys().hasOnly(['id', 'category', 'description', 'symbol', 'quantity'])
+          )
+        ) &&
         data.commercialTerms is string && data.commercialTerms.size() <= 1500 &&
         data.internalNotes is string && data.internalNotes.size() <= 1000 &&
         data.createdAt is timestamp &&
@@ -1110,17 +1173,16 @@ service cloud.firestore {
     function isValidOfferCatalogItem(data) {
       return data.keys().hasAll([
           'ownerId', 'category', 'symbol', 'description',
-          'unitPriceNet', 'manufacturer', 'createdAt', 'updatedAt'
+          'manufacturer', 'createdAt', 'updatedAt'
         ]) &&
         data.keys().hasOnly([
           'ownerId', 'category', 'symbol', 'description',
-          'unitPriceNet', 'manufacturer', 'createdAt', 'updatedAt'
+          'manufacturer', 'createdAt', 'updatedAt'
         ]) &&
         isValidId(data.ownerId) &&
         data.category is string && data.category.size() >= 1 && data.category.size() <= 120 &&
         data.symbol is string && data.symbol.size() >= 1 && data.symbol.size() <= 80 &&
         data.description is string && data.description.size() >= 1 && data.description.size() <= 1000 &&
-        data.unitPriceNet is number && data.unitPriceNet >= 0 && data.unitPriceNet <= 1000000 &&
         data.manufacturer is string && data.manufacturer.size() <= 100 &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
@@ -1162,7 +1224,7 @@ service cloud.firestore {
         isNonEmptyEmail(data.actorEmail) &&
         data.actorEmail == data.actorEmail.lower() &&
         data.actorName is string && data.actorName.size() >= 1 && data.actorName.size() <= 120 &&
-        data.module in ['catalog', 'offers', 'team', 'fleet', 'hikvision', 'invoices', 'inspections', 'support', 'companies', 'packages', 'contracts', 'settings'] &&
+        data.module in ['catalog', 'offers', 'team', 'fleet', 'hikvision', 'invoices', 'inspections', 'support', 'companies', 'packages', 'contracts', 'unbilledServices', 'settings'] &&
         data.action in ['create', 'update', 'delete', 'status_change', 'price_change', 'archive'] &&
         data.entityId is string && data.entityId.size() <= 128 &&
         data.entityLabel is string && data.entityLabel.size() >= 1 && data.entityLabel.size() <= 160 &&
@@ -1245,12 +1307,13 @@ service cloud.firestore {
           'asBuiltDocsNet', 'equipmentTotalNet', 'totalNet', 'updatedAt'
         ]) &&
         data.keys().hasOnly([
-          'ownerId', 'offerId', 'installationMaterialsNet', 'cablingWorkNet',
+          'ownerId', 'offerId', 'unitPricesByItemId', 'installationMaterialsNet', 'cablingWorkNet',
           'mountingWorkNet', 'commissioningWorkNet', 'trainingNet', 'designDocsNet',
-          'asBuiltDocsNet', 'equipmentTotalNet', 'totalNet', 'purchaseCostsMap', 'updatedAt'
+          'asBuiltDocsNet', 'equipmentTotalNet', 'totalNet', 'updatedAt'
         ]) &&
         isValidId(data.ownerId) &&
         data.offerId == offerId &&
+        (!('unitPricesByItemId' in data) || data.unitPricesByItemId is map) &&
         data.installationMaterialsNet is number && data.installationMaterialsNet >= 0 &&
         data.cablingWorkNet is number && data.cablingWorkNet >= 0 &&
         data.mountingWorkNet is number && data.mountingWorkNet >= 0 &&
@@ -1260,7 +1323,24 @@ service cloud.firestore {
         data.asBuiltDocsNet is number && data.asBuiltDocsNet >= 0 &&
         data.equipmentTotalNet is number && data.equipmentTotalNet >= 0 &&
         data.totalNet is number && data.totalNet >= 0 &&
-        (!('purchaseCostsMap' in data) || data.purchaseCostsMap is map) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidPrivateOfferMargins(data, offerId) {
+      return data.keys().hasAll(['ownerId', 'offerId', 'purchaseCostsMap', 'updatedAt']) &&
+        data.keys().hasOnly(['ownerId', 'offerId', 'purchaseCostsMap', 'updatedAt']) &&
+        isValidId(data.ownerId) &&
+        data.offerId == offerId &&
+        data.purchaseCostsMap is map &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidPrivateCatalogPricing(data, itemId) {
+      return data.keys().hasAll(['ownerId', 'itemId', 'unitPriceNet', 'updatedAt']) &&
+        data.keys().hasOnly(['ownerId', 'itemId', 'unitPriceNet', 'updatedAt']) &&
+        isValidId(data.ownerId) &&
+        data.itemId == itemId &&
+        data.unitPriceNet is number && data.unitPriceNet >= 0 && data.unitPriceNet <= 1000000 &&
         data.updatedAt is timestamp;
     }
 
@@ -1364,6 +1444,40 @@ service cloud.firestore {
         (!('reminderThresholdsDays' in data) || (data.reminderThresholdsDays is list && data.reminderThresholdsDays.size() <= 8)) &&
         (!('notifiedMilestones' in data) || (data.notifiedMilestones is list && data.notifiedMilestones.size() <= 64)) &&
         data.status in ['active', 'voided'] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidUnbilledService(data) {
+      return data.keys().hasAll([
+          'ownerId', 'zkNumber', 'companyId', 'clientName', 'serviceDescription',
+          'responsiblePerson', 'forecastCompletionDate', 'notes', 'status',
+          'completionConfirmedAt', 'completionConfirmedBy', 'invoicingConfirmedAt',
+          'invoicingConfirmedBy', 'invoiceNumberRef', 'changeHistory',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerId', 'zkNumber', 'companyId', 'clientName', 'serviceDescription',
+          'responsiblePerson', 'forecastCompletionDate', 'notes', 'status',
+          'completionConfirmedAt', 'completionConfirmedBy', 'invoicingConfirmedAt',
+          'invoicingConfirmedBy', 'invoiceNumberRef', 'changeHistory',
+          'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.ownerId) &&
+        data.zkNumber is string && data.zkNumber.size() >= 1 && data.zkNumber.size() <= 60 &&
+        isValidId(data.companyId) &&
+        data.clientName is string && data.clientName.size() >= 1 && data.clientName.size() <= 160 &&
+        data.serviceDescription is string && data.serviceDescription.size() >= 1 && data.serviceDescription.size() <= 600 &&
+        data.responsiblePerson is string && data.responsiblePerson.size() >= 1 && data.responsiblePerson.size() <= 120 &&
+        isDateStr(data.forecastCompletionDate) &&
+        data.notes is string && data.notes.size() <= 1500 &&
+        data.status in ['open', 'ready_for_invoice', 'closed', 'cancelled'] &&
+        data.completionConfirmedAt is string && data.completionConfirmedAt.size() <= 40 &&
+        data.completionConfirmedBy is string && data.completionConfirmedBy.size() <= 120 &&
+        data.invoicingConfirmedAt is string && data.invoicingConfirmedAt.size() <= 40 &&
+        data.invoicingConfirmedBy is string && data.invoicingConfirmedBy.size() <= 120 &&
+        data.invoiceNumberRef is string && data.invoiceNumberRef.size() <= 60 &&
+        data.changeHistory is list && data.changeHistory.size() <= 50 &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -1794,8 +1908,7 @@ service cloud.firestore {
     }
 
     match /salesOffers/{offerId} {
-      allow get: if canViewSales() && isValidId(offerId);
-      allow list: if canViewSales();
+      allow get, list: if canReadSalesOffer(resource.data);
       allow create: if canCreateSales() &&
         isValidId(offerId) &&
         isValidSalesOffer(incoming()) &&
@@ -1811,32 +1924,35 @@ service cloud.firestore {
         incoming().updatedAt == request.time &&
         incoming().diff(existing()).affectedKeys().hasOnly([
           'companyId', 'refNumber', 'revisionNumber', 'revisionDescription', 'documentDate', 'validDays',
-          'status', 'clientName', 'clientDetails', 'clientEmail', 'siteName',
+          'status', 'pricingStatus', 'pricingStatusNote', 'clientName', 'clientDetails', 'clientEmail', 'siteName',
           'installationType', 'systemName', 'manufacturerCountry', 'preparedBy',
-          'installationMaterialsNet', 'cablingWorkNet', 'mountingWorkNet',
-          'commissioningWorkNet', 'trainingNet', 'designDocsNet', 'asBuiltDocsNet',
-          'equipmentTotalNet', 'totalNet', 'equipmentItems',
-          'commercialTerms', 'internalNotes', 'updatedAt'
+          'equipmentItems', 'commercialTerms', 'internalNotes', 'updatedAt'
         ]);
       allow delete: if canDeleteSales() && isValidId(offerId);
 
       match /privateFinancials/{docId} {
-        allow get: if canViewOfferFinancials() && isValidId(offerId) && docId == 'pricing';
-        allow list: if canViewOfferFinancials() && isValidId(offerId);
-        allow create, update: if canWriteOfferFinancials() &&
-          isValidId(offerId) &&
-          docId == 'pricing' &&
-          exists(/databases/$(database)/documents/salesOffers/$(offerId)) &&
-          isValidPrivateOfferPricing(incoming(), offerId) &&
+        allow get: if isValidId(offerId) && (
+          (docId == 'pricing' && canViewOfferPricing()) ||
+          (docId == 'margins' && canViewOfferMargins())
+        );
+        allow list: if isValidId(offerId) && canViewOfferPricing() && canViewOfferMargins();
+        allow create, update: if isValidId(offerId) &&
+          existsAfter(/databases/$(database)/documents/salesOffers/$(offerId)) &&
+          (getAfter(/databases/$(database)/documents/salesOffers/$(offerId)).data.status != 'accepted' || canEditAcceptedOffers()) &&
           incoming().ownerId == request.auth.uid &&
-          incoming().updatedAt == request.time;
-        allow delete: if canDeleteOfferFinancials() && isValidId(offerId) && docId == 'pricing';
+          incoming().updatedAt == request.time && (
+            (docId == 'pricing' && canWriteOfferPricing() && isValidPrivateOfferPricing(incoming(), offerId)) ||
+            (docId == 'margins' && canWriteOfferMargins() && isValidPrivateOfferMargins(incoming(), offerId))
+          );
+        allow delete: if isValidId(offerId) && (
+          (docId == 'pricing' && canDeleteOfferPricing()) ||
+          (docId == 'margins' && canDeleteOfferMargins())
+        );
       }
     }
 
     match /offerCatalog/{itemId} {
-      allow get: if canViewSales() && isValidId(itemId);
-      allow list: if canViewSales();
+      allow get, list: if canReadOfferCatalog(resource.data);
       allow create: if canManageCatalog() &&
         isValidId(itemId) &&
         isValidOfferCatalogItem(incoming()) &&
@@ -1850,9 +1966,21 @@ service cloud.firestore {
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
         incoming().diff(existing()).affectedKeys().hasOnly([
-          'category', 'symbol', 'description', 'unitPriceNet', 'manufacturer', 'updatedAt'
+          'category', 'symbol', 'description', 'manufacturer', 'updatedAt'
         ]);
       allow delete: if canManageCatalog() && canDeleteSales() && isValidId(itemId);
+
+      match /privateFinancials/{docId} {
+        allow get, list: if canViewOfferPricing() && isValidId(itemId) && docId == 'pricing';
+        allow create, update: if canWriteCatalogPricing() &&
+          isValidId(itemId) &&
+          docId == 'pricing' &&
+          existsAfter(/databases/$(database)/documents/offerCatalog/$(itemId)) &&
+          isValidPrivateCatalogPricing(incoming(), itemId) &&
+          incoming().ownerId == request.auth.uid &&
+          incoming().updatedAt == request.time;
+        allow delete: if canDeleteCatalogPricing() && isValidId(itemId) && docId == 'pricing';
+      }
     }
 
     match /companies/{companyId} {
@@ -1978,6 +2106,30 @@ service cloud.firestore {
           'reminderThresholdsDays', 'notifiedMilestones', 'status', 'updatedAt'
         ]);
       allow delete: if canDeleteContracts() && isValidId(warrantyId);
+    }
+
+    match /unbilledServices/{serviceId} {
+      allow get: if canViewUnbilledServices() && isValidId(serviceId);
+      allow list: if canViewUnbilledServices();
+      allow create: if canCreateUnbilledServices() &&
+        isValidId(serviceId) &&
+        isValidUnbilledService(incoming()) &&
+        incoming().ownerId == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if canEditUnbilledServices() &&
+        isValidId(serviceId) &&
+        isValidUnbilledService(incoming()) &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'zkNumber', 'companyId', 'clientName', 'serviceDescription',
+          'responsiblePerson', 'forecastCompletionDate', 'notes', 'status',
+          'completionConfirmedAt', 'completionConfirmedBy', 'invoicingConfirmedAt',
+          'invoicingConfirmedBy', 'invoiceNumberRef', 'changeHistory', 'updatedAt'
+        ]);
+      allow delete: if canDeleteUnbilledServices() && isValidId(serviceId);
     }
   }
 }

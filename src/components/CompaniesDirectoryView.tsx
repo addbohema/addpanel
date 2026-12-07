@@ -19,6 +19,7 @@ import type {
   SalesOffer,
   ServiceInspection,
   SupportLog,
+  UnbilledService,
 } from '../types/admin';
 import type { ServiceContract, Warranty } from '../types/contracts';
 import { formatHours, getCurrentMonthKey } from '../utils/adminUtils';
@@ -53,6 +54,7 @@ interface CompaniesDirectoryViewProps {
   recurringInvoices?: RecurringInvoice[];
   serviceContracts?: ServiceContract[];
   warranties?: Warranty[];
+  unbilledServices?: UnbilledService[];
   canViewFinancials?: boolean;
   canViewOffersPricing?: boolean;
   canViewCompanyKpis?: boolean;
@@ -62,6 +64,7 @@ interface CompaniesDirectoryViewProps {
   canAccessSupport?: boolean;
   canAccessHikvision?: boolean;
   canAccessContracts?: boolean;
+  canAccessUnbilledServices?: boolean;
   canDeleteRecords?: boolean;
   isAdmin?: boolean;
   currentUserUid?: string;
@@ -164,6 +167,7 @@ export function CompaniesDirectoryView({
   recurringInvoices = [],
   serviceContracts = [],
   warranties = [],
+  unbilledServices = [],
   canViewFinancials = false,
   canViewOffersPricing,
   canViewCompanyKpis,
@@ -173,6 +177,7 @@ export function CompaniesDirectoryView({
   canAccessSupport = false,
   canAccessHikvision = false,
   canAccessContracts = false,
+  canAccessUnbilledServices = false,
   canDeleteRecords = true,
   isAdmin = false,
   currentUserUid = '',
@@ -883,6 +888,7 @@ export function CompaniesDirectoryView({
         recurringInvoices={recurringInvoices}
         serviceContracts={serviceContracts}
         warranties={warranties}
+        unbilledServices={unbilledServices}
         canViewFinancials={canViewFinancials}
         canViewOffersPricing={canViewOffersPricing}
         canViewContractsFinance={canViewFinancials}
@@ -893,6 +899,7 @@ export function CompaniesDirectoryView({
         canAccessSupport={canAccessSupport}
         canAccessHikvision={canAccessHikvision}
         canAccessContracts={canAccessContracts}
+        canAccessUnbilledServices={canAccessUnbilledServices}
         onUpdateCompany={onUpdateCompany}
         onEditCompany={(c) => openEditModal(c)}
         onStartOfferForSite={canAccessSales ? onStartOfferForSite : undefined}

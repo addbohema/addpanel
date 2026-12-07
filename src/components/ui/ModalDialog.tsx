@@ -82,14 +82,14 @@ export function ModalDialog({
             <div className="min-w-0">
               <h2
                 id={titleId}
-                className="font-display text-[17px] sm:text-[18px] font-bold text-[var(--color-add-graphite)] leading-snug"
+                className="font-display text-[18px] font-semibold text-[var(--color-add-graphite)] leading-snug"
               >
                 {title}
               </h2>
               {subtitle && (
                 <p
                   id={subtitleId}
-                  className="text-xs text-[var(--color-add-text-secondary)] mt-0.5 leading-snug"
+                  className="text-[12px] font-normal text-[var(--color-add-text-secondary)] mt-0.5 leading-snug"
                 >
                   {subtitle}
                 </p>

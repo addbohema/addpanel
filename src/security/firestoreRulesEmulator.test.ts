@@ -177,6 +177,7 @@ describe.runIf(HAS_EMULATOR)('Firestore Security Rules — Live Emulator Verific
         documentDate: '2026-11-01',
         validDays: 30,
         status: 'draft',
+        pricingStatus: 'priced',
         clientName: 'Colgate',
         clientDetails: 'ul. Testowa 1',
         clientEmail: 'kontakt@colgate.com',
@@ -185,18 +186,9 @@ describe.runIf(HAS_EMULATOR)('Firestore Security Rules — Live Emulator Verific
         systemName: 'Hikvision',
         manufacturerCountry: 'Chiny',
         preparedBy: 'Jan Handlowiec',
-        installationMaterialsNet: 1000,
-        cablingWorkNet: 500,
-        mountingWorkNet: 500,
-        commissioningWorkNet: 300,
-        trainingNet: 0,
-        designDocsNet: 0,
-        asBuiltDocsNet: 0,
-        equipmentTotalNet: 2000,
-        totalNet: 4300,
         equipmentItems: [],
         commercialTerms: '30 dni',
-        internalNotes: 'Poufna marza',
+        internalNotes: 'Poufna notatka operacyjna',
         createdAt: now,
         updatedAt: now,
       });
@@ -204,6 +196,7 @@ describe.runIf(HAS_EMULATOR)('Firestore Security Rules — Live Emulator Verific
       await db.doc('salesOffers/offer_1/privateFinancials/pricing').set({
         ownerId: 'uid-sales-1',
         offerId: 'offer_1',
+        unitPricesByItemId: {},
         installationMaterialsNet: 1000,
         cablingWorkNet: 500,
         mountingWorkNet: 500,
@@ -213,6 +206,13 @@ describe.runIf(HAS_EMULATOR)('Firestore Security Rules — Live Emulator Verific
         asBuiltDocsNet: 0,
         equipmentTotalNet: 2000,
         totalNet: 4300,
+        updatedAt: now,
+      });
+
+      await db.doc('salesOffers/offer_1/privateFinancials/margins').set({
+        ownerId: 'uid-sales-1',
+        offerId: 'offer_1',
+        purchaseCostsMap: {},
         updatedAt: now,
       });
 
@@ -502,6 +502,7 @@ describe.runIf(HAS_EMULATOR)('Firestore Security Rules — Live Emulator Verific
         documentDate: '2026-11-10',
         validDays: 30,
         status: 'draft',
+        pricingStatus: 'priced',
         clientName: 'Test Firma',
         clientDetails: '',
         clientEmail: '',
@@ -510,15 +511,6 @@ describe.runIf(HAS_EMULATOR)('Firestore Security Rules — Live Emulator Verific
         systemName: 'Hikvision',
         manufacturerCountry: '',
         preparedBy: 'Jan Handlowiec',
-        installationMaterialsNet: 0,
-        cablingWorkNet: 0,
-        mountingWorkNet: 0,
-        commissioningWorkNet: 0,
-        trainingNet: 0,
-        designDocsNet: 0,
-        asBuiltDocsNet: 0,
-        equipmentTotalNet: 0,
-        totalNet: 0,
         equipmentItems: [],
         commercialTerms: '',
         internalNotes: '',
@@ -1650,4 +1642,865 @@ describe.runIf(HAS_EMULATOR)('Firestore Security Rules — Live Emulator Verific
     await assertFails(salesDb.doc('serviceContracts/cnt_emu_1').get());
     await assertFails(salesDb.doc('warranties/war_emu_1').get());
   });
+
+  it('17. [ETAP 2A] Izolacja salesOffers + offerCatalog (pricing vs margins + legacy raw docs) oraz zachowanie obszarów 3-5', async () => {
+    const now = nowTs();
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      const adminDb = ctx.firestore();
+      await adminDb.doc('rbacConfig/roleMatrix').set({
+        initialized: true,
+        revision: 2,
+        maxRolesPerUser: 5,
+        activeRoleIds: [
+          'admin',
+          'ops_no_fin',
+          'sales_pricing_only',
+          'sales_margins_only',
+          'sales_fin_both',
+          'kpi_only',
+        ],
+        systemAdminRoleIds: ['admin'],
+        roleNames: {
+          admin: 'Admin',
+          ops_no_fin: 'Operacje bez finansów',
+          sales_pricing_only: 'Handel tylko ceny',
+          sales_margins_only: 'Handel tylko marże',
+          sales_fin_both: 'Handel ceny + marże',
+          kpi_only: 'KPI zarządcze bez floty/umów',
+        },
+        permRoles: {
+          'sales.view': [
+            'admin',
+            'ops_no_fin',
+            'sales_pricing_only',
+            'sales_margins_only',
+            'sales_fin_both',
+          ],
+          'sales.create': ['admin', 'ops_no_fin', 'sales_pricing_only', 'sales_fin_both'],
+          'sales.edit': [
+            'admin',
+            'ops_no_fin',
+            'sales_pricing_only',
+            'sales_margins_only',
+            'sales_fin_both',
+          ],
+          'ops.manage_catalog': ['admin', 'ops_no_fin', 'sales_pricing_only', 'sales_fin_both'],
+          'invoices.view': ['admin', 'ops_no_fin', 'kpi_only'],
+          'inspections.view': ['admin', 'ops_no_fin', 'kpi_only'],
+          'contracts.view': ['admin', 'ops_no_fin', 'kpi_only'],
+          'fleet.view': ['admin', 'ops_no_fin', 'kpi_only'],
+          'finance.offers_pricing': ['admin', 'sales_pricing_only', 'sales_fin_both'],
+          'finance.offers_margins': ['admin', 'sales_margins_only', 'sales_fin_both'],
+          'finance.contracts_services': ['admin'],
+          'finance.fleet_costs': ['admin'],
+          'finance.company_kpis': ['admin', 'kpi_only'],
+        },
+        updatedAt: now,
+        updatedBy: 'uid-seed',
+      });
+
+      await adminDb.doc('authorizedMembers/ops_nofin_add_pl').set({
+        email: 'ops.nofin@add.pl',
+        displayName: 'Ops Bez Finansów',
+        role: 'ops_no_fin',
+        roles: ['ops_no_fin'],
+        status: 'active',
+        addedBy: 'uid-seed',
+        createdAt: now,
+        updatedAt: now,
+      });
+
+      await adminDb.doc('authorizedMembers/pricing_only_add_pl').set({
+        email: 'pricing.only@add.pl',
+        displayName: 'Ceny Bez Marż',
+        role: 'sales_pricing_only',
+        roles: ['sales_pricing_only'],
+        status: 'active',
+        addedBy: 'uid-seed',
+        createdAt: now,
+        updatedAt: now,
+      });
+
+      await adminDb.doc('authorizedMembers/margins_only_add_pl').set({
+        email: 'margins.only@add.pl',
+        displayName: 'Marże Bez Cen',
+        role: 'sales_margins_only',
+        roles: ['sales_margins_only'],
+        status: 'active',
+        addedBy: 'uid-seed',
+        createdAt: now,
+        updatedAt: now,
+      });
+
+      await adminDb.doc('authorizedMembers/fin_both_add_pl').set({
+        email: 'fin.both@add.pl',
+        displayName: 'Ceny i Marże',
+        role: 'sales_fin_both',
+        roles: ['sales_fin_both'],
+        status: 'active',
+        addedBy: 'uid-seed',
+        createdAt: now,
+        updatedAt: now,
+      });
+
+      await adminDb.doc('authorizedMembers/kpi_only_add_pl').set({
+        email: 'kpi.only@add.pl',
+        displayName: 'KPI Bez Finansów Modułów',
+        role: 'kpi_only',
+        roles: ['kpi_only'],
+        status: 'active',
+        addedBy: 'uid-seed',
+        createdAt: now,
+        updatedAt: now,
+      });
+
+      // Czysta zmigrowana oferta Stage 2A (bez kwot w dokumencie głównym)
+      await adminDb.doc('salesOffers/off_stage2a').set({
+        ownerId: 'uid-admin-1',
+        refNumber: 'OF-STAGE2A-01',
+        revisionNumber: 1,
+        revisionDescription: '',
+        documentDate: '2026-06-01',
+        validDays: 14,
+        status: 'draft',
+        pricingStatus: 'priced',
+        clientName: 'Fikcyjny Kontrahent Sp. z o.o.',
+        clientDetails: '',
+        clientEmail: 'kontakt@fikcyjny.example',
+        siteName: 'Obiekt Testowy',
+        installationType: 'CCTV',
+        systemName: 'IP',
+        manufacturerCountry: 'Chiny',
+        preparedBy: 'Ops',
+        equipmentItems: [
+          {
+            id: 'row-1',
+            category: 'Kamery',
+            symbol: 'CAM-TEST-01',
+            description: 'Kamera testowa 4MP',
+            quantity: 2,
+          },
+        ],
+        commercialTerms: 'Warunki testowe',
+        internalNotes: '',
+        createdAt: now,
+        updatedAt: now,
+      });
+      await adminDb.doc('salesOffers/off_stage2a/privateFinancials/pricing').set({
+        ownerId: 'uid-admin-1',
+        offerId: 'off_stage2a',
+        unitPricesByItemId: { 'row-1': 11111 },
+        installationMaterialsNet: 3333,
+        cablingWorkNet: 4444,
+        mountingWorkNet: 1212,
+        commissioningWorkNet: 1313,
+        trainingNet: 1414,
+        designDocsNet: 1515,
+        asBuiltDocsNet: 1616,
+        equipmentTotalNet: 22222,
+        totalNet: 37069,
+        updatedAt: now,
+      });
+      await adminDb.doc('salesOffers/off_stage2a/privateFinancials/margins').set({
+        ownerId: 'uid-admin-1',
+        offerId: 'off_stage2a',
+        purchaseCostsMap: { 'row-1': 7777 },
+        updatedAt: now,
+      });
+
+      // Czysta pozycja katalogu Stage 2A + prywatna cena sprzedaży
+      await adminDb.doc('offerCatalog/cat_stage2a').set({
+        ownerId: 'uid-admin-1',
+        category: 'Kamery',
+        symbol: 'CAT-TEST-2A',
+        description: 'Kamera katalogowa 4MP',
+        manufacturer: 'Fikcyjny',
+        createdAt: now,
+        updatedAt: now,
+      });
+      await adminDb.doc('offerCatalog/cat_stage2a/privateFinancials/pricing').set({
+        ownerId: 'uid-admin-1',
+        itemId: 'cat_stage2a',
+        unitPriceNet: 14999,
+        updatedAt: now,
+      });
+
+      // Niezmigrowane rekordy legacy z surowymi kwotami na dokumencie głównym
+      await adminDb.doc('salesOffers/off_legacy_raw').set({
+        ownerId: 'uid-admin-1',
+        refNumber: 'OF-LEGACY-RAW',
+        revisionNumber: 1,
+        revisionDescription: '',
+        documentDate: '2026-06-01',
+        validDays: 14,
+        status: 'draft',
+        clientName: 'Legacy Klient Sp. z o.o.',
+        clientDetails: '',
+        clientEmail: '',
+        siteName: '',
+        installationType: 'CCTV',
+        systemName: 'IP',
+        manufacturerCountry: '',
+        preparedBy: 'Admin',
+        totalNet: 37069,
+        equipmentItems: [
+          {
+            id: 'legacy-1',
+            category: 'Kamery',
+            symbol: 'LEG-01',
+            description: 'Kamera legacy',
+            quantity: 1,
+            unitPriceNet: 11111,
+            purchasePriceNet: 7777,
+          },
+        ],
+        commercialTerms: '',
+        internalNotes: '',
+        createdAt: now,
+        updatedAt: now,
+      });
+      await adminDb.doc('offerCatalog/cat_legacy_raw').set({
+        ownerId: 'uid-admin-1',
+        category: 'Kamery',
+        symbol: 'CAT-LEGACY-01',
+        description: 'Katalog legacy',
+        manufacturer: 'Fikcyjny',
+        unitPriceNet: 14999,
+        createdAt: now,
+        updatedAt: now,
+      });
+
+      // Pozostałe obszary 3-5 (niezmienione do kolejnych etapów)
+      await adminDb.doc('recurringInvoices/inv_stage1').set({
+        ownerId: 'uid-admin-1',
+        clientName: 'Fikcyjny Kontrahent Sp. z o.o.',
+        title: 'Abonament Testowy SLA',
+        contractNumber: 'UM-TEST-01',
+        invoiceCategory: 'service',
+        billingCycle: 'monthly',
+        netAmountPln: 33333,
+        lastIssuedDate: '2026-05-01',
+        nextDueDate: '2026-06-01',
+        reminderDaysBefore: 7,
+        lastInvoiceNumber: 'FV/TEST/1',
+        status: 'active',
+        notes: '',
+        createdAt: now,
+        updatedAt: now,
+      });
+      await adminDb.doc('recurringInvoices/inv_stage1/privateFinancials/amounts').set({
+        ownerId: 'uid-admin-1',
+        parentId: 'inv_stage1',
+        amountNetPln: 33333,
+        updatedAt: now,
+      });
+
+      await adminDb.doc('serviceContracts/cnt_stage1').set({
+        ownerId: 'uid-admin-1',
+        contractNumber: 'SLA/TEST/01',
+        title: 'Umowa SLA Testowa',
+        companyId: 'cmp_1',
+        clientName: 'Fikcyjny Kontrahent Sp. z o.o.',
+        siteIds: [],
+        systemScope: ['CCTV'],
+        validFrom: '2026-01-01',
+        validTo: '2026-12-31',
+        autoRenew: true,
+        slaResponseHours: 4,
+        includedSupportHoursMonth: 10,
+        notes: '',
+        annexes: [],
+        status: 'active',
+        createdAt: now,
+        updatedAt: now,
+      });
+      await adminDb.doc('serviceContracts/cnt_stage1/privateFinancials/contracts').set({
+        ownerId: 'uid-admin-1',
+        parentId: 'cnt_stage1',
+        monthlyFeeNetPln: 55555,
+        hourlyOvertimeRateNetPln: 666,
+        billingCycle: 'monthly',
+        currency: 'PLN',
+        updatedAt: now,
+      });
+
+      await adminDb.doc('vehicles/veh_stage1').set({
+        ownerId: 'uid-admin-1',
+        plateNumber: 'WA 99881',
+        make: 'Skoda',
+        model: 'Octavia',
+        year: 2024,
+        vin: 'TMBTEST0001',
+        fuelType: 'diesel',
+        driverName: 'Jan Testowy',
+        driverEmail: 'driver.test@add.pl',
+        department: 'Serwis',
+        currentMileage: 42000,
+        oilLastDate: '2026-01-10',
+        oilNextDate: '2027-01-10',
+        oilLastMileage: 35000,
+        oilIntervalKm: 15000,
+        oilNextMileage: 50000,
+        inspectionLastDate: '2026-02-01',
+        inspectionNextDate: '2027-02-01',
+        inspectionStation: 'OSKP Test',
+        insuranceProvider: 'PZU',
+        insurancePolicyNumber: 'POL-TEST-99',
+        insuranceScope: 'OC+AC',
+        insuranceStartDate: '2026-06-15',
+        insuranceNextDate: '2027-06-15',
+        insuranceCostPln: 88888,
+        emailReminderEnabled: true,
+        pushReminderEnabled: true,
+        reminderDaysBefore: 14,
+        oilReminderKmBefore: 1000,
+        additionalNotifyEmail: '',
+        status: 'active',
+        notes: '',
+        createdAt: now,
+        updatedAt: now,
+      });
+      await adminDb.doc('vehicles/veh_stage1/privateFinancials/costs').set({
+        ownerId: 'uid-admin-1',
+        parentId: 'veh_stage1',
+        amountNetPln: 88888,
+        updatedAt: now,
+      });
+      await adminDb.doc('vehicles/veh_stage1/serviceLogs/log_stage1').set({
+        ownerId: 'uid-admin-1',
+        vehicleId: 'veh_stage1',
+        category: 'repair',
+        date: '2026-05-12',
+        mileage: 41000,
+        costPln: 99999,
+        provider: 'ASO Test',
+        description: 'Wymiana klocków',
+        createdAt: now,
+      });
+    });
+
+    const opsDb = testEnv.authenticatedContext('uid-ops', { email: 'ops.nofin@add.pl', email_verified: true }).firestore();
+    const pricingDb = testEnv.authenticatedContext('uid-pricing', { email: 'pricing.only@add.pl', email_verified: true }).firestore();
+    const marginsDb = testEnv.authenticatedContext('uid-margins', { email: 'margins.only@add.pl', email_verified: true }).firestore();
+    const finBothDb = testEnv.authenticatedContext('uid-fin-both', { email: 'fin.both@add.pl', email_verified: true }).firestore();
+    const kpiDb = testEnv.authenticatedContext('uid-kpi', { email: 'kpi.only@add.pl', email_verified: true }).firestore();
+
+    // 1. Etap 2A: Czysty dokument główny + rozdzielone privateFinancials/pricing vs privateFinancials/margins + offerCatalog
+    const opsCleanOfferSnap = await assertSucceeds(opsDb.doc('salesOffers/off_stage2a').get());
+    expect(opsCleanOfferSnap.data()?.totalNet).toBeUndefined();
+    await assertSucceeds(opsDb.doc('offerCatalog/cat_stage2a').get());
+
+    // ops_no_fin: brak odczytu pricing, margins i katalog/pricing; zakaz dopisywania kwot na dokumencie głównym
+    await assertFails(opsDb.doc('salesOffers/off_stage2a/privateFinancials/pricing').get());
+    await assertFails(opsDb.doc('salesOffers/off_stage2a/privateFinancials/margins').get());
+    await assertFails(opsDb.doc('offerCatalog/cat_stage2a/privateFinancials/pricing').get());
+    await assertFails(
+      opsDb.doc('salesOffers/off_stage2a').update({
+        totalNet: 0,
+        updatedAt: serverTs(),
+      })
+    );
+    // ops_no_fin: może zaktualizować zakres operacyjny i ustawić pricingStatus = 'pending_repricing'
+    await assertSucceeds(
+      opsDb.doc('salesOffers/off_stage2a').update({
+        pricingStatus: 'pending_repricing',
+        pricingStatusNote: 'Zmieniono ilość przez rolę operacyjną',
+        equipmentItems: [
+          {
+            id: 'row-1',
+            category: 'Kamery',
+            symbol: 'CAM-TEST-01',
+            description: 'Kamera testowa 4MP — zaktualizowana',
+            quantity: 4,
+          },
+        ],
+        updatedAt: serverTs(),
+      })
+    );
+
+    // sales_pricing_only: czyta i zapisuje wyłącznie pricing + katalog/pricing; NIE czyta i NIE zapisuje margins
+    const pricingSnap = await assertSucceeds(pricingDb.doc('salesOffers/off_stage2a/privateFinancials/pricing').get());
+    expect(pricingSnap.data()?.totalNet).toBe(37069);
+    expect(pricingSnap.data()?.purchaseCostsMap).toBeUndefined();
+    const catPricingSnap = await assertSucceeds(pricingDb.doc('offerCatalog/cat_stage2a/privateFinancials/pricing').get());
+    expect(catPricingSnap.data()?.unitPriceNet).toBe(14999);
+    await assertFails(pricingDb.doc('salesOffers/off_stage2a/privateFinancials/margins').get());
+    await assertFails(
+      pricingDb.doc('salesOffers/off_stage2a/privateFinancials/margins').set({
+        ownerId: 'uid-pricing',
+        offerId: 'off_stage2a',
+        purchaseCostsMap: { 'row-1': 1 },
+        updatedAt: serverTs(),
+      })
+    );
+    // Zakaz mieszania purchaseCostsMap do dokumentu pricing
+    await assertFails(
+      pricingDb.doc('salesOffers/off_stage2a/privateFinancials/pricing').set({
+        ownerId: 'uid-pricing',
+        offerId: 'off_stage2a',
+        unitPricesByItemId: { 'row-1': 11111 },
+        installationMaterialsNet: 3333,
+        cablingWorkNet: 4444,
+        mountingWorkNet: 1212,
+        commissioningWorkNet: 1313,
+        trainingNet: 1414,
+        designDocsNet: 1515,
+        asBuiltDocsNet: 1616,
+        equipmentTotalNet: 22222,
+        totalNet: 37069,
+        purchaseCostsMap: { 'row-1': 7777 },
+        updatedAt: serverTs(),
+      })
+    );
+
+    // sales_margins_only: czyta i zapisuje wyłącznie margins; NIE czyta pricing ani katalog/pricing
+    const marginsSnap = await assertSucceeds(marginsDb.doc('salesOffers/off_stage2a/privateFinancials/margins').get());
+    expect(marginsSnap.data()?.purchaseCostsMap).toEqual({ 'row-1': 7777 });
+    await assertFails(marginsDb.doc('salesOffers/off_stage2a/privateFinancials/pricing').get());
+    await assertFails(marginsDb.doc('offerCatalog/cat_stage2a/privateFinancials/pricing').get());
+    await assertSucceeds(
+      marginsDb.doc('salesOffers/off_stage2a/privateFinancials/margins').set({
+        ownerId: 'uid-margins',
+        offerId: 'off_stage2a',
+        purchaseCostsMap: { 'row-1': 7800 },
+        updatedAt: serverTs(),
+      })
+    );
+
+    // Fail-closed dla niezmigrowanych dokumentów legacy z surowymi kwotami
+    await assertFails(opsDb.doc('salesOffers/off_legacy_raw').get());
+    await assertFails(pricingDb.doc('salesOffers/off_legacy_raw').get());
+    await assertFails(marginsDb.doc('salesOffers/off_legacy_raw').get());
+    await assertSucceeds(finBothDb.doc('salesOffers/off_legacy_raw').get());
+    await assertFails(opsDb.doc('offerCatalog/cat_legacy_raw').get());
+    await assertFails(marginsDb.doc('offerCatalog/cat_legacy_raw').get());
+    await assertSucceeds(pricingDb.doc('offerCatalog/cat_legacy_raw').get());
+
+    // 2. Obszary 3-5 (zachowane do kolejnych etapów)
+    await assertSucceeds(opsDb.doc('serviceContracts/cnt_stage1').get());
+    await assertFails(opsDb.doc('serviceContracts/cnt_stage1/privateFinancials/contracts').get());
+    await assertFails(opsDb.doc('recurringInvoices/inv_stage1/privateFinancials/amounts').get());
+    await assertFails(opsDb.doc('vehicles/veh_stage1/privateFinancials/costs').get());
+    await assertFails(kpiDb.doc('serviceContracts/cnt_stage1/privateFinancials/contracts').get());
+    await assertSucceeds(kpiDb.doc('vehicles/veh_stage1/privateFinancials/costs').get());
+    await assertSucceeds(kpiDb.doc('recurringInvoices/inv_stage1/privateFinancials/amounts').get());
+  });
+
+  it('18. [ETAP 2A.1 ODBIÓR] 3 zestawy danych (czyste / stare / mieszane) get vs list oraz osierocone poddokumenty po usunięciu rodzica', async () => {
+    const now = nowTs();
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      const adminDb = ctx.firestore();
+      await adminDb.doc('rbacConfig/roleMatrix').set({
+        initialized: true,
+        revision: 3,
+        maxRolesPerUser: 5,
+        activeRoleIds: [
+          'admin',
+          'ops_no_fin',
+          'sales_pricing_only',
+          'sales_margins_only',
+          'sales_fin_both',
+        ],
+        systemAdminRoleIds: ['admin'],
+        roleNames: {
+          admin: 'Admin',
+          ops_no_fin: 'Operacje bez finansów',
+          sales_pricing_only: 'Handel tylko ceny',
+          sales_margins_only: 'Handel tylko marże',
+          sales_fin_both: 'Handel ceny + marże',
+        },
+        permRoles: {
+          'sales.view': [
+            'admin',
+            'ops_no_fin',
+            'sales_pricing_only',
+            'sales_margins_only',
+            'sales_fin_both',
+          ],
+          'sales.create': ['admin', 'ops_no_fin', 'sales_pricing_only', 'sales_fin_both'],
+          'sales.edit': [
+            'admin',
+            'ops_no_fin',
+            'sales_pricing_only',
+            'sales_margins_only',
+            'sales_fin_both',
+          ],
+          'sales.delete': [
+            'admin',
+            'ops_no_fin',
+            'sales_pricing_only',
+            'sales_margins_only',
+            'sales_fin_both',
+          ],
+          'ops.manage_catalog': ['admin', 'ops_no_fin', 'sales_pricing_only', 'sales_fin_both'],
+          'finance.offers_pricing': ['admin', 'sales_pricing_only', 'sales_fin_both'],
+          'finance.offers_margins': ['admin', 'sales_margins_only', 'sales_fin_both'],
+        },
+        updatedAt: now,
+        updatedBy: 'uid-seed',
+      });
+
+      await adminDb.doc('authorizedMembers/ops_nofin_add_pl').set({
+        email: 'ops.nofin@add.pl',
+        displayName: 'Ops Bez Finansów',
+        role: 'ops_no_fin',
+        roles: ['ops_no_fin'],
+        status: 'active',
+        addedBy: 'uid-seed',
+        createdAt: now,
+        updatedAt: now,
+      });
+      await adminDb.doc('authorizedMembers/pricing_only_add_pl').set({
+        email: 'pricing.only@add.pl',
+        displayName: 'Ceny Bez Marż',
+        role: 'sales_pricing_only',
+        roles: ['sales_pricing_only'],
+        status: 'active',
+        addedBy: 'uid-seed',
+        createdAt: now,
+        updatedAt: now,
+      });
+      await adminDb.doc('authorizedMembers/margins_only_add_pl').set({
+        email: 'margins.only@add.pl',
+        displayName: 'Marże Bez Cen',
+        role: 'sales_margins_only',
+        roles: ['sales_margins_only'],
+        status: 'active',
+        addedBy: 'uid-seed',
+        createdAt: now,
+        updatedAt: now,
+      });
+      await adminDb.doc('authorizedMembers/fin_both_add_pl').set({
+        email: 'fin.both@add.pl',
+        displayName: 'Ceny i Marże',
+        role: 'sales_fin_both',
+        roles: ['sales_fin_both'],
+        status: 'active',
+        addedBy: 'uid-seed',
+        createdAt: now,
+        updatedAt: now,
+      });
+
+      // Zestaw 1: wyłącznie czyste rekordy
+      await adminDb.doc('salesOffers/off_clean_only').set({
+        ownerId: 'uid-admin-1',
+        refNumber: 'OF-CLEAN-01',
+        revisionNumber: 1,
+        revisionDescription: '',
+        documentDate: '2026-06-01',
+        validDays: 14,
+        status: 'draft',
+        pricingStatus: 'priced',
+        clientName: 'Fikcyjny Kontrahent Czysty Sp. z o.o.',
+        clientDetails: '',
+        clientEmail: '',
+        siteName: 'Obiekt Czysty',
+        installationType: 'CCTV',
+        systemName: 'IP',
+        manufacturerCountry: 'Polska',
+        preparedBy: 'Ops',
+        equipmentItems: [
+          { id: 'c1', category: 'Kamery', symbol: 'CAM-C1', description: 'Kamera', quantity: 1 },
+        ],
+        commercialTerms: '',
+        internalNotes: '',
+        createdAt: now,
+        updatedAt: now,
+      });
+      await adminDb.doc('salesOffers/off_clean_only/privateFinancials/pricing').set({
+        ownerId: 'uid-admin-1',
+        offerId: 'off_clean_only',
+        unitPricesByItemId: { c1: 11111 },
+        installationMaterialsNet: 0,
+        cablingWorkNet: 0,
+        mountingWorkNet: 0,
+        commissioningWorkNet: 0,
+        trainingNet: 0,
+        designDocsNet: 0,
+        asBuiltDocsNet: 0,
+        equipmentTotalNet: 11111,
+        totalNet: 11111,
+        updatedAt: now,
+      });
+      await adminDb.doc('salesOffers/off_clean_only/privateFinancials/margins').set({
+        ownerId: 'uid-admin-1',
+        offerId: 'off_clean_only',
+        purchaseCostsMap: { c1: 7777 },
+        updatedAt: now,
+      });
+
+      await adminDb.doc('offerCatalog/cat_clean_only').set({
+        ownerId: 'uid-admin-1',
+        category: 'Kamery',
+        symbol: 'CAT-C1',
+        description: 'Katalog czysty',
+        manufacturer: 'Fikcyjny',
+        createdAt: now,
+        updatedAt: now,
+      });
+      await adminDb.doc('offerCatalog/cat_clean_only/privateFinancials/pricing').set({
+        ownerId: 'uid-admin-1',
+        itemId: 'cat_clean_only',
+        unitPriceNet: 14999,
+        updatedAt: now,
+      });
+    });
+
+    const opsDb = testEnv.authenticatedContext('uid-ops', { email: 'ops.nofin@add.pl', email_verified: true }).firestore();
+    const pricingDb = testEnv.authenticatedContext('uid-pricing', { email: 'pricing.only@add.pl', email_verified: true }).firestore();
+    const marginsDb = testEnv.authenticatedContext('uid-margins', { email: 'margins.only@add.pl', email_verified: true }).firestore();
+    const finBothDb = testEnv.authenticatedContext('uid-fin-both', { email: 'fin.both@add.pl', email_verified: true }).firestore();
+
+    // Zestaw 1 (czyste rekordy): get i list działają dla wszystkich 4 profili
+    await assertSucceeds(opsDb.collection('salesOffers').get());
+    await assertSucceeds(pricingDb.collection('salesOffers').get());
+    await assertSucceeds(marginsDb.collection('salesOffers').get());
+    await assertSucceeds(finBothDb.collection('salesOffers').get());
+    await assertSucceeds(opsDb.collection('offerCatalog').get());
+    await assertSucceeds(pricingDb.collection('offerCatalog').get());
+    await assertSucceeds(marginsDb.collection('offerCatalog').get());
+    await assertSucceeds(finBothDb.collection('offerCatalog').get());
+
+    // Zestaw 2 (mieszany: czysty + 1 rekord legacy z kwotami na dokumencie głównym)
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      const adminDb = ctx.firestore();
+      await adminDb.doc('salesOffers/off_legacy_mix').set({
+        ownerId: 'uid-admin-1',
+        refNumber: 'OF-LEG-MIX',
+        revisionNumber: 1,
+        revisionDescription: '',
+        documentDate: '2026-06-01',
+        validDays: 14,
+        status: 'draft',
+        clientName: 'Fikcyjny Legacy Sp. z o.o.',
+        clientDetails: '',
+        clientEmail: '',
+        siteName: '',
+        installationType: 'CCTV',
+        systemName: 'IP',
+        manufacturerCountry: '',
+        preparedBy: 'Admin',
+        totalNet: 37069,
+        equipmentItems: [
+          {
+            id: 'l1',
+            category: 'Kamery',
+            symbol: 'LEG-1',
+            description: 'Legacy',
+            quantity: 1,
+            unitPriceNet: 11111,
+            purchasePriceNet: 7777,
+          },
+        ],
+        commercialTerms: '',
+        internalNotes: '',
+        createdAt: now,
+        updatedAt: now,
+      });
+      await adminDb.doc('offerCatalog/cat_legacy_mix').set({
+        ownerId: 'uid-admin-1',
+        category: 'Kamery',
+        symbol: 'CAT-LEG-1',
+        description: 'Katalog legacy',
+        manufacturer: 'Fikcyjny',
+        unitPriceNet: 14999,
+        createdAt: now,
+        updatedAt: now,
+      });
+    });
+
+    // Pojedynczy get czystego dokumentu nadal działa, legacy jest blokowane, ale cały list kolekcji zawodzi (permission-denied)
+    await assertSucceeds(opsDb.doc('salesOffers/off_clean_only').get());
+    await assertFails(opsDb.doc('salesOffers/off_legacy_mix').get());
+    await assertFails(opsDb.collection('salesOffers').get());
+    await assertFails(pricingDb.collection('salesOffers').get());
+    await assertFails(marginsDb.collection('salesOffers').get());
+    await assertSucceeds(finBothDb.collection('salesOffers').get());
+
+    await assertSucceeds(opsDb.doc('offerCatalog/cat_clean_only').get());
+    await assertFails(opsDb.doc('offerCatalog/cat_legacy_mix').get());
+    await assertFails(opsDb.collection('offerCatalog').get());
+    await assertFails(marginsDb.collection('offerCatalog').get());
+    await assertSucceeds(pricingDb.collection('offerCatalog').get());
+    await assertSucceeds(finBothDb.collection('offerCatalog').get());
+
+    // Zestaw 3 (wyłącznie stare rekordy): usunięcie czystych zostawia tylko legacy -> get i list odrzucone
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      const adminDb = ctx.firestore();
+      await adminDb.doc('salesOffers/off_clean_only').delete();
+      await adminDb.doc('offerCatalog/cat_clean_only').delete();
+    });
+    await assertFails(opsDb.collection('salesOffers').get());
+    await assertFails(pricingDb.collection('salesOffers').get());
+    await assertFails(marginsDb.collection('salesOffers').get());
+    await assertSucceeds(finBothDb.collection('salesOffers').get());
+    await assertFails(opsDb.collection('offerCatalog').get());
+    await assertFails(marginsDb.collection('offerCatalog').get());
+    await assertSucceeds(pricingDb.collection('offerCatalog').get());
+
+    // Osierocone poddokumenty po usunięciu rodzica przez rolę bez uprawnień finansowych
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      const adminDb = ctx.firestore();
+      await adminDb.doc('salesOffers/off_orphan_parent').set({
+        ownerId: 'uid-admin-1',
+        refNumber: 'OF-ORPHAN-1',
+        revisionNumber: 1,
+        revisionDescription: '',
+        documentDate: '2026-06-01',
+        validDays: 14,
+        status: 'draft',
+        clientName: 'Fikcyjny Orphan',
+        clientDetails: '',
+        clientEmail: '',
+        siteName: '',
+        installationType: 'CCTV',
+        systemName: 'IP',
+        manufacturerCountry: '',
+        preparedBy: 'Ops',
+        equipmentItems: [],
+        commercialTerms: '',
+        internalNotes: '',
+        createdAt: now,
+        updatedAt: now,
+      });
+      await adminDb.doc('salesOffers/off_orphan_parent/privateFinancials/pricing').set({
+        ownerId: 'uid-admin-1',
+        offerId: 'off_orphan_parent',
+        unitPricesByItemId: {},
+        installationMaterialsNet: 100,
+        cablingWorkNet: 0,
+        mountingWorkNet: 0,
+        commissioningWorkNet: 0,
+        trainingNet: 0,
+        designDocsNet: 0,
+        asBuiltDocsNet: 0,
+        equipmentTotalNet: 0,
+        totalNet: 100,
+        updatedAt: now,
+      });
+      await adminDb.doc('salesOffers/off_orphan_parent/privateFinancials/margins').set({
+        ownerId: 'uid-admin-1',
+        offerId: 'off_orphan_parent',
+        purchaseCostsMap: { r1: 55 },
+        updatedAt: now,
+      });
+      await adminDb.doc('offerCatalog/cat_orphan_parent').set({
+        ownerId: 'uid-admin-1',
+        category: 'Kamery',
+        symbol: 'CAT-ORPH',
+        description: 'Orphan',
+        manufacturer: 'Fikcyjny',
+        createdAt: now,
+        updatedAt: now,
+      });
+      await adminDb.doc('offerCatalog/cat_orphan_parent/privateFinancials/pricing').set({
+        ownerId: 'uid-admin-1',
+        itemId: 'cat_orphan_parent',
+        unitPriceNet: 999,
+        updatedAt: now,
+      });
+    });
+
+    await assertSucceeds(opsDb.doc('salesOffers/off_orphan_parent').delete());
+    await assertSucceeds(opsDb.doc('offerCatalog/cat_orphan_parent').delete());
+
+    // Reguły pozwalają na odczyt i usunięcie osieroconych poddokumentów, blokują zapis (existsAfter)
+    await assertSucceeds(pricingDb.doc('salesOffers/off_orphan_parent/privateFinancials/pricing').get());
+    await assertSucceeds(marginsDb.doc('salesOffers/off_orphan_parent/privateFinancials/margins').get());
+    await assertSucceeds(pricingDb.doc('offerCatalog/cat_orphan_parent/privateFinancials/pricing').get());
+    await assertFails(
+      pricingDb.doc('salesOffers/off_orphan_parent/privateFinancials/pricing').set({
+        ownerId: 'uid-pricing',
+        offerId: 'off_orphan_parent',
+        unitPricesByItemId: {},
+        installationMaterialsNet: 200,
+        cablingWorkNet: 0,
+        mountingWorkNet: 0,
+        commissioningWorkNet: 0,
+        trainingNet: 0,
+        designDocsNet: 0,
+        asBuiltDocsNet: 0,
+        equipmentTotalNet: 0,
+        totalNet: 200,
+        updatedAt: serverTs(),
+      })
+    );
+    await assertSucceeds(pricingDb.doc('salesOffers/off_orphan_parent/privateFinancials/pricing').delete());
+    await assertSucceeds(marginsDb.doc('salesOffers/off_orphan_parent/privateFinancials/margins').delete());
+    await assertSucceeds(pricingDb.doc('offerCatalog/cat_orphan_parent/privateFinancials/pricing').delete());
+  });
+
+  it.fails('19. [ETAP 2A.1 LUKA REGUŁ] equipmentItems[1] z ceną/kosztem zakupu omija kontrolę opartą wyłącznie na equipmentItems[0]', async () => {
+    const now = nowTs();
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      const adminDb = ctx.firestore();
+      await adminDb.doc('rbacConfig/roleMatrix').set({
+        initialized: true,
+        revision: 3,
+        maxRolesPerUser: 5,
+        activeRoleIds: ['admin', 'ops_no_fin'],
+        systemAdminRoleIds: ['admin'],
+        roleNames: { admin: 'Admin', ops_no_fin: 'Operacje bez finansów' },
+        permRoles: {
+          'sales.view': ['admin', 'ops_no_fin'],
+        },
+        updatedAt: now,
+        updatedBy: 'uid-seed',
+      });
+      await adminDb.doc('authorizedMembers/ops_nofin_add_pl').set({
+        email: 'ops.nofin@add.pl',
+        displayName: 'Ops Bez Finansów',
+        role: 'ops_no_fin',
+        roles: ['ops_no_fin'],
+        status: 'active',
+        addedBy: 'uid-seed',
+        createdAt: now,
+        updatedAt: now,
+      });
+      await adminDb.doc('salesOffers/off_nested_leak').set({
+        ownerId: 'uid-admin-1',
+        refNumber: 'OF-NESTED-LEAK',
+        revisionNumber: 1,
+        revisionDescription: '',
+        documentDate: '2026-06-01',
+        validDays: 14,
+        status: 'draft',
+        clientName: 'Fikcyjny Nested Sp. z o.o.',
+        clientDetails: '',
+        clientEmail: '',
+        siteName: '',
+        installationType: 'CCTV',
+        systemName: 'IP',
+        manufacturerCountry: '',
+        preparedBy: 'Admin',
+        equipmentItems: [
+          {
+            id: 'row-0',
+            category: 'Kamery',
+            symbol: 'CLEAN-0',
+            description: 'Pierwsza pozycja bez kwot',
+            quantity: 1,
+          },
+          {
+            id: 'row-1',
+            category: 'Kamery',
+            symbol: 'LEAK-1',
+            description: 'Druga pozycja z ukrytymi kwotami',
+            quantity: 2,
+            unitPriceNet: 11111,
+            purchasePriceNet: 7777,
+          },
+        ],
+        commercialTerms: '',
+        internalNotes: '',
+        createdAt: now,
+        updatedAt: now,
+      });
+    });
+
+    const opsDb = testEnv.authenticatedContext('uid-ops', { email: 'ops.nofin@add.pl', email_verified: true }).firestore();
+    await assertFails(opsDb.doc('salesOffers/off_nested_leak').get());
+  });
 });
+
+

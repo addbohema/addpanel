@@ -780,6 +780,7 @@ export function useTeamAccess(
     canAccessCompanies: effectivePermissions.canAccessCompanies,
     canAccessPackages: effectivePermissions.canAccessPackages,
     canAccessContracts: effectivePermissions.canAccessContracts,
+    canAccessUnbilledServices: effectivePermissions.canAccessUnbilledServices,
     canViewMargins: effectivePermissions.canViewMargins,
     canViewFinancials: effectivePermissions.canViewFinancials,
   };

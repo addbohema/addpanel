@@ -15,7 +15,7 @@ import type {
   PermissionKey,
   RbacAdminRegistry,
   RbacRoleMatrix,
-} from '../types/admin';
+} from '../types/admin.ts';
 
 export const MAX_ROLES_PER_USER = 5;
 export const MAX_ACTIVE_ROLES = 40;
@@ -30,6 +30,7 @@ export const MODULE_KEYS: readonly ModuleKey[] = [
   'fleet',
   'packages',
   'contracts',
+  'unbilledServices',
 ] as const;
 
 export const MODULE_ACTIONS: readonly ModuleAction[] = [
@@ -84,6 +85,7 @@ export const LEGACY_PERMISSION_KEYS: readonly LegacyPermissionKey[] = [
   'module.fleet',
   'module.packages',
   'module.contracts',
+  'module.unbilledServices',
   'data.financials',
   'data.margins',
   'ops.delete_records',
@@ -186,6 +188,13 @@ export const MODULE_CATALOG: readonly ModuleCatalogMeta[] = [
     label: 'Umowy serwisowe i Gwarancje',
     shortLabel: 'Umowy i Gwarancje',
     description: 'Rejestr umów serwisowych SLA, gwarancji wykonawczych ADD i producenta.',
+    specialOps: [],
+  },
+  {
+    key: 'unbilledServices',
+    label: 'Kontrola niezafakturowanych usług',
+    shortLabel: 'Niezafakturowane',
+    description: 'Rejestr ZK niezafakturowanych usług, kontrola terminów, potwierdzenia realizacji i fakturowania.',
     specialOps: [],
   },
 ];
@@ -390,7 +399,7 @@ export const BUILT_IN_ROLE_TEMPLATES: Record<
     description: 'Wszystkie moduły operacyjne i dane finansowe (bez administracji rolami i zespołem).',
     isSystemAdmin: false,
     permissions: [
-      ...MODULE_PERMISSION_KEYS,
+      ...MODULE_PERMISSION_KEYS.filter((k) => !k.startsWith('unbilledServices.')),
       ...FINANCIAL_PERMISSION_KEYS,
       'ops.manage_catalog',
       'ops.manage_support_clients',
@@ -600,6 +609,7 @@ export function expandAnyPermissionsToGranular(
     'module.fleet': 'fleet',
     'module.packages': 'packages',
     'module.contracts': 'contracts',
+    'module.unbilledServices': 'unbilledServices',
   };
 
   for (const k of keys) {
@@ -770,6 +780,7 @@ export interface RoleModulePermissions {
   canAccessCompanies: boolean;
   canAccessPackages: boolean;
   canAccessContracts: boolean;
+  canAccessUnbilledServices: boolean;
   canViewMargins: boolean;
   canViewFinancials: boolean;
 }
@@ -882,6 +893,7 @@ export function getEffectivePermissions(input: {
     fleet: rawActive.has('fleet.view'),
     packages: rawActive.has('packages.view'),
     contracts: rawActive.has('contracts.view'),
+    unbilledServices: rawActive.has('unbilledServices.view'),
   };
 
   const hasAnyFinancialModule =
@@ -957,6 +969,7 @@ export function getEffectivePermissions(input: {
     canAccessFleet: modules.fleet.view,
     canAccessPackages: modules.packages.view,
     canAccessContracts: modules.contracts.view,
+    canAccessUnbilledServices: modules.unbilledServices.view,
     // Financial gates (strictly separated; `canViewFinancials` maps to contracts/KPIs compatibility ONLY where non-specific)
     canViewOffersPricing,
     canViewOffersMargins,
@@ -1079,6 +1092,7 @@ export function getRoleModulePermissions(
     canAccessCompanies: effective.canAccessCompanies,
     canAccessPackages: effective.canAccessPackages,
     canAccessContracts: effective.canAccessContracts,
+    canAccessUnbilledServices: effective.canAccessUnbilledServices,
     canViewMargins: effective.canViewMargins,
     canViewFinancials: effective.canViewFinancials,
   };

@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { User } from 'firebase/auth';
 import {
   addDoc,
   collection,
   deleteDoc,
   doc,
+  getDoc,
   limit,
   onSnapshot,
   orderBy,
@@ -32,6 +33,7 @@ import type {
   HikvisionSettings,
   OfferCatalogItem,
   OfferCatalogItemFormData,
+  OfferCatalogPrivatePricing,
   PackageDirection,
   PackagePackagingType,
   RecurringInvoice,
@@ -39,6 +41,9 @@ import type {
   SalesOffer,
   SalesOfferEquipmentItem,
   SalesOfferFormData,
+  SalesOfferPricingStatus,
+  SalesOfferPrivateMargins,
+  SalesOfferPrivatePricing,
   SalesOfferStatus,
   ServiceInspection,
   ServiceInspectionFormData,
@@ -70,9 +75,14 @@ import {
   bumpOfferRefRevision,
   computeSalesOfferTotals,
   DEFAULT_OFFER_CATALOG_ITEMS,
-  formatOfferPln,
+  extractOfferPurchaseCostsMap,
+  extractOfferUnitPricesMap,
   generateEquipmentRowId,
+  hasOperationalScopeChanged,
+  mergeCatalogPrivatePricing,
+  mergeOfferPrivateData,
   roundMoney,
+  stripOperationalEquipmentItem,
 } from '../utils/offerUtils';
 import { SAMPLE_B2B_COMPANY_DEFINITIONS } from '../utils/companyMetrics';
 
@@ -308,6 +318,14 @@ function sanitizeSalesOffer(data: SalesOfferFormData) {
   const allowedStatuses: SalesOfferStatus[] = ['draft', 'sent', 'accepted', 'rejected'];
   const status: SalesOfferStatus = allowedStatuses.includes(data.status) ? data.status : 'draft';
 
+  const allowedPricingStatuses: SalesOfferPricingStatus[] = ['priced', 'pending_repricing'];
+  const pricingStatus: SalesOfferPricingStatus | undefined = allowedPricingStatuses.includes(
+    data.pricingStatus as SalesOfferPricingStatus
+  )
+    ? data.pricingStatus
+    : undefined;
+  const pricingStatusNote = String(data.pricingStatusNote || '').trim().slice(0, 240);
+
   return {
     companyId: sanitizeCompanyId(data.companyId),
     refNumber: String(data.refNumber || 'OFERTA_v1').trim().slice(0, 60) || 'OFERTA_v1',
@@ -316,6 +334,8 @@ function sanitizeSalesOffer(data: SalesOfferFormData) {
     documentDate: safeDate(data.documentDate, today),
     validDays: Math.round(clampNumber(data.validDays, 1, 365, 14)),
     status,
+    ...(pricingStatus ? { pricingStatus } : {}),
+    ...(pricingStatusNote ? { pricingStatusNote } : {}),
     clientName: String(data.clientName || 'Klient').trim().slice(0, 160) || 'Klient',
     clientDetails: String(data.clientDetails || '').trim().slice(0, 400),
     clientEmail: cleanEmail,
@@ -336,6 +356,35 @@ function sanitizeSalesOffer(data: SalesOfferFormData) {
     equipmentItems: cleanItems,
     commercialTerms: String(data.commercialTerms || '').trim().slice(0, 1500),
     internalNotes: String(data.internalNotes || '').trim().slice(0, 1000),
+  };
+}
+
+function buildOperationalSalesOfferDoc(
+  clean: ReturnType<typeof sanitizeSalesOffer>,
+  pricingStatus: SalesOfferPricingStatus,
+  pricingStatusNote: string
+) {
+  return {
+    companyId: clean.companyId,
+    refNumber: clean.refNumber,
+    revisionNumber: clean.revisionNumber,
+    revisionDescription: clean.revisionDescription,
+    documentDate: clean.documentDate,
+    validDays: clean.validDays,
+    status: clean.status,
+    pricingStatus,
+    pricingStatusNote: pricingStatusNote.slice(0, 240),
+    clientName: clean.clientName,
+    clientDetails: clean.clientDetails,
+    clientEmail: clean.clientEmail,
+    siteName: clean.siteName,
+    installationType: clean.installationType,
+    systemName: clean.systemName,
+    manufacturerCountry: clean.manufacturerCountry,
+    preparedBy: clean.preparedBy,
+    equipmentItems: clean.equipmentItems.map(stripOperationalEquipmentItem),
+    commercialTerms: clean.commercialTerms,
+    internalNotes: clean.internalNotes,
   };
 }
 
@@ -460,8 +509,11 @@ export function useAdminModulesData(
   const [supportLogsLimit, setSupportLogsLimit] = useState(200);
   const [hasMoreSupportLogs, setHasMoreSupportLogs] = useState(false);
   const [supportClients, setSupportClients] = useState<SupportClient[]>([]);
-  const [salesOffers, setSalesOffers] = useState<SalesOffer[]>([]);
-  const [offerCatalog, setOfferCatalog] = useState<OfferCatalogItem[]>([]);
+  const [rawSalesOffers, setRawSalesOffers] = useState<SalesOffer[]>([]);
+  const [rawOfferCatalog, setRawOfferCatalog] = useState<OfferCatalogItem[]>([]);
+  const [offerPricingById, setOfferPricingById] = useState<Record<string, SalesOfferPrivatePricing>>({});
+  const [offerMarginsById, setOfferMarginsById] = useState<Record<string, SalesOfferPrivateMargins>>({});
+  const [catalogPricingById, setCatalogPricingById] = useState<Record<string, OfferCatalogPrivatePricing>>({});
   const [companies, setCompanies] = useState<CompanyRecord[]>([]);
   const [foreignPackages, setForeignPackages] = useState<ForeignPackage[]>([]);
 
@@ -478,6 +530,9 @@ export function useAdminModulesData(
   const defaultClientsSeedAttemptedRef = useRef(false);
   const defaultCatalogSeedAttemptedRef = useRef(false);
   const defaultCompaniesSeedAttemptedRef = useRef(false);
+  const fetchedOfferPricingStampRef = useRef<Record<string, string>>({});
+  const fetchedOfferMarginsStampRef = useRef<Record<string, string>>({});
+  const fetchedCatalogPricingStampRef = useRef<Record<string, string>>({});
 
   const allowHikvision = effectivePermissions ? effectivePermissions.modules.hikvision.view : true;
   const allowInvoices = effectivePermissions ? effectivePermissions.modules.invoices.view : true;
@@ -491,6 +546,40 @@ export function useAdminModulesData(
   const canCreateCompanies = effectivePermissions ? effectivePermissions.modules.companies.create : true;
   const canManageSupportClients = effectivePermissions ? effectivePermissions.canManageSupportClients : true;
   const canManageCatalog = effectivePermissions ? effectivePermissions.canManageCatalog : true;
+  const canViewOffersPricing = effectivePermissions ? effectivePermissions.canViewOffersPricing : false;
+  const canViewOffersMargins = effectivePermissions ? effectivePermissions.canViewOffersMargins : false;
+
+  const salesOffers = useMemo(
+    () =>
+      rawSalesOffers.map((offer) =>
+        mergeOfferPrivateData(offer, offerPricingById[offer.id], offerMarginsById[offer.id], {
+          canViewPricing: canViewOffersPricing,
+          canViewMargins: canViewOffersMargins,
+        })
+      ),
+    [rawSalesOffers, offerPricingById, offerMarginsById, canViewOffersPricing, canViewOffersMargins]
+  );
+
+  const offerCatalog = useMemo(
+    () =>
+      rawOfferCatalog.map((item) =>
+        mergeCatalogPrivatePricing(item, catalogPricingById[item.id], canViewOffersPricing)
+      ),
+    [rawOfferCatalog, catalogPricingById, canViewOffersPricing]
+  );
+
+  useEffect(() => {
+    if (!canViewOffersPricing) {
+      setOfferPricingById({});
+      setCatalogPricingById({});
+      fetchedOfferPricingStampRef.current = {};
+      fetchedCatalogPricingStampRef.current = {};
+    }
+    if (!canViewOffersMargins) {
+      setOfferMarginsById({});
+      fetchedOfferMarginsStampRef.current = {};
+    }
+  }, [canViewOffersPricing, canViewOffersMargins]);
 
   useEffect(() => {
     if (!authReady) return;
@@ -505,8 +594,14 @@ export function useAdminModulesData(
       setSupportLogs([]);
       setHasMoreSupportLogs(false);
       setSupportClients([]);
-      setSalesOffers([]);
-      setOfferCatalog([]);
+      setRawSalesOffers([]);
+      setRawOfferCatalog([]);
+      setOfferPricingById({});
+      setOfferMarginsById({});
+      setCatalogPricingById({});
+      fetchedOfferPricingStampRef.current = {};
+      fetchedOfferMarginsStampRef.current = {};
+      fetchedCatalogPricingStampRef.current = {};
       setCompanies([]);
       setForeignPackages([]);
       setLoadingHikvision(false);
@@ -768,16 +863,78 @@ export function useAdminModulesData(
         onSnapshot(
           query(collection(db, 'salesOffers'), limit(300)),
           (snap) => {
-            const list = snap.docs.map(
-              (d) => ({ id: d.id, ...(d.data() as Omit<SalesOffer, 'id'>) })
+            const list = snap.docs.map((d) =>
+              mergeOfferPrivateData(
+                { id: d.id, ...(d.data() as Omit<SalesOffer, 'id'>) },
+                null,
+                null,
+                {
+                  canViewPricing: canViewOffersPricing,
+                  canViewMargins: canViewOffersMargins,
+                }
+              )
             );
             list.sort((a, b) => {
               const dateCmp = b.documentDate.localeCompare(a.documentDate);
               if (dateCmp !== 0) return dateCmp;
               return (b.updatedAt?.toMillis?.() || 0) - (a.updatedAt?.toMillis?.() || 0);
             });
-            setSalesOffers(list);
+            setRawSalesOffers(list);
             setLoadingSalesOffers(false);
+
+            if (canViewOffersPricing && list.length > 0) {
+              const toFetch = list.filter((offer) => {
+                const stamp = String(offer.updatedAt?.toMillis?.() || 0);
+                return fetchedOfferPricingStampRef.current[offer.id] !== stamp;
+              });
+              if (toFetch.length > 0) {
+                const invalidIds = toFetch.map((o) => o.id);
+                setOfferPricingById((prev) => {
+                  let changed = false;
+                  const next = { ...prev };
+                  for (const id of invalidIds) {
+                    if (id in next) {
+                      delete next[id];
+                      changed = true;
+                    }
+                  }
+                  return changed ? next : prev;
+                });
+
+                void Promise.all(
+                  toFetch.map(async (offer) => {
+                    const stamp = String(offer.updatedAt?.toMillis?.() || 0);
+                    fetchedOfferPricingStampRef.current[offer.id] = stamp;
+                    try {
+                      const pSnap = await getDoc(
+                        doc(db, 'salesOffers', offer.id, 'privateFinancials', 'pricing')
+                      );
+                      if (!canViewOffersPricing || fetchedOfferPricingStampRef.current[offer.id] !== stamp) {
+                        return null;
+                      }
+                      return pSnap.exists()
+                        ? ([offer.id, pSnap.data() as SalesOfferPrivatePricing] as const)
+                        : null;
+                    } catch {
+                      return null;
+                    }
+                  })
+                ).then((entries) => {
+                  if (!canViewOffersPricing) return;
+                  const updates: Record<string, SalesOfferPrivatePricing> = {};
+                  for (const entry of entries) {
+                    if (entry) updates[entry[0]] = entry[1];
+                  }
+                  setOfferPricingById((prev) => {
+                    const next = { ...prev };
+                    for (const id of invalidIds) {
+                      delete next[id];
+                    }
+                    return { ...next, ...updates };
+                  });
+                });
+              }
+            }
           },
           (err) => {
             setLoadingSalesOffers(false);
@@ -790,16 +947,53 @@ export function useAdminModulesData(
         onSnapshot(
           query(collection(db, 'offerCatalog'), limit(400)),
           (snap) => {
-            const list = snap.docs.map(
-              (d) => ({ id: d.id, ...(d.data() as Omit<OfferCatalogItem, 'id'>) })
+            const list = snap.docs.map((d) =>
+              mergeCatalogPrivatePricing(
+                { id: d.id, ...(d.data() as Omit<OfferCatalogItem, 'id'>) },
+                null,
+                canViewOffersPricing
+              )
             );
             list.sort((a, b) => {
               const catCmp = a.category.localeCompare(b.category, 'pl');
               if (catCmp !== 0) return catCmp;
               return a.symbol.localeCompare(b.symbol, 'pl');
             });
-            setOfferCatalog(list);
+            setRawOfferCatalog(list);
             setLoadingOfferCatalog(false);
+
+            if (canViewOffersPricing && list.length > 0) {
+              const toFetch = list.filter((item) => {
+                const stamp = String(item.updatedAt?.toMillis?.() || 0);
+                return fetchedCatalogPricingStampRef.current[item.id] !== stamp;
+              });
+              if (toFetch.length > 0) {
+                void Promise.all(
+                  toFetch.map(async (item) => {
+                    const stamp = String(item.updatedAt?.toMillis?.() || 0);
+                    fetchedCatalogPricingStampRef.current[item.id] = stamp;
+                    try {
+                      const pSnap = await getDoc(
+                        doc(db, 'offerCatalog', item.id, 'privateFinancials', 'pricing')
+                      );
+                      return pSnap.exists()
+                        ? ([item.id, pSnap.data() as OfferCatalogPrivatePricing] as const)
+                        : null;
+                    } catch {
+                      return null;
+                    }
+                  })
+                ).then((entries) => {
+                  const updates: Record<string, OfferCatalogPrivatePricing> = {};
+                  for (const entry of entries) {
+                    if (entry) updates[entry[0]] = entry[1];
+                  }
+                  if (Object.keys(updates).length > 0) {
+                    setCatalogPricingById((prev) => ({ ...prev, ...updates }));
+                  }
+                });
+              }
+            }
 
             if (list.length > 0) {
               try {
@@ -821,13 +1015,25 @@ export function useAdminModulesData(
               defaultCatalogSeedAttemptedRef.current = true;
               const batch = writeBatch(db);
               for (const raw of DEFAULT_OFFER_CATALOG_ITEMS) {
+                const clean = sanitizeOfferCatalogItem(raw);
                 const ref = doc(collection(db, 'offerCatalog'));
                 batch.set(ref, {
-                  ...sanitizeOfferCatalogItem(raw),
                   ownerId: user.uid,
+                  category: clean.category,
+                  symbol: clean.symbol,
+                  description: clean.description,
+                  manufacturer: clean.manufacturer,
                   createdAt: serverTimestamp(),
                   updatedAt: serverTimestamp(),
                 });
+                if (canViewOffersPricing) {
+                  batch.set(doc(db, 'offerCatalog', ref.id, 'privateFinancials', 'pricing'), {
+                    ownerId: user.uid,
+                    itemId: ref.id,
+                    unitPriceNet: clean.unitPriceNet,
+                    updatedAt: serverTimestamp(),
+                  });
+                }
               }
               batch
                 .commit()
@@ -850,8 +1056,11 @@ export function useAdminModulesData(
         )
       );
     } else {
-      setSalesOffers([]);
-      setOfferCatalog([]);
+      setRawSalesOffers([]);
+      setRawOfferCatalog([]);
+      setOfferPricingById({});
+      setOfferMarginsById({});
+      setCatalogPricingById({});
       setLoadingSalesOffers(false);
       setLoadingOfferCatalog(false);
     }
@@ -964,6 +1173,8 @@ export function useAdminModulesData(
     canCreateCompanies,
     canManageSupportClients,
     canManageCatalog,
+    canViewOffersPricing,
+    canViewOffersMargins,
     supportLogsLimit,
   ]);
 
@@ -1908,48 +2119,73 @@ export function useAdminModulesData(
   );
 
   // --------------------------------------------------------------------------
-  // Sales Offers & Equipment Catalog CRUD (Handlowcy)
+  // Sales Offers & Equipment Catalog CRUD (Handlowcy — Etap 2A Isolation)
   // --------------------------------------------------------------------------
 
-  const syncOfferPrivatePricing = useCallback(
-    async (offerId: string, ownerUid: string, cleanOffer: ReturnType<typeof sanitizeSalesOffer>) => {
-      if (
-        effectivePermissions &&
-        !effectivePermissions.canViewOffersPricing &&
-        !effectivePermissions.canViewOffersMargins
-      ) {
-        return;
-      }
+  const fetchOfferPricing = useCallback(
+    async (offerId: string): Promise<SalesOfferPrivatePricing | null> => {
+      if (!user || !allowSales || !canViewOffersPricing) return null;
+      if (offerPricingById[offerId]) return offerPricingById[offerId];
       try {
-        const purchaseCostsMap: Record<string, number> = {};
-        if (!effectivePermissions || effectivePermissions.canViewOffersMargins) {
-          for (const item of cleanOffer.equipmentItems) {
-            if (typeof item.purchasePriceNet === 'number' && item.purchasePriceNet > 0) {
-              purchaseCostsMap[item.id] = item.purchasePriceNet;
-            }
-          }
-        }
-        await setDoc(doc(db, 'salesOffers', offerId, 'privateFinancials', 'pricing'), {
-          ownerId: ownerUid,
-          offerId,
-          installationMaterialsNet: cleanOffer.installationMaterialsNet,
-          cablingWorkNet: cleanOffer.cablingWorkNet,
-          mountingWorkNet: cleanOffer.mountingWorkNet,
-          commissioningWorkNet: cleanOffer.commissioningWorkNet,
-          trainingNet: cleanOffer.trainingNet,
-          designDocsNet: cleanOffer.designDocsNet,
-          asBuiltDocsNet: cleanOffer.asBuiltDocsNet,
-          equipmentTotalNet: cleanOffer.equipmentTotalNet,
-          totalNet: cleanOffer.totalNet,
-          purchaseCostsMap,
-          updatedAt: serverTimestamp(),
-        });
+        const snap = await getDoc(doc(db, 'salesOffers', offerId, 'privateFinancials', 'pricing'));
+        if (!snap.exists()) return null;
+        const data = snap.data() as SalesOfferPrivatePricing;
+        setOfferPricingById((prev) => ({ ...prev, [offerId]: data }));
+        return data;
       } catch (err) {
-        console.warn('Phase B dual-write salesOffers/privateFinancials skipped:', err);
+        handleFirestoreError(err, OperationType.GET, `salesOffers/${offerId}/privateFinancials/pricing`);
       }
     },
-    [effectivePermissions]
+    [user, allowSales, canViewOffersPricing, offerPricingById]
   );
+
+  const fetchOfferMargins = useCallback(
+    async (offerId: string): Promise<SalesOfferPrivateMargins | null> => {
+      if (!user || !allowSales || !canViewOffersMargins) return null;
+      if (offerMarginsById[offerId]) return offerMarginsById[offerId];
+      try {
+        const snap = await getDoc(doc(db, 'salesOffers', offerId, 'privateFinancials', 'margins'));
+        if (!snap.exists()) return null;
+        const data = snap.data() as SalesOfferPrivateMargins;
+        setOfferMarginsById((prev) => ({ ...prev, [offerId]: data }));
+        return data;
+      } catch (err) {
+        handleFirestoreError(err, OperationType.GET, `salesOffers/${offerId}/privateFinancials/margins`);
+      }
+    },
+    [user, allowSales, canViewOffersMargins, offerMarginsById]
+  );
+
+  const buildPrivatePricingPayload = (
+    offerId: string,
+    ownerUid: string,
+    clean: ReturnType<typeof sanitizeSalesOffer>
+  ) => ({
+    ownerId: ownerUid,
+    offerId,
+    unitPricesByItemId: extractOfferUnitPricesMap(clean.equipmentItems),
+    installationMaterialsNet: clean.installationMaterialsNet,
+    cablingWorkNet: clean.cablingWorkNet,
+    mountingWorkNet: clean.mountingWorkNet,
+    commissioningWorkNet: clean.commissioningWorkNet,
+    trainingNet: clean.trainingNet,
+    designDocsNet: clean.designDocsNet,
+    asBuiltDocsNet: clean.asBuiltDocsNet,
+    equipmentTotalNet: clean.equipmentTotalNet,
+    totalNet: clean.totalNet,
+    updatedAt: serverTimestamp(),
+  });
+
+  const buildPrivateMarginsPayload = (
+    offerId: string,
+    ownerUid: string,
+    clean: ReturnType<typeof sanitizeSalesOffer>
+  ) => ({
+    ownerId: ownerUid,
+    offerId,
+    purchaseCostsMap: extractOfferPurchaseCostsMap(clean.equipmentItems),
+    updatedAt: serverTimestamp(),
+  });
 
   const createSalesOffer = useCallback(
     async (formData: SalesOfferFormData): Promise<string> => {
@@ -1958,27 +2194,45 @@ export function useAdminModulesData(
         throw new Error('Brak uprawnień do tworzenia ofert handlowych.');
       }
       const clean = sanitizeSalesOffer(formData);
+      const pricingStatus: SalesOfferPricingStatus = canViewOffersPricing ? 'priced' : 'pending_repricing';
+      const pricingStatusNote = canViewOffersPricing
+        ? ''
+        : 'Utworzono zakres techniczny bez wyceny — wymaga uzupełnienia cen.';
+      const ref = doc(collection(db, 'salesOffers'));
       try {
-        const ref = await addDoc(collection(db, 'salesOffers'), {
-          ...clean,
+        const batch = writeBatch(db);
+        batch.set(ref, {
+          ...buildOperationalSalesOfferDoc(clean, pricingStatus, pricingStatusNote),
           ownerId: user.uid,
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
-        await syncOfferPrivatePricing(ref.id, user.uid, clean);
+        if (canViewOffersPricing) {
+          batch.set(
+            doc(db, 'salesOffers', ref.id, 'privateFinancials', 'pricing'),
+            buildPrivatePricingPayload(ref.id, user.uid, clean)
+          );
+        }
+        if (canViewOffersMargins) {
+          batch.set(
+            doc(db, 'salesOffers', ref.id, 'privateFinancials', 'margins'),
+            buildPrivateMarginsPayload(ref.id, user.uid, clean)
+          );
+        }
+        await batch.commit();
         recordAuditEvent(user, {
           module: 'offers',
           action: 'create',
           entityId: ref.id,
           entityLabel: `${clean.refNumber} — ${clean.clientName}`,
-          summary: `Utworzono ofertę ${clean.refNumber} dla ${clean.clientName} (${formatOfferPln(clean.totalNet, false)} netto).`,
+          summary: `Utworzono ofertę ${clean.refNumber} dla ${clean.clientName}.`,
         });
         return ref.id;
       } catch (err) {
         handleFirestoreError(err, OperationType.CREATE, 'salesOffers');
       }
     },
-    [user, effectivePermissions, syncOfferPrivatePricing]
+    [user, effectivePermissions, canViewOffersPricing, canViewOffersMargins]
   );
 
   const updateSalesOffer = useCallback(
@@ -1996,68 +2250,79 @@ export function useAdminModulesData(
         throw new Error('Brak uprawnień do edycji zaakceptowanej oferty (ops.edit_accepted_offers).');
       }
 
-      // Safeguard: preserve hidden monetary values if editor lacks pricing/margins permission
-      let safeInput: SalesOfferFormData = formData;
-      if (existingOffer && effectivePermissions) {
-        const prevItemById = new Map(existingOffer.equipmentItems.map((it) => [it.id, it]));
-        const mergedItems = (formData.equipmentItems || []).map((item) => {
-          const prevItem = prevItemById.get(item.id);
-          return {
-            ...item,
-            unitPriceNet: effectivePermissions.canViewOffersPricing
-              ? item.unitPriceNet
-              : (prevItem?.unitPriceNet ?? 0),
-            purchasePriceNet: effectivePermissions.canViewOffersMargins
-              ? item.purchasePriceNet
-              : prevItem?.purchasePriceNet,
-          };
-        });
-        safeInput = {
-          ...formData,
-          equipmentItems: mergedItems,
-          installationMaterialsNet: effectivePermissions.canViewOffersPricing
-            ? formData.installationMaterialsNet
-            : existingOffer.installationMaterialsNet,
-          cablingWorkNet: effectivePermissions.canViewOffersPricing
-            ? formData.cablingWorkNet
-            : existingOffer.cablingWorkNet,
-          mountingWorkNet: effectivePermissions.canViewOffersPricing
-            ? formData.mountingWorkNet
-            : existingOffer.mountingWorkNet,
-          commissioningWorkNet: effectivePermissions.canViewOffersPricing
-            ? formData.commissioningWorkNet
-            : existingOffer.commissioningWorkNet,
-          trainingNet: effectivePermissions.canViewOffersPricing
-            ? formData.trainingNet
-            : existingOffer.trainingNet,
-          designDocsNet: effectivePermissions.canViewOffersPricing
-            ? formData.designDocsNet
-            : existingOffer.designDocsNet,
-          asBuiltDocsNet: effectivePermissions.canViewOffersPricing
-            ? formData.asBuiltDocsNet
-            : existingOffer.asBuiltDocsNet,
-        };
-      }
+      const clean = sanitizeSalesOffer(formData);
+      const scopeChanged = existingOffer ? hasOperationalScopeChanged(existingOffer, clean) : false;
+      const pricingStatus: SalesOfferPricingStatus = canViewOffersPricing
+        ? 'priced'
+        : scopeChanged
+          ? 'pending_repricing'
+          : existingOffer?.pricingStatus || 'priced';
+      const pricingStatusNote = canViewOffersPricing
+        ? ''
+        : scopeChanged
+          ? 'Zakres techniczny lub ilości zmodyfikowane bez uprawnień do cen — wymaga aktualizacji wyceny.'
+          : existingOffer?.pricingStatusNote || '';
 
-      const clean = sanitizeSalesOffer(safeInput);
       try {
-        await updateDoc(doc(db, 'salesOffers', offerId), {
-          ...clean,
+        const batch = writeBatch(db);
+        batch.update(doc(db, 'salesOffers', offerId), {
+          ...buildOperationalSalesOfferDoc(clean, pricingStatus, pricingStatusNote),
           updatedAt: serverTimestamp(),
         });
-        await syncOfferPrivatePricing(offerId, existingOffer?.ownerId || user.uid, clean);
+        if (canViewOffersPricing) {
+          batch.set(
+            doc(db, 'salesOffers', offerId, 'privateFinancials', 'pricing'),
+            buildPrivatePricingPayload(offerId, user.uid, clean)
+          );
+        }
+        if (canViewOffersMargins) {
+          batch.set(
+            doc(db, 'salesOffers', offerId, 'privateFinancials', 'margins'),
+            buildPrivateMarginsPayload(offerId, user.uid, clean)
+          );
+        }
+        await batch.commit();
+        if (canViewOffersPricing) {
+          setOfferPricingById((prev) => ({
+            ...prev,
+            [offerId]: {
+              ownerId: user.uid,
+              offerId,
+              unitPricesByItemId: extractOfferUnitPricesMap(clean.equipmentItems),
+              installationMaterialsNet: clean.installationMaterialsNet,
+              cablingWorkNet: clean.cablingWorkNet,
+              mountingWorkNet: clean.mountingWorkNet,
+              commissioningWorkNet: clean.commissioningWorkNet,
+              trainingNet: clean.trainingNet,
+              designDocsNet: clean.designDocsNet,
+              asBuiltDocsNet: clean.asBuiltDocsNet,
+              equipmentTotalNet: clean.equipmentTotalNet,
+              totalNet: clean.totalNet,
+            },
+          }));
+        }
+        if (canViewOffersMargins) {
+          setOfferMarginsById((prev) => ({
+            ...prev,
+            [offerId]: {
+              ownerId: user.uid,
+              offerId,
+              purchaseCostsMap: extractOfferPurchaseCostsMap(clean.equipmentItems),
+            },
+          }));
+        }
         recordAuditEvent(user, {
           module: 'offers',
           action: 'update',
           entityId: offerId,
           entityLabel: `${clean.refNumber} — ${clean.clientName}`,
-          summary: `Zaktualizowano ofertę ${clean.refNumber} (${formatOfferPln(clean.totalNet, false)} netto).`,
+          summary: `Zaktualizowano ofertę ${clean.refNumber}.`,
         });
       } catch (err) {
         handleFirestoreError(err, OperationType.UPDATE, `salesOffers/${offerId}`);
       }
     },
-    [user, effectivePermissions, salesOffers, syncOfferPrivatePricing]
+    [user, effectivePermissions, salesOffers, canViewOffersPricing, canViewOffersMargins]
   );
 
   const updateSalesOfferStatus = useCallback(
@@ -2107,65 +2372,111 @@ export function useAdminModulesData(
       if (effectivePermissions && !effectivePermissions.modules.sales.create) {
         throw new Error('Brak uprawnień do tworzenia nowych rewizji ofert.');
       }
+
+      const [fetchedPricing, fetchedMargins] = await Promise.all([
+        canViewOffersPricing ? fetchOfferPricing(sourceOffer.id) : Promise.resolve(null),
+        canViewOffersMargins ? fetchOfferMargins(sourceOffer.id) : Promise.resolve(null),
+      ]);
+      const hydratedSource = mergeOfferPrivateData(
+        sourceOffer,
+        fetchedPricing || offerPricingById[sourceOffer.id],
+        fetchedMargins || offerMarginsById[sourceOffer.id],
+        {
+          canViewPricing: canViewOffersPricing,
+          canViewMargins: canViewOffersMargins,
+        }
+      );
+
       const today = getTodayIso();
       const { nextRefNumber, nextRevisionNumber } = bumpOfferRefRevision(
-        sourceOffer.refNumber,
-        sourceOffer.revisionNumber
+        hydratedSource.refNumber,
+        hydratedSource.revisionNumber
       );
       const clean = sanitizeSalesOffer({
-        companyId: sourceOffer.companyId || '',
+        companyId: hydratedSource.companyId || '',
         refNumber: nextRefNumber,
         revisionNumber: nextRevisionNumber,
         revisionDescription:
           revisionDescription?.trim() ||
-          `Aktualizacja na podstawie oferty ${sourceOffer.refNumber} z dn. ${today.split('-').reverse().join('.')}`,
+          `Aktualizacja na podstawie oferty ${hydratedSource.refNumber} z dn. ${today.split('-').reverse().join('.')}`,
         documentDate: today,
-        validDays: sourceOffer.validDays,
+        validDays: hydratedSource.validDays,
         status: 'draft',
-        clientName: sourceOffer.clientName,
-        clientDetails: sourceOffer.clientDetails,
-        clientEmail: sourceOffer.clientEmail,
-        siteName: sourceOffer.siteName,
-        installationType: sourceOffer.installationType,
-        systemName: sourceOffer.systemName,
-        manufacturerCountry: sourceOffer.manufacturerCountry,
-        preparedBy: sourceOffer.preparedBy || defaultEmployeeName,
-        installationMaterialsNet: sourceOffer.installationMaterialsNet,
-        cablingWorkNet: sourceOffer.cablingWorkNet,
-        mountingWorkNet: sourceOffer.mountingWorkNet,
-        commissioningWorkNet: sourceOffer.commissioningWorkNet,
-        trainingNet: sourceOffer.trainingNet,
-        designDocsNet: sourceOffer.designDocsNet,
-        asBuiltDocsNet: sourceOffer.asBuiltDocsNet,
-        equipmentItems: (sourceOffer.equipmentItems || []).map((item) => ({
+        clientName: hydratedSource.clientName,
+        clientDetails: hydratedSource.clientDetails,
+        clientEmail: hydratedSource.clientEmail,
+        siteName: hydratedSource.siteName,
+        installationType: hydratedSource.installationType,
+        systemName: hydratedSource.systemName,
+        manufacturerCountry: hydratedSource.manufacturerCountry,
+        preparedBy: hydratedSource.preparedBy || defaultEmployeeName,
+        installationMaterialsNet: canViewOffersPricing ? hydratedSource.installationMaterialsNet : 0,
+        cablingWorkNet: canViewOffersPricing ? hydratedSource.cablingWorkNet : 0,
+        mountingWorkNet: canViewOffersPricing ? hydratedSource.mountingWorkNet : 0,
+        commissioningWorkNet: canViewOffersPricing ? hydratedSource.commissioningWorkNet : 0,
+        trainingNet: canViewOffersPricing ? hydratedSource.trainingNet : 0,
+        designDocsNet: canViewOffersPricing ? hydratedSource.designDocsNet : 0,
+        asBuiltDocsNet: canViewOffersPricing ? hydratedSource.asBuiltDocsNet : 0,
+        equipmentItems: (hydratedSource.equipmentItems || []).map((item) => ({
           ...item,
           id: generateEquipmentRowId(),
+          unitPriceNet: canViewOffersPricing ? item.unitPriceNet : 0,
+          ...(canViewOffersMargins && item.purchasePriceNet ? { purchasePriceNet: item.purchasePriceNet } : {}),
         })),
-        commercialTerms: sourceOffer.commercialTerms,
-        internalNotes: sourceOffer.internalNotes,
+        commercialTerms: hydratedSource.commercialTerms,
+        internalNotes: hydratedSource.internalNotes,
       });
 
+      const pricingStatus: SalesOfferPricingStatus = canViewOffersPricing ? 'priced' : 'pending_repricing';
+      const pricingStatusNote = canViewOffersPricing
+        ? ''
+        : `Rewizja utworzona na podstawie ${hydratedSource.refNumber} bez dostępu do cen — wymaga wyceny.`;
+
+      const ref = doc(collection(db, 'salesOffers'));
       try {
-        const ref = await addDoc(collection(db, 'salesOffers'), {
-          ...clean,
+        const batch = writeBatch(db);
+        batch.set(ref, {
+          ...buildOperationalSalesOfferDoc(clean, pricingStatus, pricingStatusNote),
           ownerId: user.uid,
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
-        await syncOfferPrivatePricing(ref.id, user.uid, clean);
+        if (canViewOffersPricing) {
+          batch.set(
+            doc(db, 'salesOffers', ref.id, 'privateFinancials', 'pricing'),
+            buildPrivatePricingPayload(ref.id, user.uid, clean)
+          );
+        }
+        if (canViewOffersMargins) {
+          batch.set(
+            doc(db, 'salesOffers', ref.id, 'privateFinancials', 'margins'),
+            buildPrivateMarginsPayload(ref.id, user.uid, clean)
+          );
+        }
+        await batch.commit();
         recordAuditEvent(user, {
           module: 'offers',
           action: 'create',
           entityId: ref.id,
           entityLabel: `${clean.refNumber} — ${clean.clientName}`,
-          summary: `Utworzono rewizję ${clean.refNumber} na podstawie ${sourceOffer.refNumber}.`,
+          summary: `Utworzono rewizję ${clean.refNumber} na podstawie ${hydratedSource.refNumber}.`,
         });
         return ref.id;
       } catch (err) {
         handleFirestoreError(err, OperationType.CREATE, 'salesOffers');
       }
     },
-    [user, effectivePermissions, defaultEmployeeName, syncOfferPrivatePricing]
+    [
+      user,
+      effectivePermissions,
+      defaultEmployeeName,
+      canViewOffersPricing,
+      canViewOffersMargins,
+      fetchOfferPricing,
+      fetchOfferMargins,
+      offerPricingById,
+      offerMarginsById,
+    ]
   );
 
   const deleteSalesOffer = useCallback(
@@ -2176,10 +2487,15 @@ export function useAdminModulesData(
       }
       const existingOffer = salesOffers.find((o) => o.id === offerId);
       try {
-        await deleteDoc(doc(db, 'salesOffers', offerId));
-        await deleteDoc(doc(db, 'salesOffers', offerId, 'privateFinancials', 'pricing')).catch(
-          () => {}
-        );
+        const batch = writeBatch(db);
+        if (canViewOffersPricing) {
+          batch.delete(doc(db, 'salesOffers', offerId, 'privateFinancials', 'pricing'));
+        }
+        if (canViewOffersMargins) {
+          batch.delete(doc(db, 'salesOffers', offerId, 'privateFinancials', 'margins'));
+        }
+        batch.delete(doc(db, 'salesOffers', offerId));
+        await batch.commit();
         recordAuditEvent(user, {
           module: 'offers',
           action: 'delete',
@@ -2193,7 +2509,7 @@ export function useAdminModulesData(
         handleFirestoreError(err, OperationType.DELETE, `salesOffers/${offerId}`);
       }
     },
-    [user, effectivePermissions, salesOffers]
+    [user, effectivePermissions, salesOffers, canViewOffersPricing, canViewOffersMargins]
   );
 
   const seedSampleSalesOffer = useCallback(async (): Promise<string> => {
@@ -2203,19 +2519,37 @@ export function useAdminModulesData(
     }
     const sample = buildSampleSalesOffer(salesOffers, defaultEmployeeName);
     const clean = sanitizeSalesOffer(sample);
+    const pricingStatus: SalesOfferPricingStatus = canViewOffersPricing ? 'priced' : 'pending_repricing';
+    const pricingStatusNote = canViewOffersPricing
+      ? ''
+      : 'Przykładowy zakres techniczny bez wyceny.';
+    const ref = doc(collection(db, 'salesOffers'));
     try {
-      const ref = await addDoc(collection(db, 'salesOffers'), {
-        ...clean,
+      const batch = writeBatch(db);
+      batch.set(ref, {
+        ...buildOperationalSalesOfferDoc(clean, pricingStatus, pricingStatusNote),
         ownerId: user.uid,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
-      await syncOfferPrivatePricing(ref.id, user.uid, clean);
+      if (canViewOffersPricing) {
+        batch.set(
+          doc(db, 'salesOffers', ref.id, 'privateFinancials', 'pricing'),
+          buildPrivatePricingPayload(ref.id, user.uid, clean)
+        );
+      }
+      if (canViewOffersMargins) {
+        batch.set(
+          doc(db, 'salesOffers', ref.id, 'privateFinancials', 'margins'),
+          buildPrivateMarginsPayload(ref.id, user.uid, clean)
+        );
+      }
+      await batch.commit();
       return ref.id;
     } catch (err) {
       handleFirestoreError(err, OperationType.CREATE, 'salesOffers');
     }
-  }, [user, effectivePermissions, salesOffers, defaultEmployeeName, syncOfferPrivatePricing]);
+  }, [user, effectivePermissions, salesOffers, defaultEmployeeName, canViewOffersPricing, canViewOffersMargins]);
 
   const createOfferCatalogItem = useCallback(
     async (formData: OfferCatalogItemFormData): Promise<string> => {
@@ -2226,26 +2560,40 @@ export function useAdminModulesData(
       const clean = sanitizeOfferCatalogItem(formData);
       if (!clean.symbol) throw new Error('Podaj symbol produktu.');
       if (!clean.description) throw new Error('Podaj opis produktu.');
+      const ref = doc(collection(db, 'offerCatalog'));
       try {
-        const ref = await addDoc(collection(db, 'offerCatalog'), {
-          ...clean,
+        const batch = writeBatch(db);
+        batch.set(ref, {
           ownerId: user.uid,
+          category: clean.category,
+          symbol: clean.symbol,
+          description: clean.description,
+          manufacturer: clean.manufacturer,
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
+        if (canViewOffersPricing) {
+          batch.set(doc(db, 'offerCatalog', ref.id, 'privateFinancials', 'pricing'), {
+            ownerId: user.uid,
+            itemId: ref.id,
+            unitPriceNet: clean.unitPriceNet,
+            updatedAt: serverTimestamp(),
+          });
+        }
+        await batch.commit();
         recordAuditEvent(user, {
           module: 'catalog',
           action: 'create',
           entityId: ref.id,
           entityLabel: clean.symbol,
-          summary: `Dodano urządzenie ${clean.symbol} (${clean.category}) w cenie ${formatOfferPln(clean.unitPriceNet, false)} netto.`,
+          summary: `Dodano urządzenie ${clean.symbol} (${clean.category}) do katalogu.`,
         });
         return ref.id;
       } catch (err) {
         handleFirestoreError(err, OperationType.CREATE, 'offerCatalog');
       }
     },
-    [user, effectivePermissions]
+    [user, effectivePermissions, canViewOffersPricing]
   );
 
   const updateOfferCatalogItem = useCallback(
@@ -2258,29 +2606,49 @@ export function useAdminModulesData(
       if (!clean.symbol) throw new Error('Podaj symbol produktu.');
       if (!clean.description) throw new Error('Podaj opis produktu.');
       const prev = offerCatalog.find((i) => i.id === itemId);
-      if (effectivePermissions && !effectivePermissions.canViewOffersPricing && prev) {
-        clean.unitPriceNet = prev.unitPriceNet;
-      }
-      const priceChanged = prev !== undefined && prev.unitPriceNet !== clean.unitPriceNet;
+      const priceChanged = Boolean(canViewOffersPricing && prev && prev.unitPriceNet !== clean.unitPriceNet);
       try {
-        await updateDoc(doc(db, 'offerCatalog', itemId), {
-          ...clean,
+        const batch = writeBatch(db);
+        batch.update(doc(db, 'offerCatalog', itemId), {
+          category: clean.category,
+          symbol: clean.symbol,
+          description: clean.description,
+          manufacturer: clean.manufacturer,
           updatedAt: serverTimestamp(),
         });
+        if (canViewOffersPricing) {
+          batch.set(doc(db, 'offerCatalog', itemId, 'privateFinancials', 'pricing'), {
+            ownerId: user.uid,
+            itemId,
+            unitPriceNet: clean.unitPriceNet,
+            updatedAt: serverTimestamp(),
+          });
+        }
+        await batch.commit();
+        if (canViewOffersPricing) {
+          setCatalogPricingById((prevMap) => ({
+            ...prevMap,
+            [itemId]: {
+              ownerId: user.uid,
+              itemId,
+              unitPriceNet: clean.unitPriceNet,
+            },
+          }));
+        }
         recordAuditEvent(user, {
           module: 'catalog',
           action: priceChanged ? 'price_change' : 'update',
           entityId: itemId,
           entityLabel: clean.symbol,
           summary: priceChanged
-            ? `Zmieniono cenę ${clean.symbol}: ${formatOfferPln(prev.unitPriceNet, false)} → ${formatOfferPln(clean.unitPriceNet, false)} netto.`
+            ? `Zmieniono cenę katalogową pozycji ${clean.symbol}.`
             : `Zaktualizowano pozycję katalogu ${clean.symbol}.`,
         });
       } catch (err) {
         handleFirestoreError(err, OperationType.UPDATE, `offerCatalog/${itemId}`);
       }
     },
-    [user, effectivePermissions, offerCatalog]
+    [user, effectivePermissions, offerCatalog, canViewOffersPricing]
   );
 
   const deleteOfferCatalogItem = useCallback(
@@ -2294,7 +2662,12 @@ export function useAdminModulesData(
       }
       const prev = offerCatalog.find((i) => i.id === itemId);
       try {
-        await deleteDoc(doc(db, 'offerCatalog', itemId));
+        const batch = writeBatch(db);
+        if (canViewOffersPricing) {
+          batch.delete(doc(db, 'offerCatalog', itemId, 'privateFinancials', 'pricing'));
+        }
+        batch.delete(doc(db, 'offerCatalog', itemId));
+        await batch.commit();
         recordAuditEvent(user, {
           module: 'catalog',
           action: 'delete',
@@ -2306,7 +2679,7 @@ export function useAdminModulesData(
         handleFirestoreError(err, OperationType.DELETE, `offerCatalog/${itemId}`);
       }
     },
-    [user, effectivePermissions, offerCatalog]
+    [user, effectivePermissions, offerCatalog, canViewOffersPricing]
   );
 
   // --------------------------------------------------------------------------
@@ -2618,6 +2991,8 @@ export function useAdminModulesData(
     createSupportClient,
     updateSupportClient,
     deleteSupportClient,
+    fetchOfferPricing,
+    fetchOfferMargins,
     createSalesOffer,
     updateSalesOffer,
     updateSalesOfferStatus,

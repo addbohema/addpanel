@@ -69,6 +69,7 @@ interface SettingsViewProps {
   canDeleteRecords?: boolean;
   canAccessFleet?: boolean;
   canCreateFleet?: boolean;
+  canViewOffersPricing?: boolean;
   members: AuthorizedMember[];
   loadingMembers: boolean;
   roles?: DynamicRoleDefinition[];
@@ -160,6 +161,7 @@ export function SettingsView({
   canDeleteRecords = true,
   canAccessFleet = true,
   canCreateFleet = true,
+  canViewOffersPricing = false,
   members,
   loadingMembers,
   roles = [],
@@ -312,15 +314,29 @@ export function SettingsView({
     });
   }, [backgroundReminderSettings, profile?.defaultReminderEmail, userEmail]);
 
+  const sanitizeAuditSummary = (entry: AuditLogEntry): string => {
+    if (
+      !canViewOffersPricing &&
+      (entry.module === 'offers' || entry.module === 'catalog')
+    ) {
+      return entry.summary.replace(
+        /\d[\d\s.,\u00a0]*\s*(?:zł|pln|eur|usd)(?:\s*(?:netto|brutto))?/gi,
+        '[kwota ukryta]'
+      );
+    }
+    return entry.summary;
+  };
+
   const filteredAuditLogs = useMemo(() => {
     const q = auditSearch.trim().toLowerCase();
     return auditLogs.filter((entry) => {
       if (auditModuleFilter !== 'all' && entry.module !== auditModuleFilter) return false;
       if (!q) return true;
-      const hay = `${entry.actorName} ${entry.actorEmail} ${entry.entityLabel} ${entry.summary}`.toLowerCase();
+      const visibleSummary = sanitizeAuditSummary(entry);
+      const hay = `${entry.actorName} ${entry.actorEmail} ${entry.entityLabel} ${visibleSummary}`.toLowerCase();
       return hay.includes(q);
     });
-  }, [auditLogs, auditModuleFilter, auditSearch]);
+  }, [auditLogs, auditModuleFilter, auditSearch, canViewOffersPricing]);
 
   useEffect(() => {
     setAuditPage(1);
@@ -623,10 +639,20 @@ export function SettingsView({
             </div>
 
             {gmailError && (
-              <div className="p-3 rounded-md bg-red-50 border border-red-200 text-xs text-red-800">
-                {gmailError}
+              <div className="p-3 rounded-md bg-red-50 border border-red-200 text-xs text-red-800 space-y-1">
+                <p>{gmailError}</p>
+                <p className="font-medium text-red-900 mt-1">
+                  Wskazówka (Error 403 / Access blocked): Jeśli Google blokuje połączenie z komunikatem o braku weryfikacji aplikacji, dodaj swój adres e-mail jako użytkownika testowego w Google Cloud Console (APIs & Services -&gt; OAuth consent screen -&gt; Test users) dla projektu algebraic-ion-2g33w.
+                </p>
               </div>
             )}
+
+            <div className="p-3 rounded-md bg-amber-50 border border-amber-200 text-xs text-amber-800 space-y-1">
+              <p className="font-semibold text-amber-900">Wymaganie integracji Gmail:</p>
+              <p>
+                Aby wysyłać wiadomości, konto Google musi być połączone. W razie błędu 403 (Access blocked) upewnij się, że Twój adres e-mail znajduje się w sekcji <em>Test users</em> na ekranie zgody OAuth w Google Cloud.
+              </p>
+            </div>
 
             <div className="p-4 rounded-md bg-[#FAFAFB] border border-[#E4E5E7] flex flex-col sm:flex-row sm:items-center justify-between gap-4">
               <div className="min-w-0">
@@ -1280,6 +1306,7 @@ export function SettingsView({
               <option value="fleet">Flota</option>
               <option value="packages">Paczki zagraniczne</option>
               <option value="contracts">Umowy i Gwarancje</option>
+              <option value="unbilledServices">Niezafakturowane usługi</option>
               <option value="companies">Firmy B2B</option>
               <option value="settings">Ustawienia</option>
             </select>
@@ -1342,7 +1369,7 @@ export function SettingsView({
                         </span>
                         <span className="font-mono text-[#374151]">{entry.entityLabel}</span>
                       </div>
-                      <p className="text-[#374151] leading-snug pt-0.5">{entry.summary}</p>
+                      <p className="text-[#374151] leading-snug pt-0.5">{sanitizeAuditSummary(entry)}</p>
                       <p className="text-[11px] text-[#4B5563]">
                         Wykonał: <span className="font-medium text-[#1D1E20]">{entry.actorName}</span>{' '}
                         (<span className="font-mono">{entry.actorEmail}</span>)

@@ -101,71 +101,46 @@ export function LoginScreen({
               </div>
 
               <h1
-                className="font-display text-3xl lg:text-4xl font-bold tracking-tight text-white leading-tight mb-4"
+                className="font-display text-3xl font-bold tracking-tight text-white leading-snug mb-3"
                 style={{ textWrap: 'balance' }}
               >
-                Wspólna przestrzeń pracy dla wszystkich działów firmy ADD.
+                Platforma operacyjna ADD.
               </h1>
-              <p className="text-sm lg:text-base text-white/70 leading-relaxed max-w-xl mb-10">
-                Każdy zespół widzi dokładnie swoje narzędzia — oferty handlowe, ewidencję godzin
-                supportu, harmonogram przeglądów serwisowych, zamówienia Hikvision, dokumenty
-                okresowe oraz flotę.
+              <p className="text-sm text-white/70 leading-relaxed max-w-lg mb-8">
+                Zintegrowany system procesów handlowych, technicznych, serwisowych i flotowych.
               </p>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-6 border-t border-white/10 pt-8">
-                <div className="flex items-start gap-3">
-                  <Car className="w-5 h-5 text-[#E22322] shrink-0 mt-0.5" />
-                  <div>
-                    <h2 className="font-display text-sm font-semibold text-white">
-                      Flota i przypomnienia
-                    </h2>
-                    <p className="text-xs text-white/65 mt-1 leading-relaxed">
-                      Wymiany oleju, badania techniczne, polisy OC/AC oraz alerty e-mail i Push.
-                    </p>
-                  </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 border-t border-white/10 pt-6">
+                <div className="flex items-center gap-3">
+                  <Car className="w-5 h-5 text-[#E22322] shrink-0" />
+                  <span className="font-display text-sm font-medium text-white/90">
+                    Flota pojazdów i alerty terminów
+                  </span>
                 </div>
-                <div className="flex items-start gap-3">
-                  <Package className="w-5 h-5 text-[#E22322] shrink-0 mt-0.5" />
-                  <div>
-                    <h2 className="font-display text-sm font-semibold text-white">
-                      Zamówienia Hikvision
-                    </h2>
-                    <p className="text-xs text-white/65 mt-1 leading-relaxed">
-                      Kontrola zamówień sprzętu, terminów ETA, dostaw i numerów przesyłek.
-                    </p>
-                  </div>
+                <div className="flex items-center gap-3">
+                  <Package className="w-5 h-5 text-[#E22322] shrink-0" />
+                  <span className="font-display text-sm font-medium text-white/90">
+                    Zamówienia sprzętu i dostawy
+                  </span>
                 </div>
-                <div className="flex items-start gap-3">
-                  <FileText className="w-5 h-5 text-[#E22322] shrink-0 mt-0.5" />
-                  <div>
-                    <h2 className="font-display text-sm font-semibold text-white">
-                      Faktury i przeglądy serwisowe
-                    </h2>
-                    <p className="text-xs text-white/65 mt-1 leading-relaxed">
-                      Harmonogramy faktur (np. co pół roku) oraz przeglądów płatnych i umownych.
-                    </p>
-                  </div>
+                <div className="flex items-center gap-3">
+                  <FileText className="w-5 h-5 text-[#E22322] shrink-0" />
+                  <span className="font-display text-sm font-medium text-white/90">
+                    Umowy, gwarancje i finanse
+                  </span>
                 </div>
-                <div className="flex items-start gap-3">
-                  <Clock className="w-5 h-5 text-[#E22322] shrink-0 mt-0.5" />
-                  <div>
-                    <h2 className="font-display text-sm font-semibold text-white">
-                      Ewidencja godzin supportu
-                    </h2>
-                    <p className="text-xs text-white/65 mt-1 leading-relaxed">
-                      Szybkie rejestrowanie pomocy dla klientów z miesięcznym podsumowaniem i CSV.
-                    </p>
-                  </div>
+                <div className="flex items-center gap-3">
+                  <Clock className="w-5 h-5 text-[#E22322] shrink-0" />
+                  <span className="font-display text-sm font-medium text-white/90">
+                    Wsparcie techniczne i przeglądy
+                  </span>
                 </div>
               </div>
             </div>
 
-            <div className="mt-10 pt-6 border-t border-white/10 text-xs text-white/50 flex flex-wrap items-center justify-between gap-2">
-              <span className="inline-flex items-center gap-1.5">
-                <ClipboardCheck className="w-3.5 h-3.5 text-[#E22322]" />
-                ADD Panel · Wspólna baza zespołów
-              </span>
-              <span>Logowanie wyłącznie dla autoryzowanych pracowników ADD</span>
+            <div className="mt-8 pt-5 border-t border-white/10 text-xs text-white/50 flex items-center gap-2">
+              <ClipboardCheck className="w-4 h-4 text-[#E22322] shrink-0" />
+              <span>Dostęp wyłącznie dla autoryzowanych pracowników ADD</span>
             </div>
           </section>
 
@@ -295,19 +270,15 @@ export function LoginScreen({
                   Kontynuuj przez Google
                 </button>
                 {RESTRICT_GOOGLE_LOGIN_TO_BOOTSTRAPPED && (
-                  <p className="mt-2.5 text-[11px] text-[#4B5563] leading-relaxed">
-                    Logowanie przez Google jest tymczasowo ograniczone do odwołania (wyłącznie dla
-                    uprawnionych kont administratora). Autoryzowani pracownicy korzystają z logowania
-                    e-mail i hasło powyżej.
+                  <p className="mt-2 text-[11px] text-[#6B7280]">
+                    Logowanie Google aktywne dla kont administratora.
                   </p>
                 )}
               </>
             )}
 
-            <div className="mt-6 pt-5 border-t border-[#E4E5E7] text-xs text-[#6B7280] leading-relaxed">
-              Dostęp do ADD Panel mają wyłącznie pracownicy dodani przez administratora w zakładce{' '}
-              <span className="font-medium text-[#1D1E20]">Ustawienia → Zespół</span>. Samodzielna
-              rejestracja jest wyłączona.
+            <div className="mt-6 pt-4 border-t border-[#E4E5E7] text-xs text-[#6B7280]">
+              Dostęp chroniony. Samodzielna rejestracja jest wyłączona.
             </div>
           </section>
         </div>

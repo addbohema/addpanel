@@ -62,7 +62,7 @@ export function ConfirmDialog({
             )}
             <h3
               id={titleId}
-              className="font-display text-[17px] sm:text-[18px] font-bold text-[var(--color-add-graphite)] leading-snug"
+              className="font-display text-[18px] font-semibold text-[var(--color-add-graphite)] leading-snug"
             >
               {title}
             </h3>

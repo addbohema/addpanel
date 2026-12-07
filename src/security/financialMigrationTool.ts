@@ -22,7 +22,13 @@ export interface MigrationConfig {
 
 export interface MigrationRecord {
   id: string;
-  collection: 'salesOffers' | 'vehicles' | 'recurringInvoices' | 'serviceInspections' | 'companyKpis';
+  collection:
+    | 'salesOffers'
+    | 'offerCatalog'
+    | 'vehicles'
+    | 'recurringInvoices'
+    | 'serviceInspections'
+    | 'companyKpis';
   data: Record<string, unknown>;
   existingFinancialDoc?: Record<string, unknown>;
 }
@@ -97,6 +103,7 @@ export function isolateFinancialFields(
       'items',
       'netPrice',
       'grossPrice',
+      'unitPriceNet',
       'discount',
       'installationMaterialsNet',
       'cablingWorkNet',
@@ -114,12 +121,52 @@ export function isolateFinancialFields(
         delete operational[key];
       }
     }
+    if (Array.isArray(operational.equipmentItems)) {
+      const unitPricesByItemId: Record<string, number> = {};
+      operational.equipmentItems = operational.equipmentItems.map((rawItem, idx) => {
+        if (!rawItem || typeof rawItem !== 'object') return rawItem;
+        const itemObj = rawItem as Record<string, unknown>;
+        const itemId = typeof itemObj.id === 'string' && itemObj.id.trim() ? itemObj.id : `item_${idx}`;
+        if (typeof itemObj.unitPriceNet === 'number' && Number.isFinite(itemObj.unitPriceNet)) {
+          unitPricesByItemId[itemId] = itemObj.unitPriceNet;
+        }
+        const cleaned = { ...itemObj };
+        delete cleaned.unitPriceNet;
+        delete cleaned.purchasePriceNet;
+        return cleaned;
+      });
+      if (Object.keys(unitPricesByItemId).length > 0) {
+        financial.unitPricesByItemId = unitPricesByItemId;
+      }
+    }
   } else if (domain === 'margins') {
     const marginKeys = ['margin', 'costPrice', 'markup', 'profit', 'netMarginPct', 'purchaseCostsMap'];
     for (const key of marginKeys) {
       if (key in operational) {
         financial[key] = operational[key];
         delete operational[key];
+      }
+    }
+    if (Array.isArray(operational.equipmentItems)) {
+      const existingMap =
+        financial.purchaseCostsMap && typeof financial.purchaseCostsMap === 'object'
+          ? { ...(financial.purchaseCostsMap as Record<string, number>) }
+          : {};
+      let foundRowCost = false;
+      operational.equipmentItems = operational.equipmentItems.map((rawItem, idx) => {
+        if (!rawItem || typeof rawItem !== 'object') return rawItem;
+        const itemObj = rawItem as Record<string, unknown>;
+        const itemId = typeof itemObj.id === 'string' && itemObj.id.trim() ? itemObj.id : `item_${idx}`;
+        if (typeof itemObj.purchasePriceNet === 'number' && Number.isFinite(itemObj.purchasePriceNet)) {
+          existingMap[itemId] = itemObj.purchasePriceNet;
+          foundRowCost = true;
+        }
+        const cleaned = { ...itemObj };
+        delete cleaned.purchasePriceNet;
+        return cleaned;
+      });
+      if (foundRowCost || Object.keys(existingMap).length > 0) {
+        financial.purchaseCostsMap = existingMap;
       }
     }
   } else if (domain === 'contracts') {
@@ -157,6 +204,7 @@ export function executeFinancialMigration(
 ): MigrationResult {
   const conflicts: Array<{ id: string; reason: string }> = [];
   const migratedPayloads: MigrationResult['migratedPayloads'] = [];
+  let migratedRecordsCount = 0;
   let startIndex = 0;
 
   if (config.lastCheckpointDocId) {
@@ -174,6 +222,47 @@ export function executeFinancialMigration(
     const rec = records[i];
     processed += 1;
     lastCheckpoint = rec.id;
+
+    if (rec.collection === 'salesOffers') {
+      const { operational: opsAfterPricing, financial: pricingFin } = isolateFinancialFields(
+        rec.data,
+        'pricing'
+      );
+      const { financial: marginsFin } = isolateFinancialFields(rec.data, 'margins');
+      const { operational: cleanOperational } = isolateFinancialFields(opsAfterPricing, 'margins');
+
+      if (rec.existingFinancialDoc && !config.forceOverwriteOnConflict) {
+        const hasConflict =
+          Object.keys(pricingFin).some(
+            (k) => rec.existingFinancialDoc![k] !== undefined && rec.existingFinancialDoc![k] !== pricingFin[k]
+          ) ||
+          Object.keys(marginsFin).some(
+            (k) => rec.existingFinancialDoc![k] !== undefined && rec.existingFinancialDoc![k] !== marginsFin[k]
+          );
+        if (hasConflict) {
+          conflicts.push({
+            id: rec.id,
+            reason: `Wykryto konflikt wartości w podkolekcji finansowej dla dokumentu ${rec.id}. Wymagane potwierdzenie.`,
+          });
+          continue;
+        }
+      }
+
+      migratedRecordsCount += 1;
+      migratedPayloads.push({
+        targetPath: `salesOffers/${rec.id}/privateFinancials/pricing`,
+        operationalPayload: cleanOperational,
+        financialPayload: pricingFin,
+      });
+      if (Object.keys(marginsFin).length > 0) {
+        migratedPayloads.push({
+          targetPath: `salesOffers/${rec.id}/privateFinancials/margins`,
+          operationalPayload: cleanOperational,
+          financialPayload: marginsFin,
+        });
+      }
+      continue;
+    }
 
     let domain: 'pricing' | 'margins' | 'contracts' | 'costs' | 'kpis' = 'pricing';
     if (rec.collection === 'vehicles') domain = 'costs';
@@ -196,6 +285,7 @@ export function executeFinancialMigration(
       }
     }
 
+    migratedRecordsCount += 1;
     migratedPayloads.push({
       targetPath: `${rec.collection}/${rec.id}/privateFinancials/${domain}`,
       operationalPayload: operational,
@@ -205,15 +295,15 @@ export function executeFinancialMigration(
 
   // Starter Tier free daily quotas: 50,000 reads, 20,000 writes.
   const estimatedReads = records.length;
-  const estimatedWrites = config.dryRun ? 0 : migratedPayloads.length * 2; // operational update + financial subdoc write
+  const estimatedWrites = config.dryRun ? 0 : migratedRecordsCount + migratedPayloads.length;
   const withinStarterTierLimit = estimatedReads <= 50000 && estimatedWrites <= 20000;
 
   return {
     timestamp: new Date().toISOString(),
     dryRun: config.dryRun,
     totalScanned: records.length,
-    migratedCount: migratedPayloads.length,
-    skippedCount: records.length - migratedPayloads.length - conflicts.length,
+    migratedCount: migratedRecordsCount,
+    skippedCount: records.length - migratedRecordsCount - conflicts.length,
     conflicts,
     lastCheckpointDocId: lastCheckpoint,
     operationsEstimate: {

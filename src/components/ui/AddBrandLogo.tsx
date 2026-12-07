@@ -70,7 +70,7 @@ export function AddBrandLogo({
         className="h-4 w-px bg-[var(--color-add-border-input)] shrink-0"
         aria-hidden="true"
       />
-      <span className="font-display text-[15px] font-bold tracking-tight text-[var(--color-add-graphite)]">
+      <span className="font-display text-[15px] font-semibold text-[var(--color-add-graphite)]">
         {label}
       </span>
     </span>

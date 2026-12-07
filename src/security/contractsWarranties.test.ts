@@ -538,9 +538,9 @@ describe('ETAP 4A.2 — Umowy serwisowe, Gwarancje, RBAC i Izolacja finansowa', 
       })
     ).toContain('rozwiązanej umowy');
 
-    // RBAC catalog & UI checks for contracts.* (9 modules)
+    // RBAC catalog & UI checks for contracts.* (10 modules incl. unbilledServices)
     expect(MODULE_KEYS).toContain('contracts');
-    expect(MODULE_KEYS).toHaveLength(9);
+    expect(MODULE_KEYS).toHaveLength(10);
     expect(MODULE_CATALOG.some((m) => m.key === 'contracts')).toBe(true);
     for (const perm of ['contracts.view', 'contracts.create', 'contracts.edit', 'contracts.delete', 'contracts.export']) {
       expect(ALL_PERMISSION_KEYS).toContain(perm);

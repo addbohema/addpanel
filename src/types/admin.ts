@@ -243,7 +243,8 @@ export type ModuleKey =
   | 'invoices'
   | 'fleet'
   | 'packages'
-  | 'contracts';
+  | 'contracts'
+  | 'unbilledServices';
 
 export type ModuleAction = 'view' | 'create' | 'edit' | 'delete' | 'export';
 
@@ -287,6 +288,7 @@ export type LegacyPermissionKey =
   | 'module.fleet'
   | 'module.packages'
   | 'module.contracts'
+  | 'module.unbilledServices'
   | 'data.financials'
   | 'data.margins'
   | 'ops.delete_records';
@@ -412,6 +414,8 @@ export type WorkspaceAccessStatus =
 
 export type SalesOfferStatus = 'draft' | 'sent' | 'accepted' | 'rejected';
 
+export type SalesOfferPricingStatus = 'priced' | 'pending_repricing';
+
 export interface SalesOfferEquipmentItem {
   id: string;
   category: string;
@@ -421,6 +425,36 @@ export interface SalesOfferEquipmentItem {
   unitPriceNet: number;
   /** Optional internal purchase cost per unit (never printed on client offer) */
   purchasePriceNet?: number;
+}
+
+export interface SalesOfferPrivatePricing {
+  ownerId: string;
+  offerId: string;
+  unitPricesByItemId?: Record<string, number>;
+  installationMaterialsNet: number;
+  cablingWorkNet: number;
+  mountingWorkNet: number;
+  commissioningWorkNet: number;
+  trainingNet: number;
+  designDocsNet: number;
+  asBuiltDocsNet: number;
+  equipmentTotalNet: number;
+  totalNet: number;
+  updatedAt?: Timestamp;
+}
+
+export interface SalesOfferPrivateMargins {
+  ownerId: string;
+  offerId: string;
+  purchaseCostsMap: Record<string, number>;
+  updatedAt?: Timestamp;
+}
+
+export interface OfferCatalogPrivatePricing {
+  ownerId: string;
+  itemId: string;
+  unitPriceNet: number;
+  updatedAt?: Timestamp;
 }
 
 export interface SalesOffer {
@@ -433,6 +467,8 @@ export interface SalesOffer {
   documentDate: string;
   validDays: number;
   status: SalesOfferStatus;
+  pricingStatus?: SalesOfferPricingStatus;
+  pricingStatusNote?: string;
   clientName: string;
   clientDetails: string;
   clientEmail: string;
@@ -562,6 +598,7 @@ export type AuditLogModule =
   | 'companies'
   | 'packages'
   | 'contracts'
+  | 'unbilledServices'
   | 'settings';
 
 export type AuditLogAction =
@@ -670,3 +707,61 @@ export type ForeignPackageFormData = Omit<
   ForeignPackage,
   'id' | 'ownerId' | 'createdAt' | 'updatedAt'
 >;
+
+// ============================================================================
+// 11. Kontrola niezafakturowanych usług (ZK / realizacja / potwierdzenia)
+// ============================================================================
+
+export type UnbilledServiceStatus = 'open' | 'ready_for_invoice' | 'closed' | 'cancelled';
+
+export type UnbilledServiceHistoryAction =
+  | 'created'
+  | 'updated'
+  | 'completion_request_sent'
+  | 'completion_confirmed'
+  | 'invoicing_confirmed'
+  | 'cancelled'
+  | 'reopened';
+
+export interface UnbilledServiceHistoryEntry {
+  id: string;
+  timestamp: string;
+  actorUid: string;
+  actorName: string;
+  action: UnbilledServiceHistoryAction;
+  fromStatus?: UnbilledServiceStatus;
+  toStatus?: UnbilledServiceStatus;
+  note: string;
+}
+
+export interface UnbilledService {
+  id: string;
+  ownerId: string;
+  zkNumber: string;
+  companyId: string;
+  clientName: string;
+  serviceDescription: string;
+  responsiblePerson: string;
+  forecastCompletionDate: string;
+  notes: string;
+  status: UnbilledServiceStatus;
+  completionConfirmedAt: string;
+  completionConfirmedBy: string;
+  invoicingConfirmedAt: string;
+  invoicingConfirmedBy: string;
+  invoiceNumberRef: string;
+  changeHistory: UnbilledServiceHistoryEntry[];
+  createdAt?: Timestamp;
+  updatedAt?: Timestamp;
+}
+
+export type UnbilledServiceFormData = {
+  zkNumber: string;
+  companyId: string;
+  clientName: string;
+  serviceDescription: string;
+  responsiblePerson: string;
+  forecastCompletionDate: string;
+  notes: string;
+};
+

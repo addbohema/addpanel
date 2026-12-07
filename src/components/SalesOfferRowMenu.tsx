@@ -16,7 +16,12 @@ interface SalesOfferRowMenuProps {
   offer: SalesOffer;
   busy?: boolean;
   canEdit?: boolean;
+  canCreate?: boolean;
+  canExport?: boolean;
   canDelete?: boolean;
+  canSendEmail?: boolean;
+  emailDisabledReason?: string;
+  previewLabel?: string;
   onEdit: (offer: SalesOffer) => void;
   onPreviewPdf: (offer: SalesOffer) => void;
   onDuplicateRevision: (offer: SalesOffer) => void;
@@ -30,7 +35,12 @@ export function SalesOfferRowMenu({
   offer,
   busy = false,
   canEdit = true,
+  canCreate = true,
+  canExport = true,
   canDelete = true,
+  canSendEmail = true,
+  emailDisabledReason,
+  previewLabel = 'Podgląd / PDF A4',
   onEdit,
   onPreviewPdf,
   onDuplicateRevision,
@@ -116,7 +126,7 @@ export function SalesOfferRowMenu({
         {open && (
           <div
             role="menu"
-            className="absolute right-0 mt-1.5 w-56 bg-white border border-[#E4E5E7] rounded-lg shadow-lg py-1.5 z-30"
+            className="absolute right-0 mt-1.5 w-60 bg-white border border-[#E4E5E7] rounded-lg shadow-lg py-1.5 z-30"
           >
             <button
               type="button"
@@ -128,48 +138,55 @@ export function SalesOfferRowMenu({
               className="w-full px-3.5 py-2 text-left text-xs font-medium text-[#1D1E20] hover:bg-[#F6F6F7] hover:text-[#E22322] flex items-center gap-2.5 transition-colors cursor-pointer"
             >
               <Printer className="w-3.5 h-3.5 text-[#525866] shrink-0" />
-              <span>Podgląd / PDF A4</span>
+              <span>{previewLabel}</span>
             </button>
+
+            {canCreate && (
+              <button
+                type="button"
+                role="menuitem"
+                disabled={busy}
+                onClick={() => {
+                  setOpen(false);
+                  onDuplicateRevision(offer);
+                }}
+                className="w-full px-3.5 py-2 text-left text-xs font-medium text-[#1D1E20] hover:bg-[#F6F6F7] hover:text-[#E22322] disabled:opacity-50 flex items-center gap-2.5 transition-colors cursor-pointer"
+              >
+                <Copy className="w-3.5 h-3.5 text-[#525866] shrink-0" />
+                <span>Utwórz rewizję (duplikuj)</span>
+              </button>
+            )}
 
             <button
               type="button"
               role="menuitem"
-              disabled={busy}
+              disabled={!canSendEmail}
+              title={!canSendEmail ? emailDisabledReason : undefined}
               onClick={() => {
-                setOpen(false);
-                onDuplicateRevision(offer);
-              }}
-              className="w-full px-3.5 py-2 text-left text-xs font-medium text-[#1D1E20] hover:bg-[#F6F6F7] hover:text-[#E22322] disabled:opacity-50 flex items-center gap-2.5 transition-colors cursor-pointer"
-            >
-              <Copy className="w-3.5 h-3.5 text-[#525866] shrink-0" />
-              <span>Utwórz rewizję (duplikuj)</span>
-            </button>
-
-            <button
-              type="button"
-              role="menuitem"
-              onClick={() => {
+                if (!canSendEmail) return;
                 setOpen(false);
                 onSendEmail(offer);
               }}
-              className="w-full px-3.5 py-2 text-left text-xs font-medium text-[#1D1E20] hover:bg-[#F6F6F7] hover:text-[#E22322] flex items-center gap-2.5 transition-colors cursor-pointer"
+              className="w-full px-3.5 py-2 text-left text-xs font-medium text-[#1D1E20] hover:bg-[#F6F6F7] hover:text-[#E22322] disabled:opacity-45 disabled:cursor-not-allowed flex items-center gap-2.5 transition-colors cursor-pointer"
             >
               <Mail className="w-3.5 h-3.5 text-[#525866] shrink-0" />
               <span>Wyślij e-mail (Gmail)</span>
             </button>
 
-            <button
-              type="button"
-              role="menuitem"
-              onClick={() => {
-                setOpen(false);
-                onExportCsv(offer);
-              }}
-              className="w-full px-3.5 py-2 text-left text-xs font-medium text-[#1D1E20] hover:bg-[#F6F6F7] hover:text-[#E22322] flex items-center gap-2.5 transition-colors cursor-pointer"
-            >
-              <FileSpreadsheet className="w-3.5 h-3.5 text-[#525866] shrink-0" />
-              <span>Eksportuj CSV (Excel)</span>
-            </button>
+            {canExport && (
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setOpen(false);
+                  onExportCsv(offer);
+                }}
+                className="w-full px-3.5 py-2 text-left text-xs font-medium text-[#1D1E20] hover:bg-[#F6F6F7] hover:text-[#E22322] flex items-center gap-2.5 transition-colors cursor-pointer"
+              >
+                <FileSpreadsheet className="w-3.5 h-3.5 text-[#525866] shrink-0" />
+                <span>Eksportuj CSV (Excel)</span>
+              </button>
+            )}
 
             {onConvertToHikvisionOrder && (
               <button

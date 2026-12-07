@@ -8,6 +8,7 @@ export interface EmailDraftItem {
   message: string;
   moduleLabel: string;
   urgencyLabel: string;
+  isUrgent?: boolean;
   headline: string;
   details: { label: string; value: string; accent?: boolean }[];
   actionLink?: { label: string; url: string };

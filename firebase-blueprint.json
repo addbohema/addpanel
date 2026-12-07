@@ -1327,7 +1327,7 @@
         },
         "module": {
           "type": "string",
-          "enum": ["catalog", "offers", "team", "fleet", "hikvision", "invoices", "inspections", "support", "companies", "packages", "settings"]
+          "enum": ["catalog", "offers", "team", "fleet", "hikvision", "invoices", "inspections", "support", "companies", "packages", "contracts", "unbilledServices", "settings"]
         },
         "action": {
           "type": "string",
@@ -1666,6 +1666,49 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["ownerId", "parentId", "amountNetPln", "updatedAt"]
+    },
+    "UnbilledService": {
+      "title": "UnbilledService",
+      "description": "Tracked unbilled service order (ZK) with manual completion/invoicing confirmation and bounded change history.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "zkNumber": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "companyId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "clientName": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "serviceDescription": { "type": "string", "minLength": 1, "maxLength": 600 },
+        "responsiblePerson": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "forecastCompletionDate": { "type": "string", "maxLength": 10, "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+        "notes": { "type": "string", "maxLength": 1500 },
+        "status": { "type": "string", "enum": ["open", "ready_for_invoice", "closed", "cancelled"] },
+        "completionConfirmedAt": { "type": "string", "maxLength": 40 },
+        "completionConfirmedBy": { "type": "string", "maxLength": 120 },
+        "invoicingConfirmedAt": { "type": "string", "maxLength": 40 },
+        "invoicingConfirmedBy": { "type": "string", "maxLength": 120 },
+        "invoiceNumberRef": { "type": "string", "maxLength": 60 },
+        "changeHistory": { "type": "array", "maxItems": 50 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId",
+        "zkNumber",
+        "companyId",
+        "clientName",
+        "serviceDescription",
+        "responsiblePerson",
+        "forecastCompletionDate",
+        "notes",
+        "status",
+        "completionConfirmedAt",
+        "completionConfirmedBy",
+        "invoicingConfirmedAt",
+        "invoicingConfirmedBy",
+        "invoiceNumberRef",
+        "changeHistory",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -1764,6 +1807,10 @@
     "/foreignPackages/{packageId}": {
       "schema": { "$ref": "#/entities/ForeignPackage" },
       "description": "Shared registry of foreign shipment gross and net packaging weights for export/import and BDO reporting."
+    },
+    "/unbilledServices/{serviceId}": {
+      "schema": { "$ref": "#/entities/UnbilledService" },
+      "description": "Shared registry of unbilled service orders (ZK) with manual completion/invoicing confirmations and bounded change history."
     }
   }
 }

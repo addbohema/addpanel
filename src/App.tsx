@@ -9,6 +9,7 @@ import {
   ChevronDown,
   ClipboardCheck,
   Clock,
+  FileCheck2,
   FileText,
   LayoutDashboard,
   LayoutGrid,
@@ -24,6 +25,8 @@ import {
   ShieldCheck,
   Video,
   X,
+  HelpCircle,
+  CheckCircle2,
 } from 'lucide-react';
 import { AccessGateScreen } from './components/AccessGateScreen';
 import { AdminHomeView, type AdminNavigationTarget } from './components/AdminHomeView';
@@ -57,9 +60,12 @@ import {
   ServiceInspectionsView,
   type InspectionBillingFilter,
 } from './components/ServiceInspectionsView';
+import { HelpCenterView } from './components/HelpCenterView';
+import { MyWorkAndTasksView } from './components/MyWorkAndTasksView';
 import { SettingsView } from './components/SettingsView';
 import { SupportHoursView, type SupportSubView } from './components/SupportHoursView';
 import { TimelineView } from './components/TimelineView';
+import { UnbilledServicesView } from './components/UnbilledServicesView';
 import { VehicleDetailDrawer } from './components/VehicleDetailDrawer';
 import { VehicleModal } from './components/VehicleModal';
 import { AddBrandLogo, ADD_LOGO_SRC } from './components/ui';
@@ -70,6 +76,7 @@ import { useAuthSession } from './hooks/useAuthSession';
 import { useContractsData } from './hooks/useContractsData';
 import { useFleetData } from './hooks/useFleetData';
 import { useRolesRegistry } from './hooks/useRolesRegistry';
+import { useUnbilledServicesData } from './hooks/useUnbilledServicesData';
 import {
   formatRolesSummaryTag,
   getEffectivePermissions,
@@ -102,6 +109,7 @@ import type {
   SalesOffer,
   ServiceInspection,
   SupportLog,
+  UnbilledService,
 } from './types/admin';
 import type {
   DeliveryStatus,
@@ -120,6 +128,7 @@ import {
   getInvoiceCategoryLabel,
   getMeetingPlatformLabel,
   getMinutesUntilSupportLogStart,
+  getTodayIso,
   isHikvisionOrderActive,
   isHikvisionOrderWatchOnHik,
   isSafeHttpUrl,
@@ -135,9 +144,15 @@ import {
   formatPlDate,
   formatPln,
 } from './utils/fleetUtils';
-import { computeSalesOfferTotals, formatOfferPln } from './utils/offerUtils';
+import { computeSalesOfferTotals, formatOfferPln, mergeOfferPrivateData } from './utils/offerUtils';
+import {
+  buildUnbilledServiceEmailDraft,
+  evaluateUnbilledServiceDeadline,
+  getEffectiveUnbilledStatusLabel,
+  isUnbilledServiceOverdue,
+} from './utils/unbilledServicesUtils';
 
-type NavTab = 'home' | AdminNavigationTarget;
+type NavTab = 'home' | AdminNavigationTarget | 'help-center' | 'my-work' | 'tasks-list';
 
 type ModuleGroupKey =
   | 'fleet'
@@ -164,6 +179,7 @@ const VALID_NAV_TABS: readonly NavTab[] = [
   'sales-catalog',
   'companies',
   'service-contracts',
+  'unbilled-services',
   'invoices-all',
   'invoices-urgent',
   'invoices-service',
@@ -182,6 +198,9 @@ const VALID_NAV_TABS: readonly NavTab[] = [
   'packages-import',
   'packages-archived',
   'settings',
+  'help-center',
+  'my-work',
+  'tasks-list',
 ];
 
 function readNavTabFromHash(): NavTab {
@@ -436,6 +455,8 @@ function AuthenticatedApp() {
     duplicateOfferAsRevision,
     deleteSalesOffer,
     seedSampleSalesOffer,
+    fetchOfferPricing,
+    fetchOfferMargins,
     createOfferCatalogItem,
     updateOfferCatalogItem,
     deleteOfferCatalogItem,
@@ -477,6 +498,23 @@ function AuthenticatedApp() {
     canAccessWorkspace && effectivePermissions.canAccessContracts,
     effectivePermissions,
     companies
+  );
+
+  const {
+    unbilledServices,
+    loadingUnbilledServices,
+    createUnbilledService,
+    updateUnbilledService,
+    confirmServiceCompletion,
+    confirmServiceInvoicing,
+    changeUnbilledServiceStatus,
+    deleteUnbilledService,
+    recordUnbilledCompletionRequestSent,
+  } = useUnbilledServicesData(
+    user,
+    canAccessWorkspace && effectivePermissions.canAccessUnbilledServices,
+    effectivePermissions,
+    defaultEmployeeName
   );
 
   const [activeTab, setActiveTab] = useState<NavTab>(() => readNavTabFromHash());
@@ -636,6 +674,7 @@ function AuthenticatedApp() {
   const [invoiceCreateTrigger, setInvoiceCreateTrigger] = useState(0);
   const [inspectionCreateTrigger, setInspectionCreateTrigger] = useState(0);
   const [contractsCreateTrigger, setContractsCreateTrigger] = useState(0);
+  const [unbilledCreateTrigger, setUnbilledCreateTrigger] = useState(0);
   const [supportFocusAddTrigger, setSupportFocusAddTrigger] = useState(0);
   const [packagesCreateTrigger, setPackagesCreateTrigger] = useState(0);
 
@@ -673,6 +712,7 @@ function AuthenticatedApp() {
     fleetVehicle?: Vehicle;
     fleetReminderType?: ReminderType;
     dueDate?: string;
+    unbilledService?: UnbilledService;
   } | null>(null);
   const [pendingBatchItems, setPendingBatchItems] = useState<PendingFleetBatchItem[]>([]);
   const [sendingEmailModal, setSendingEmailModal] = useState(false);
@@ -899,6 +939,17 @@ function AuthenticatedApp() {
     () => foreignPackages.filter((p) => p.status !== 'archived').length,
     [foreignPackages]
   );
+  const unbilledOverdueCount = useMemo(
+    () => unbilledServices.filter((item) => isUnbilledServiceOverdue(item)).length,
+    [unbilledServices]
+  );
+  const unbilledActiveCount = useMemo(
+    () =>
+      unbilledServices.filter(
+        (item) => item.status === 'open' || item.status === 'ready_for_invoice'
+      ).length,
+    [unbilledServices]
+  );
 
   const defaultEmail = normalizeLegacyTestEmail(
     profile?.defaultReminderEmail || user?.email || ''
@@ -918,6 +969,18 @@ function AuthenticatedApp() {
             label: 'Pulpit',
             icon: LayoutGrid,
             isActive: activeTab === 'home',
+          },
+          {
+            id: 'my-work' as NavTab,
+            label: 'Moja praca',
+            icon: CheckCircle2,
+            isActive: activeTab === 'my-work',
+          },
+          {
+            id: 'tasks-list' as NavTab,
+            label: 'Zadania i Menedżer',
+            icon: ClipboardCheck,
+            isActive: activeTab === 'tasks-list',
           },
         ],
       },
@@ -1028,6 +1091,23 @@ function AuthenticatedApp() {
                 },
               ]
             : []),
+          ...(effectivePermissions.canAccessUnbilledServices
+            ? [
+                {
+                  id: 'unbilled-services' as NavTab,
+                  label: 'Niezafakturowane usługi',
+                  icon: FileCheck2,
+                  isActive: activeTab === 'unbilled-services',
+                  badgeText:
+                    unbilledOverdueCount > 0
+                      ? unbilledOverdueCount
+                      : unbilledActiveCount > 0
+                        ? unbilledActiveCount
+                        : undefined,
+                  badgeUrgent: unbilledOverdueCount > 0,
+                },
+              ]
+            : []),
           ...(effectivePermissions.canAccessFleet
             ? [
                 {
@@ -1086,6 +1166,8 @@ function AuthenticatedApp() {
     urgentInvoicesCount,
     urgentDeadlinesCount,
     activeForeignPackagesCount,
+    unbilledOverdueCount,
+    unbilledActiveCount,
   ]);
 
   const handleOpenAddModal = () => {
@@ -1259,6 +1341,7 @@ function AuthenticatedApp() {
           message: payload.message,
           moduleLabel: 'Flota',
           urgencyLabel: payload.urgencyLabel,
+          isUrgent: payload.evaluation.urgency === 'overdue',
           headline: `${payload.typeLabel} — ${vehicle.plateNumber}`,
           details,
         },
@@ -1284,6 +1367,7 @@ function AuthenticatedApp() {
       message: `Cześć,\n\nZamówienie dla ${order.zdNumber} (kod ${order.offerCode}) zostało zaakceptowane na stronie Hikvision.\nProsimy o przesłanie numeru SAP do dopisania w Subiekcie.`,
       moduleLabel: 'Zamówienia Hikvision',
       urgencyLabel: 'ZAAKCEPTOWANO NA HIKU — CZEKAMY NA NR SAP',
+      isUrgent: false,
       headline: `${order.zdNumber} (${order.offerCode})`,
       details: [
         { label: 'Numer ZD', value: order.zdNumber },
@@ -1308,6 +1392,7 @@ function AuthenticatedApp() {
       message: `Dzień dobry,\n\nponiżej przesyłamy link do bieżącego podglądu postępu realizacji zamówienia ${order.zdNumber}${publicLabel ? ` (${publicLabel})` : ''}:\n\n${trackingUrl}\n\nStrona aktualizuje się automatycznie wraz z kolejnymi etapami realizacji (nie wymaga logowania).`,
       moduleLabel: 'Zamówienia Hikvision',
       urgencyLabel: 'LINK DO ŚLEDZENIA ZAMÓWIENIA',
+      isUrgent: false,
       headline: `Postęp realizacji — ${order.zdNumber}`,
       details: [
         { label: 'Numer zamówienia', value: order.zdNumber },
@@ -1341,6 +1426,7 @@ function AuthenticatedApp() {
           : ev.urgency === 'warning'
             ? 'ZBLIŻAJĄCY SIĘ TERMIN WYSTAWIENIA'
             : 'HARMONOGRAM DOKUMENTÓW',
+      isUrgent: ev.urgency === 'overdue',
       headline: `${inv.clientName} — ${inv.title}`,
       details: [
         { label: 'Typ dokumentu', value: getInvoiceCategoryLabel(inv.invoiceCategory) },
@@ -1370,6 +1456,7 @@ function AuthenticatedApp() {
           : ev.urgency === 'warning'
             ? 'ZBLIŻAJĄCY SIĘ PRZEGLĄD'
             : 'HARMONOGRAM PRZEGLĄDU',
+      isUrgent: ev.urgency === 'overdue',
       headline: `Przegląd serwisowy — ${insp.clientName}`,
       details: [
         { label: 'Zakres', value: insp.systemScope },
@@ -1394,6 +1481,7 @@ function AuthenticatedApp() {
       message: `Przypomnienie o spotkaniu / wsparciu technicznym dla klienta ${log.clientName}.\n\nData: ${dateFormatted}\nGodziny: ${timeRange} (${formatHours(log.hours)})\nTemat: ${log.description}${hasLink ? `\nLink do calla: ${log.meetingUrl}` : ''}`,
       moduleLabel: 'Wsparcie techniczne',
       urgencyLabel: log.status === 'planned' ? 'ZAPLANOWANY CALL SUPPORT' : 'PODSUMOWANIE SUPPORTU',
+      isUrgent: false,
       headline: `Support: ${log.clientName} (${dateFormatted}, ${timeRange})`,
       details: [
         { label: 'Klient', value: log.clientName },
@@ -1408,31 +1496,131 @@ function AuthenticatedApp() {
     setEmailModalOpen(true);
   };
 
-  const handleOpenSalesOfferEmail = (offer: SalesOffer) => {
-    const totals = computeSalesOfferTotals(offer);
-    const canViewPricing = effectivePermissions.canViewOffersPricing;
+  const handleOpenSalesOfferEmail = async (offer: SalesOffer) => {
+    if (!effectivePermissions.canViewOffersPricing) {
+      showToast(
+        'Wysyłka handlowego podsumowania oferty wymaga uprawnienia finance.offers_pricing.',
+        'error'
+      );
+      return;
+    }
+    if (offer.pricingStatus === 'pending_repricing') {
+      showToast(
+        'Oferta wymaga ponownej wyceny (zmieniono zakres operacyjny bez praw cenowych) przed wysłaniem do klienta.',
+        'error'
+      );
+      return;
+    }
+    let offerForEmail = offer;
+    try {
+      const pricingDoc = await fetchOfferPricing(offer.id);
+      offerForEmail = mergeOfferPrivateData(offer, pricingDoc, null, {
+        canViewPricing: true,
+        canViewMargins: false,
+      });
+    } catch (err) {
+      const message =
+        err instanceof Error ? err.message : 'Nie udało się pobrać danych cenowych oferty.';
+      showToast(message, 'error');
+      return;
+    }
+    const totals = computeSalesOfferTotals(offerForEmail);
     setEmailModalMode('single');
     setSingleEmailContext(null);
     setSingleEmailDraft({
-      to: offer.clientEmail || '',
-      subject: `Oferta handlowa ADD ${offer.refNumber}${offer.siteName ? ` — ${offer.siteName}` : ''}`,
-      message: canViewPricing
-        ? `Dzień dobry,\n\nprzesyłamy podsumowanie oferty handlowej nr ${offer.refNumber} dla ${offer.clientName}${offer.siteName ? ` (obiekt: ${offer.siteName})` : ''}.\n\nCałkowita wartość oferty netto: ${formatOfferPln(totals.totalNet)}\nWartość brutto (23% VAT): ${formatOfferPln(totals.totalGross)}\n\nW tym:\n• B. Urządzenia: ${formatOfferPln(totals.equipmentTotalNet)}\n• C. Materiały instalacyjne: ${formatOfferPln(totals.installationMaterialsNet)}\n• D. Razem roboty: ${formatOfferPln(totals.totalWorkNet)}\n\nSzczegółową ofertę PDF (2 strony A4) można dołączyć jako załącznik lub wydrukować bezpośrednio z generatora ofert ADD.\n\nPozdrawiamy,\n${offer.preparedBy}\nADD · ul. Ząbkowska 18 paw. U11, Warszawa · tel. +48 222 668 648`
-        : `Dzień dobry,\n\nprzesyłamy podsumowanie oferty handlowej nr ${offer.refNumber} dla ${offer.clientName}${offer.siteName ? ` (obiekt: ${offer.siteName})` : ''}.\n\nSzczegóły techniczne zakresu oferty są dostępne w systemie ADD Panel.\n\nPozdrawiamy,\n${offer.preparedBy}\nADD · ul. Ząbkowska 18 paw. U11, Warszawa · tel. +48 222 668 648`,
+      to: offerForEmail.clientEmail || '',
+      subject: `Oferta handlowa ADD ${offerForEmail.refNumber}${offerForEmail.siteName ? ` — ${offerForEmail.siteName}` : ''}`,
+      message: `Dzień dobry,\n\nprzesyłamy podsumowanie oferty handlowej nr ${offerForEmail.refNumber} dla ${offerForEmail.clientName}${offerForEmail.siteName ? ` (obiekt: ${offerForEmail.siteName})` : ''}.\n\nCałkowita wartość oferty netto: ${formatOfferPln(totals.totalNet)}\nWartość brutto (23% VAT): ${formatOfferPln(totals.totalGross)}\n\nW tym:\n• B. Urządzenia: ${formatOfferPln(totals.equipmentTotalNet)}\n• C. Materiały instalacyjne: ${formatOfferPln(totals.installationMaterialsNet)}\n• D. Razem roboty: ${formatOfferPln(totals.totalWorkNet)}\n\nSzczegółową ofertę PDF (2 strony A4) można dołączyć jako załącznik lub wydrukować bezpośrednio z generatora ofert ADD.\n\nPozdrawiamy,\n${offerForEmail.preparedBy}\nADD · ul. Ząbkowska 18 paw. U11, Warszawa · tel. +48 222 668 648`,
       moduleLabel: 'Oferty handlowe',
-      urgencyLabel: `OFERTA ${offer.refNumber}`,
-      headline: `${offer.clientName}${offer.siteName ? ` — ${offer.siteName}` : ''}`,
+      urgencyLabel: `OFERTA ${offerForEmail.refNumber}`,
+      isUrgent: false,
+      headline: `${offerForEmail.clientName}${offerForEmail.siteName ? ` — ${offerForEmail.siteName}` : ''}`,
       details: [
-        { label: 'Numer referencyjny', value: offer.refNumber },
-        { label: 'Instalacja / System', value: `${offer.installationType || '—'} / ${offer.systemName || '—'}` },
-        ...(canViewPricing
-          ? [{ label: 'Wartość netto (Sekcja A)', value: formatOfferPln(totals.totalNet), accent: true }]
-          : []),
-        { label: 'Ważność oferty', value: `${offer.validDays || 14} dni od ${offer.documentDate}` },
+        { label: 'Numer referencyjny', value: offerForEmail.refNumber },
+        {
+          label: 'Instalacja / System',
+          value: `${offerForEmail.installationType || '—'} / ${offerForEmail.systemName || '—'}`,
+        },
+        { label: 'Wartość netto (Sekcja A)', value: formatOfferPln(totals.totalNet), accent: true },
+        {
+          label: 'Ważność oferty',
+          value: `${offerForEmail.validDays || 14} dni od ${offerForEmail.documentDate}`,
+        },
       ],
     });
     setEmailModalOpen(true);
   };
+
+  const handleOpenUnbilledServiceEmail = useCallback(
+    (item: UnbilledService) => {
+      const todayIso = getTodayIso();
+      const evaluation = evaluateUnbilledServiceDeadline(item, todayIso);
+      const draftText = buildUnbilledServiceEmailDraft(item, {
+        todayIso,
+        senderName: defaultEmployeeName,
+      });
+      const responsibleLower = (item.responsiblePerson || '').trim().toLowerCase();
+      const matchedMember = responsibleLower
+        ? members.find(
+            (m) =>
+              m.status === 'active' &&
+              (m.displayName || '').trim().toLowerCase() === responsibleLower &&
+              m.email
+          )
+        : undefined;
+      const recipientEmail = matchedMember?.email || defaultEmail;
+
+      const urgencyLabel = evaluation.isOverdue
+        ? `PILNE — PO TERMINIE (${evaluation.summaryText.toUpperCase()})`
+        : evaluation.isWarning
+          ? 'ZBLIŻAJĄCY SIĘ TERMIN REALIZACJI'
+          : item.status === 'open'
+            ? 'PROŚBA O POTWIERDZENIE REALIZACJI'
+            : item.status === 'ready_for_invoice'
+              ? 'DO WYSTAWIENIA FAKTURY'
+              : 'INFORMACJA O ZLECENIU ZK';
+
+      const details: EmailDraftItem['details'] = [
+        { label: 'Numer ZK', value: item.zkNumber },
+        { label: 'Klient', value: item.clientName },
+        { label: 'Opis usługi', value: item.serviceDescription },
+        { label: 'Odpowiedzialny', value: item.responsiblePerson },
+        {
+          label: 'Prognozowany termin',
+          value: formatPlDate(item.forecastCompletionDate),
+          accent: evaluation.isOverdue,
+        },
+        {
+          label: 'Status',
+          value: evaluation.isOverdue
+            ? `Po terminie (${evaluation.summaryText})`
+            : getEffectiveUnbilledStatusLabel(item, todayIso),
+          accent: evaluation.isOverdue,
+        },
+      ];
+      if (item.invoiceNumberRef) {
+        details.push({ label: 'Numer faktury', value: item.invoiceNumberRef });
+      }
+      if (item.notes && item.notes.trim()) {
+        details.push({ label: 'Uwagi', value: item.notes.trim() });
+      }
+
+      setEmailModalMode('single');
+      setSingleEmailContext({ unbilledService: item });
+      setSingleEmailDraft({
+        to: recipientEmail,
+        subject: draftText.subject,
+        message: draftText.body,
+        moduleLabel: 'Niezafakturowane usługi',
+        urgencyLabel,
+        isUrgent: evaluation.isOverdue,
+        headline: `ZK ${item.zkNumber} — ${item.clientName}`,
+        details,
+      });
+      setEmailModalOpen(true);
+    },
+    [defaultEmail, defaultEmployeeName, members]
+  );
 
   const handleConvertOfferToHikvisionOrder = async (offer: SalesOffer) => {
     const zdLabel = `ZD z oferty ${offer.refNumber}`.slice(0, 80);
@@ -1455,6 +1643,7 @@ function AuthenticatedApp() {
       const html = buildAdminReminderEmailHtml({
         moduleLabel: finalDraft.moduleLabel,
         urgencyLabel: finalDraft.urgencyLabel,
+        isUrgent: finalDraft.isUrgent,
         headline: finalDraft.headline,
         message: finalDraft.message,
         details: finalDraft.details,
@@ -1481,8 +1670,22 @@ function AuthenticatedApp() {
         });
       }
 
+      if (
+        singleEmailContext?.unbilledService &&
+        effectivePermissions.modules.unbilledServices.edit
+      ) {
+        try {
+          await recordUnbilledCompletionRequestSent(
+            singleEmailContext.unbilledService,
+            finalDraft.to
+          );
+        } catch {
+          // Non-blocking: Gmail dispatch already succeeded
+        }
+      }
+
       setEmailModalOpen(false);
-      showToast(`Wysłano przypomnienie z konta ${res.senderEmail} do ${finalDraft.to}.`);
+      showToast(`Wysłano wiadomość z konta ${res.senderEmail} do ${finalDraft.to}.`);
     } finally {
       setSendingEmailModal(false);
     }
@@ -1578,9 +1781,11 @@ function AuthenticatedApp() {
         const html = buildAdminReminderEmailHtml({
           moduleLabel: item.draft.moduleLabel,
           urgencyLabel: item.draft.urgencyLabel,
+          isUrgent: item.draft.isUrgent,
           headline: item.draft.headline,
           message: item.draft.message,
           details: item.draft.details,
+          actionLink: item.draft.actionLink,
         });
         await sendEmailViaGmail({
           to: item.draft.to,
@@ -1666,6 +1871,7 @@ function AuthenticatedApp() {
       if (group === 'packages') return effectivePermissions.canAccessPackages;
       if (tab === 'companies') return effectivePermissions.canAccessCompanies;
       if (tab === 'service-contracts') return effectivePermissions.canAccessContracts;
+      if (tab === 'unbilled-services') return effectivePermissions.canAccessUnbilledServices;
       return true;
     },
     [effectivePermissions]
@@ -1764,8 +1970,16 @@ function AuthenticatedApp() {
         return { title: 'Firmy i Obiekty (B2B)' };
       case 'service-contracts':
         return { title: 'Umowy i Gwarancje' };
+      case 'unbilled-services':
+        return { title: 'Niezafakturowane usługi' };
       case 'settings':
         return { title: 'Ustawienia' };
+      case 'my-work':
+        return { title: 'Moja praca' };
+      case 'tasks-list':
+        return { title: 'Zadania i Menedżer' };
+      case 'help-center':
+        return { title: 'Pomoc i informacje' };
       case 'fleet-dashboard':
         return { parentLabel: 'Flota', parentTab: 'fleet-dashboard', title: 'Przegląd' };
       case 'fleet-vehicles':
@@ -1916,6 +2130,19 @@ function AuthenticatedApp() {
           },
         ]
       : []),
+    ...(effectivePermissions.modules.unbilledServices.create
+      ? [
+          {
+            id: 'unbilled-service',
+            label: 'Niezafakturowana usługa (ZK)',
+            icon: FileCheck2,
+            onClick: () => {
+              navigateTo('unbilled-services');
+              setUnbilledCreateTrigger((c) => c + 1);
+            },
+          },
+        ]
+      : []),
     ...(effectivePermissions.modules.packages.create
       ? [
           {
@@ -1962,51 +2189,59 @@ function AuthenticatedApp() {
                 label: 'Dodaj umowę SLA',
                 onClick: () => setContractsCreateTrigger((c) => c + 1),
               }
-            : activeGroupKey === 'fleet' && effectivePermissions.modules.fleet.create
-            ? {
-                label: 'Dodaj pojazd',
-                onClick: handleOpenAddModal,
-              }
-            : activeGroupKey === 'hikvision' && effectivePermissions.modules.hikvision.create
+            : activeTab === 'unbilled-services' &&
+                effectivePermissions.modules.unbilledServices.create
               ? {
-                  label: 'Dodaj ZD',
-                  onClick: () => setHikvisionCreateTrigger((c) => c + 1),
+                  label: 'Dodaj pozycję ZK',
+                  onClick: () => setUnbilledCreateTrigger((c) => c + 1),
                 }
-              : activeTab === 'sales-catalog' && effectivePermissions.modules.sales.view
-                ? effectivePermissions.canManageCatalog
+              : activeGroupKey === 'fleet' && effectivePermissions.modules.fleet.create
+                ? {
+                    label: 'Dodaj pojazd',
+                    onClick: handleOpenAddModal,
+                  }
+                : activeGroupKey === 'hikvision' && effectivePermissions.modules.hikvision.create
                   ? {
-                      label: 'Dodaj urządzenie',
-                      onClick: () => setSalesCatalogCreateTrigger((c) => c + 1),
+                      label: 'Dodaj ZD',
+                      onClick: () => setHikvisionCreateTrigger((c) => c + 1),
                     }
-                  : null
-                : activeGroupKey === 'sales' && effectivePermissions.modules.sales.create
-                  ? {
-                      label: 'Nowa oferta',
-                      onClick: () => setSalesOfferCreateTrigger((c) => c + 1),
-                    }
-                  : activeGroupKey === 'invoices' && effectivePermissions.modules.invoices.create
-                    ? {
-                        label: 'Dodaj fakturę',
-                        onClick: () => setInvoiceCreateTrigger((c) => c + 1),
-                      }
-                    : activeGroupKey === 'inspections' &&
-                        effectivePermissions.modules.inspections.create
+                  : activeTab === 'sales-catalog' && effectivePermissions.modules.sales.view
+                    ? effectivePermissions.canManageCatalog
                       ? {
-                          label: 'Dodaj przegląd',
-                          onClick: () => setInspectionCreateTrigger((c) => c + 1),
+                          label: 'Dodaj urządzenie',
+                          onClick: () => setSalesCatalogCreateTrigger((c) => c + 1),
                         }
-                      : activeGroupKey === 'support' && effectivePermissions.modules.support.create
+                      : null
+                    : activeGroupKey === 'sales' && effectivePermissions.modules.sales.create
+                      ? {
+                          label: 'Nowa oferta',
+                          onClick: () => setSalesOfferCreateTrigger((c) => c + 1),
+                        }
+                      : activeGroupKey === 'invoices' &&
+                          effectivePermissions.modules.invoices.create
                         ? {
-                            label: 'Dodaj wpis',
-                            onClick: () => setSupportFocusAddTrigger((c) => c + 1),
+                            label: 'Dodaj fakturę',
+                            onClick: () => setInvoiceCreateTrigger((c) => c + 1),
                           }
-                        : activeGroupKey === 'packages' &&
-                            effectivePermissions.modules.packages.create
+                        : activeGroupKey === 'inspections' &&
+                            effectivePermissions.modules.inspections.create
                           ? {
-                              label: 'Dodaj paczkę',
-                              onClick: () => setPackagesCreateTrigger((c) => c + 1),
+                              label: 'Dodaj przegląd',
+                              onClick: () => setInspectionCreateTrigger((c) => c + 1),
                             }
-                          : null;
+                          : activeGroupKey === 'support' &&
+                              effectivePermissions.modules.support.create
+                            ? {
+                                label: 'Dodaj wpis',
+                                onClick: () => setSupportFocusAddTrigger((c) => c + 1),
+                              }
+                            : activeGroupKey === 'packages' &&
+                                effectivePermissions.modules.packages.create
+                              ? {
+                                  label: 'Dodaj paczkę',
+                                  onClick: () => setPackagesCreateTrigger((c) => c + 1),
+                                }
+                              : null;
 
   const showHomeQuickCreateMenu = activeTab === 'home' && homeQuickCreateOptions.length > 1;
   const sidebarContactEmail = normalizeLegacyTestEmail(
@@ -2057,7 +2292,7 @@ function AuthenticatedApp() {
       {/* Seamless Integrated Brand Header on ADD Dark Graphite rail */}
       <div
         className={`h-16 border-b border-white/[0.08] flex items-center shrink-0 ${
-          collapsed ? 'justify-center px-2' : 'justify-between gap-3 px-4'
+          collapsed ? 'justify-center px-1' : 'justify-between gap-3 px-4'
         }`}
       >
         {collapsed ? (
@@ -2066,23 +2301,37 @@ function AuthenticatedApp() {
             onClick={() => navigateTo('home')}
             aria-label="ADD Panel — Pulpit"
             title="ADD Panel — Pulpit"
-            className="w-10 h-10 flex items-center justify-center rounded-md hover:bg-white/[0.08] transition-colors cursor-pointer"
+            className="flex items-center justify-center cursor-pointer p-0 rounded-[6px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40"
           >
-            <AddBrandLogo variant="plate" sizeClassName="h-4" className="px-1.5 py-1 shadow-sm" />
+            <div className="w-[56px] h-[36px] bg-white rounded-[6px] flex items-center justify-center shadow-xs p-1 hover:brightness-95 transition-all">
+              <img
+                src={ADD_LOGO_SRC}
+                alt="Logo ADD"
+                draggable={false}
+                className="w-full h-full object-contain select-none"
+              />
+            </div>
           </button>
         ) : (
           <button
             type="button"
             onClick={() => navigateTo('home')}
-            aria-label="ADD Panel"
-            className="flex items-center gap-2.5 whitespace-nowrap shrink-0 cursor-pointer text-left group rounded-md py-1"
+            aria-label="ADD Panel — Pulpit"
+            className="flex items-center gap-3 whitespace-nowrap shrink-0 cursor-pointer text-left group py-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40 rounded-md"
           >
-            <AddBrandLogo variant="plate" sizeClassName="h-5" className="px-2 py-1 shadow-sm" />
+            <div className="w-[56px] h-[36px] bg-white rounded-[6px] flex items-center justify-center shadow-xs p-1 shrink-0 group-hover:brightness-95 transition-all">
+              <img
+                src={ADD_LOGO_SRC}
+                alt="Logo ADD"
+                draggable={false}
+                className="w-full h-full object-contain select-none"
+              />
+            </div>
             <div className="flex flex-col min-w-0">
-              <span className="font-display text-[15px] font-bold tracking-tight text-white leading-none group-hover:text-white/90">
+              <span className="font-display text-[15px] font-semibold text-white leading-none group-hover:text-white/90">
                 ADD Panel
               </span>
-              <span className="text-[11px] font-medium text-[#9CA3AF] leading-none mt-1 truncate">
+              <span className="text-[12px] font-normal text-[#9CA3AF] leading-none mt-1 truncate">
                 B2B & Operacje
               </span>
             </div>
@@ -2138,7 +2387,7 @@ function AuthenticatedApp() {
               sectionIdx > 0 && <div className="my-2 border-t border-white/[0.08]" />
             ) : (
               <div className="px-2.5 pb-1.5">
-                <span className="text-[11px] font-semibold uppercase tracking-[0.08em] text-[#8C93A0]">
+                <span className="text-[12px] font-medium text-[#8C93A0]">
                   {section.title}
                 </span>
               </div>
@@ -2162,11 +2411,11 @@ function AuthenticatedApp() {
                     className={`relative w-full flex items-center rounded-md transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40 ${
                       collapsed
                         ? 'justify-center h-10 px-0'
-                        : 'justify-between gap-2 pl-3 pr-2.5 h-9 min-h-[36px] text-[13.5px] text-left'
+                        : 'justify-between gap-2 pl-3 pr-2.5 h-9 min-h-[36px] text-[14px] font-medium text-left'
                     } ${
                       item.isActive
-                        ? 'bg-white/[0.12] text-white font-semibold before:absolute before:left-0 before:top-1.5 before:bottom-1.5 before:w-[3px] before:rounded-r before:bg-[var(--color-add-red)] shadow-sm'
-                        : 'text-white/75 font-medium hover:bg-white/[0.07] hover:text-white'
+                        ? 'bg-white/[0.12] text-white before:absolute before:left-0 before:top-1.5 before:bottom-1.5 before:w-[3px] before:rounded-r before:bg-[var(--color-add-red)] shadow-sm'
+                        : 'text-white/75 hover:bg-white/[0.07] hover:text-white'
                     }`}
                   >
                     <span className="flex items-center gap-2.5 min-w-0">
@@ -2177,7 +2426,7 @@ function AuthenticatedApp() {
                         aria-hidden="true"
                       />
                       {!collapsed && (
-                        <span className="leading-snug whitespace-nowrap truncate">
+                        <span className="leading-snug">
                           {item.label}
                         </span>
                       )}
@@ -2185,7 +2434,7 @@ function AuthenticatedApp() {
 
                     {!collapsed && item.badgeText !== undefined && (
                       <span
-                        className={`inline-flex items-center justify-center min-w-[20px] px-2 py-0.5 rounded-full tabular-nums text-[11px] font-semibold leading-none shrink-0 ${
+                        className={`inline-flex items-center justify-center min-w-[20px] px-2 py-0.5 rounded-full tabular-nums text-[12px] font-medium leading-none shrink-0 ${
                           item.badgeUrgent
                             ? 'bg-[var(--color-add-red)] text-white'
                             : item.isActive
@@ -2211,6 +2460,44 @@ function AuthenticatedApp() {
         ))}
       </nav>
 
+      {/* Dedicated Section at bottom of sidebar: Pomoc i informacje */}
+      <div
+        className={`border-t border-white/10 shrink-0 ${
+          collapsed ? 'p-2 flex justify-center' : 'px-3 py-2'
+        }`}
+      >
+        <button
+          type="button"
+          onClick={() => navigateTo('help-center')}
+          aria-current={activeTab === 'help-center' ? 'page' : undefined}
+          title={collapsed ? 'Pomoc i informacje' : undefined}
+          aria-label="Pomoc i informacje"
+          className={`w-full flex items-center rounded-md transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40 ${
+            collapsed
+              ? 'justify-center w-10 h-10'
+              : 'justify-between gap-2.5 px-3 h-9 text-[14px] font-medium text-left'
+          } ${
+            activeTab === 'help-center'
+              ? 'bg-[var(--color-add-red)] text-white shadow-sm font-semibold'
+              : 'text-white/85 hover:bg-white/[0.08] hover:text-white'
+          }`}
+        >
+          <span className="flex items-center gap-2.5 min-w-0">
+            <HelpCircle
+              className={`w-4 h-4 shrink-0 ${
+                activeTab === 'help-center' ? 'text-white' : 'text-[#E22322]'
+              }`}
+            />
+            {!collapsed && <span>Pomoc i informacje</span>}
+          </span>
+          {!collapsed && (
+            <span className="text-[10px] font-mono bg-white/15 px-1.5 py-0.5 rounded text-white/90">
+              v2.4
+            </span>
+          )}
+        </button>
+      </div>
+
       {/* Account Footer inside ADD Graphite rail */}
       <div
         className={`border-t border-white/10 shrink-0 ${
@@ -2224,7 +2511,7 @@ function AuthenticatedApp() {
               onClick={() => navigateTo('settings')}
               title={`${defaultEmployeeName} (${effectiveRoleLabel}) — Ustawienia`}
               aria-label="Ustawienia konta"
-              className="w-9 h-9 rounded-md bg-white/10 border border-white/15 hover:border-white/35 hover:bg-white/15 flex items-center justify-center text-xs font-bold text-white cursor-pointer transition-colors"
+              className="w-9 h-9 rounded-md bg-white/10 border border-white/15 hover:border-white/35 hover:bg-white/15 flex items-center justify-center text-[13px] font-medium text-white cursor-pointer transition-colors"
             >
               {(defaultEmployeeName || 'A').slice(0, 1).toUpperCase()}
             </button>
@@ -2253,14 +2540,14 @@ function AuthenticatedApp() {
                     : 'Ustawienia konta'
                 }
               >
-                <span className="w-8 h-8 rounded-md bg-white/12 border border-white/20 flex items-center justify-center text-xs font-bold text-white shrink-0">
+                <span className="w-8 h-8 rounded-md bg-white/12 border border-white/20 flex items-center justify-center text-[13px] font-medium text-white shrink-0">
                   {(defaultEmployeeName || 'A').slice(0, 1).toUpperCase()}
                 </span>
                 <div className="min-w-0 flex-1">
-                  <p className="text-[13px] font-semibold text-white leading-snug truncate">
+                  <p className="text-[14px] font-medium text-white leading-snug">
                     {defaultEmployeeName}
                   </p>
-                  <p className="text-xs font-medium text-[#D1D5DB] leading-snug truncate">
+                  <p className="text-[12px] font-normal text-[#D1D5DB] leading-snug">
                     {effectiveRoleLabel}
                   </p>
                 </div>
@@ -2270,7 +2557,7 @@ function AuthenticatedApp() {
                 <div className="bg-[var(--color-add-graphite-hover)] border border-white/12 rounded-md p-2 space-y-1">
                   <label
                     htmlFor="admin-team-view-switcher"
-                    className="block text-[11px] font-semibold text-[#D1D5DB]"
+                    className="block text-[12px] font-medium text-[#D1D5DB]"
                   >
                     Podgląd widoku zespołu
                   </label>
@@ -2337,7 +2624,7 @@ function AuthenticatedApp() {
               <button
                 type="button"
                 onClick={logout}
-                className="w-full flex items-center justify-center gap-2 px-3 py-1.5 text-xs font-semibold text-white/90 hover:text-white border border-white/20 hover:border-white/35 hover:bg-white/[0.08] rounded-md transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40"
+                className="w-full flex items-center justify-center gap-2 px-3 py-1.5 text-[13px] font-medium text-white/90 hover:text-white border border-white/20 hover:border-white/35 hover:bg-white/[0.08] rounded-md transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40"
               >
                 <LogOut className="w-3.5 h-3.5" aria-hidden="true" />
                 Wyloguj się
@@ -2400,16 +2687,16 @@ function AuthenticatedApp() {
             >
               <Menu className="w-5 h-5" />
             </button>
-            <div className="flex items-center gap-2 text-sm whitespace-nowrap truncate">
+            <div className="flex items-center gap-2 text-[14px] whitespace-nowrap truncate">
               {activeTab === 'home' ? (
                 <>
-                  <span className="font-display font-bold text-[var(--color-add-graphite)]">
+                  <span className="font-display font-medium text-[var(--color-add-graphite)]">
                     Pulpit
                   </span>
                   <span className="text-[#9CA3AF] hidden sm:inline" aria-hidden="true">
                     ·
                   </span>
-                  <span className="text-xs font-medium text-[var(--color-add-text-secondary)] hidden sm:inline">
+                  <span className="text-[12px] font-normal text-[var(--color-add-text-secondary)] hidden sm:inline">
                     {effectiveRoleLabel}
                   </span>
                 </>
@@ -2429,7 +2716,7 @@ function AuthenticatedApp() {
                       </span>
                     </>
                   )}
-                  <span className="font-display font-bold text-[var(--color-add-graphite)] truncate">
+                  <span className="font-display font-medium text-[var(--color-add-graphite)] truncate">
                     {breadcrumbInfo.title}
                   </span>
                 </>
@@ -2440,15 +2727,33 @@ function AuthenticatedApp() {
           <div className="flex items-center gap-2.5 shrink-0">
             <button
               type="button"
+              onClick={() => navigateTo('help-center')}
+              title="Pomoc i informacje"
+              aria-label="Pomoc i informacje"
+              className={`inline-flex items-center justify-center w-9 h-9 rounded-md transition-colors shrink-0 cursor-pointer ${
+                activeTab === 'help-center'
+                  ? 'bg-[var(--color-add-red)] text-white shadow-sm'
+                  : 'add-btn-secondary text-[var(--color-add-graphite)]'
+              }`}
+            >
+              <HelpCircle
+                className={`w-4 h-4 ${
+                  activeTab === 'help-center' ? 'text-white' : 'text-[#E22322]'
+                }`}
+              />
+            </button>
+
+            <button
+              type="button"
               onClick={() => setGlobalSearchOpen(true)}
               title="Szybkie wyszukiwanie w ADD Panel (Ctrl+K)"
-              className="inline-flex items-center gap-2 h-9 px-3 text-xs font-medium add-btn-secondary rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="inline-flex items-center gap-2 h-9 px-3 text-[13px] font-medium add-btn-secondary rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               <Search className="w-3.5 h-3.5 text-[var(--color-add-text-secondary)]" />
               <span className="hidden md:inline text-[var(--color-add-text-secondary)]">
                 Szukaj...
               </span>
-              <kbd className="hidden lg:inline-block px-1.5 py-0.5 text-[10px] font-mono text-[var(--color-add-text-secondary)] bg-[var(--color-add-canvas)] border border-[var(--color-add-border)] rounded">
+              <kbd className="hidden lg:inline-block px-1.5 py-0.5 text-[11px] font-mono text-[var(--color-add-text-secondary)] bg-[var(--color-add-canvas)] border border-[var(--color-add-border)] rounded">
                 Ctrl K
               </kbd>
             </button>
@@ -2460,7 +2765,7 @@ function AuthenticatedApp() {
                   onClick={() => setQuickCreateOpen((prev) => !prev)}
                   aria-haspopup="menu"
                   aria-expanded={quickCreateOpen}
-                  className="inline-flex items-center gap-2 h-9 px-3.5 text-xs font-semibold add-btn-primary rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  className="inline-flex items-center gap-2 h-9 px-3.5 text-[13px] font-medium add-btn-primary rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   <Plus className="w-4 h-4" />
                   <span>Dodaj</span>
@@ -2642,6 +2947,7 @@ function AuthenticatedApp() {
               foreignPackages={foreignPackages}
               serviceContracts={serviceContracts}
               warranties={warranties}
+              unbilledServices={unbilledServices}
               loading={
                 loadingVehicles ||
                 loadingHikvision ||
@@ -2652,7 +2958,8 @@ function AuthenticatedApp() {
                 loadingCompanies ||
                 loadingPackages ||
                 loadingContracts ||
-                loadingWarranties
+                loadingWarranties ||
+                loadingUnbilledServices
               }
               profile={profile}
               userEmail={user.email || ''}
@@ -2676,10 +2983,10 @@ function AuthenticatedApp() {
             <div className="space-y-6">
               <div className="space-y-4">
                 <div>
-                  <h1 className="font-display text-2xl sm:text-[28px] font-bold tracking-tight text-[var(--color-add-graphite)] leading-tight">
+                  <h1 className="font-display text-[22px] sm:text-[26px] font-semibold text-[var(--color-add-graphite)] leading-tight">
                     Flota
                   </h1>
-                  <p className="text-xs sm:text-sm text-[var(--color-add-text-secondary)] mt-1">
+                  <p className="text-[12px] sm:text-[14px] font-normal text-[var(--color-add-text-secondary)] mt-1">
                     Pojazdy służbowe, serwis olejowy, badania techniczne i polisy OC/AC.
                   </p>
                 </div>
@@ -2723,10 +3030,10 @@ function AuthenticatedApp() {
                         role="tab"
                         aria-selected={active}
                         onClick={() => navigateTo(tab.id)}
-                        className={`px-3.5 py-2.5 -mb-px text-[13px] sm:text-sm inline-flex items-center gap-2 rounded-t-md border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-add-graphite)]/30 ${
+                        className={`px-3.5 py-2.5 -mb-px text-[14px] font-medium inline-flex items-center gap-2 rounded-t-md border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-add-graphite)]/30 ${
                           active
-                            ? 'bg-white border-[var(--color-add-red)] text-[var(--color-add-graphite)] font-semibold'
-                            : 'border-transparent text-[var(--color-add-text-secondary)] font-medium hover:text-[var(--color-add-graphite)] hover:bg-[var(--color-add-canvas)]'
+                            ? 'bg-white border-[var(--color-add-red)] text-[var(--color-add-graphite)]'
+                            : 'border-transparent text-[var(--color-add-text-secondary)] hover:text-[var(--color-add-graphite)] hover:bg-[var(--color-add-canvas)]'
                         }`}
                       >
                         <TabIcon
@@ -2738,7 +3045,7 @@ function AuthenticatedApp() {
                         <span>{tab.label}</span>
                         {tab.count !== undefined && (
                           <span
-                            className={`inline-flex items-center justify-center min-w-[20px] px-1.5 py-0.5 rounded font-mono tabular-nums text-[11px] font-semibold leading-none ${
+                            className={`inline-flex items-center justify-center min-w-[20px] px-1.5 py-0.5 rounded tabular-nums text-[12px] font-medium leading-none ${
                               tab.urgent
                                 ? 'bg-[#FEF2F2] text-[var(--color-add-danger)] border border-[#FECACA]'
                                 : active
@@ -2895,7 +3202,12 @@ function AuthenticatedApp() {
               catalog={offerCatalog}
               companies={companies}
               canDeleteRecords={effectivePermissions.modules.sales.delete}
+              canViewOffersPricing={effectivePermissions.canViewOffersPricing}
+              canViewOffersMargins={effectivePermissions.canViewOffersMargins}
               canViewMargins={effectivePermissions.canViewMargins}
+              canCreateOffers={effectivePermissions.modules.sales.create}
+              canEditOffers={effectivePermissions.modules.sales.edit}
+              canExportOffers={effectivePermissions.modules.sales.export}
               canEditAcceptedOffers={effectivePermissions.canEditAcceptedOffers}
               canManageCatalog={effectivePermissions.canManageCatalog}
               isAdmin={effectivePermissions.isEffectiveAdmin}
@@ -2917,6 +3229,8 @@ function AuthenticatedApp() {
               externalCreateTrigger={salesOfferCreateTrigger}
               externalCatalogCreateTrigger={salesCatalogCreateTrigger}
               prefillCompanySite={prefillOfferFromCompany}
+              onLoadOfferPricing={fetchOfferPricing}
+              onLoadOfferMargins={fetchOfferMargins}
               onCreateOffer={createSalesOffer}
               onUpdateOffer={updateSalesOffer}
               onUpdateOfferStatus={updateSalesOfferStatus}
@@ -2948,6 +3262,7 @@ function AuthenticatedApp() {
               recurringInvoices={recurringInvoices}
               serviceContracts={serviceContracts}
               warranties={warranties}
+              unbilledServices={unbilledServices}
               canViewFinancials={effectivePermissions.canViewContractsFinance}
               canViewOffersPricing={effectivePermissions.canViewOffersPricing}
               canViewCompanyKpis={effectivePermissions.canViewCompanyKpis}
@@ -2958,6 +3273,7 @@ function AuthenticatedApp() {
               canAccessSupport={effectivePermissions.canAccessSupport}
               canAccessHikvision={effectivePermissions.canAccessHikvision}
               canAccessContracts={effectivePermissions.canAccessContracts}
+              canAccessUnbilledServices={effectivePermissions.canAccessUnbilledServices}
               isAdmin={effectivePermissions.isEffectiveAdmin}
               currentUserUid={user?.uid || ''}
               loading={loadingCompanies}
@@ -3012,6 +3328,35 @@ function AuthenticatedApp() {
               onMarkReminderSent={markReminderMilestoneSent}
               onSelectCompany={handleOpenCompany360}
               openCreateTrigger={contractsCreateTrigger}
+              onToast={showToast}
+            />
+          )}
+
+          {activeTab === 'unbilled-services' && effectivePermissions.canAccessUnbilledServices && (
+            <UnbilledServicesView
+              items={unbilledServices}
+              companies={companies}
+              loading={loadingUnbilledServices}
+              canCreate={effectivePermissions.modules.unbilledServices.create}
+              canEdit={effectivePermissions.modules.unbilledServices.edit}
+              canDelete={effectivePermissions.modules.unbilledServices.delete}
+              canExport={effectivePermissions.modules.unbilledServices.export}
+              defaultResponsibleName={defaultEmployeeName}
+              externalCreateTrigger={unbilledCreateTrigger}
+              onOpenCompany360={
+                effectivePermissions.canAccessCompanies ? handleOpenCompany360 : undefined
+              }
+              onCreate={createUnbilledService}
+              onUpdate={updateUnbilledService}
+              onConfirmCompletion={confirmServiceCompletion}
+              onConfirmInvoicing={confirmServiceInvoicing}
+              onChangeStatus={changeUnbilledServiceStatus}
+              onDelete={deleteUnbilledService}
+              onSendCompletionRequest={
+                effectivePermissions.modules.unbilledServices.edit
+                  ? handleOpenUnbilledServiceEmail
+                  : undefined
+              }
               onToast={showToast}
             />
           )}
@@ -3220,6 +3565,7 @@ function AuthenticatedApp() {
               canManageTeam={activeMemberPermissions.canManageTeam && !isPreviewing}
               canManageRoles={activeMemberPermissions.canManageRoles && !isPreviewing}
               canViewAudit={activeMemberPermissions.canViewAudit && !isPreviewing}
+              canViewOffersPricing={effectivePermissions.canViewOffersPricing}
               canManageScheduler={activeMemberPermissions.canManageScheduler && !isPreviewing}
               canAccessSupport={effectivePermissions.canAccessSupport}
               canManageSupportClients={effectivePermissions.canManageSupportClients}
@@ -3362,6 +3708,31 @@ function AuthenticatedApp() {
               onToast={showToast}
             />
           )}
+
+          {activeTab === 'help-center' && (
+            <HelpCenterView
+              userUid={user.uid}
+              userEmail={user.email || ''}
+              userName={profile?.displayName || user.email || 'Użytkownik ADD'}
+              isAdmin={effectivePermissions.isEffectiveAdmin && !isPreviewing}
+              canManageTeam={activeMemberPermissions.canManageTeam && !isPreviewing}
+              onToast={showToast}
+            />
+          )}
+
+          {(activeTab === 'my-work' || activeTab === 'tasks-list') && (
+            <MyWorkAndTasksView
+              userUid={user.uid}
+              userEmail={user.email || ''}
+              userName={profile?.displayName || user.email || 'Użytkownik ADD'}
+              isAdmin={effectivePermissions.isEffectiveAdmin && !isPreviewing}
+              canManageTeamTasks={activeMemberPermissions.canManageTeam && !isPreviewing}
+              canDelegateTasks={true}
+              teamMembers={members.map((m) => ({ email: m.email, displayName: m.displayName }))}
+              onNavigateModule={(tab) => navigateTo(tab as NavTab)}
+              onToast={showToast}
+            />
+          )}
         </main>
       </div>
 
@@ -3423,6 +3794,7 @@ function AuthenticatedApp() {
         foreignPackages={foreignPackages}
         serviceContracts={serviceContracts}
         warranties={warranties}
+        unbilledServices={unbilledServices}
         onNavigate={(tab) => navigateTo(tab)}
         onSelectVehicle={(v) => setSelectedVehicleId(v.id)}
       />

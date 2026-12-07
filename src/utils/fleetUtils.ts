@@ -195,7 +195,7 @@ export function formatNumberPl(
   const [intRaw, fracRaw] = fixed.split('.');
   const sign = intRaw.startsWith('-') ? '-' : '';
   const digits = sign ? intRaw.slice(1) : intRaw;
-  const grouped = digits.replace(/\B(?=(\d{3})+(?!\d))/g, '\u00A0');
+  const grouped = digits.replace(/\B(?=(\d{3})+(?!\d))/g, ' ');
   if (!fracRaw || maxFrac === 0) {
     return `${sign}${grouped}`;
   }

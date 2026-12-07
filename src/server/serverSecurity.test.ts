@@ -872,4 +872,107 @@ describe('Server API & RBAC Access Lockdown', () => {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+
+  it('enforces unbilledServices.view permission on server background digest sync and preview', async () => {
+    const syncDenied = await apiCall(
+      {
+        method: 'POST',
+        path: '/api/reminders/background-sync',
+        body: {
+          enabled: true,
+          recipientEmail: 'admin.ops@add.pl',
+          items: [
+            {
+              moduleKey: 'unbilledServices',
+              moduleLabel: 'Niezafakturowane usługi',
+              title: 'ZK/2026/099 — Rockwell Automation',
+              subtitle: 'Przekroczony termin realizacji',
+              dueDate: '2026-12-01',
+              urgencyLabel: 'Po terminie o 3 dni',
+              severity: 'overdue',
+            },
+          ],
+        },
+      },
+      'token-scheduler-fleet-only'
+    );
+    expect(syncDenied.status).toBe(200);
+    expect((syncDenied.json.status as Record<string, unknown>).digestItemCount).toBe(0);
+
+    const grantedMemberDocs: Record<string, FirestoreRestDocument | null> = {
+      sched_fleet_add_pl: {
+        fields: {
+          email: { stringValue: 'sched.fleet@add.pl' },
+          role: { stringValue: 'member' },
+          roles: { arrayValue: { values: [{ stringValue: 'member' }] } },
+          grants: {
+            arrayValue: {
+              values: [
+                { stringValue: 'unbilledServices.view' },
+                { stringValue: 'admin.manage_scheduler' },
+              ],
+            },
+          },
+          status: { stringValue: 'active' },
+        },
+      },
+    };
+
+    const grantedApp = createServerApp({
+      verifyToken: async (idToken) => TOKENS[idToken] ?? null,
+      resolveAccess: ({ projectId, databaseId, idToken, uid, email, bootstrappedEmails }) =>
+        fetchLiveServerMemberAccess({
+          projectId,
+          databaseId,
+          idToken,
+          uid,
+          email,
+          bootstrappedEmails,
+          fetchFn: makeFakeFirestoreFetch(grantedMemberDocs),
+        }),
+      checkEmailRevocationStatus: async ({ idToken, email }) =>
+        checkMemberRevocationStatus({
+          projectId: 'demo-add',
+          databaseId: '(default)',
+          idToken,
+          email,
+          fetchFn: makeFakeFirestoreFetch(grantedMemberDocs),
+        }),
+      resetStateForTests: true,
+    });
+
+    const grantedSrv = http.createServer(grantedApp);
+    await new Promise<void>((resolve) => grantedSrv.listen(0, '127.0.0.1', () => resolve()));
+    const grantedUrl = `http://127.0.0.1:${(grantedSrv.address() as AddressInfo).port}`;
+
+    try {
+      const syncAllowed = await apiCall(
+        {
+          method: 'POST',
+          path: '/api/reminders/background-sync',
+          body: {
+            enabled: true,
+            recipientEmail: 'admin.ops@add.pl',
+            items: [
+              {
+                moduleKey: 'unbilledServices',
+                moduleLabel: 'Niezafakturowane usługi',
+                title: 'ZK/2026/099 — Rockwell Automation',
+                subtitle: 'Przekroczony termin realizacji',
+                dueDate: '2026-12-01',
+                urgencyLabel: 'Po terminie o 3 dni',
+                severity: 'overdue',
+              },
+            ],
+          },
+        },
+        'token-scheduler-fleet-only',
+        grantedUrl
+      );
+      expect(syncAllowed.status).toBe(200);
+      expect((syncAllowed.json.status as Record<string, unknown>).digestItemCount).toBe(1);
+    } finally {
+      await new Promise<void>((resolve) => grantedSrv.close(() => resolve()));
+    }
+  });
 });

@@ -25,8 +25,8 @@ afterEach(() => {
   cleanup();
 });
 
-describe('ETAP 5.2 Design System tokens & local WOFF2 fonts', () => {
-  it('defines corporate minimal palette, Manrope/Inter/JetBrains Mono tokens, local WOFF2 files, and preserves PDF print fonts', () => {
+describe('ETAP 5.4B Design System tokens & local WOFF2 fonts', () => {
+  it('defines corporate minimal palette, DM Sans/JetBrains Mono tokens, local WOFF2 files, and preserves PDF print fonts', () => {
     const cssPath = path.resolve(process.cwd(), 'src/index.css');
     const css = fs.readFileSync(cssPath, 'utf8');
 
@@ -35,11 +35,16 @@ describe('ETAP 5.2 Design System tokens & local WOFF2 fonts', () => {
     expect(css).toContain('--color-add-canvas: #F7F8FA;');
     expect(css).toContain('--color-add-border: #E5E7EB;');
 
-    expect(css).toContain('--font-display: "Manrope"');
-    expect(css).toContain('--font-sans: "Inter"');
+    expect(css).toContain('--font-display: "DM Sans"');
+    expect(css).toContain('--font-sans: "DM Sans"');
     expect(css).toContain('--font-mono: "JetBrains Mono"');
-    expect(css).toContain('--text-page-title: 1.75rem;');
+    expect(css).not.toContain('"Manrope"');
+    expect(css).not.toContain('"Inter"');
+    expect(css).toContain('--text-page-title: 1.625rem;');
     expect(css).toContain('--text-section-title: 1.125rem;');
+    expect(css).toContain('--text-card-title: 0.9375rem;');
+    expect(css).toContain('--text-kpi: 2rem;');
+    expect(css).toContain('--text-kpi-unit: 1.125rem;');
     expect(css).toContain('--text-body: 0.875rem;');
     expect(css).toContain('--text-table: 0.8125rem;');
     expect(css).toContain('--text-caption: 0.75rem;');
@@ -248,7 +253,7 @@ describe('Unified shared UI primitives', () => {
     );
 
     const h1 = screen.getByRole('heading', { level: 1, name: 'Moduł testowy' });
-    expect(h1.className).toContain('sm:text-[28px]');
+    expect(h1.className).toContain('sm:text-[26px]');
     expect(h1.className).toContain('font-semibold');
 
     const kpiVal = screen.getByText('12');
@@ -260,8 +265,8 @@ describe('Unified shared UI primitives', () => {
     expect(kpiContainer?.className).not.toContain('font-mono');
 
     const kpiUnit = screen.getByText('szt.');
-    expect(kpiUnit.className).toContain('text-[20px]');
-    expect(kpiUnit.className).toContain('sm:text-[22px]');
+    expect(kpiUnit.className).toContain('text-[16px]');
+    expect(kpiUnit.className).toContain('sm:text-[18px]');
 
     const badge = screen.getByText('Aktywny').parentElement;
     expect(badge?.className).toContain('rounded');
